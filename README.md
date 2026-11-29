@@ -26,7 +26,7 @@
 </div>
 
 <div align="center">
-  <img src="frontend/public/DeepAudit.gif" alt="DeepAudit Demo" width="90%">
+  <img src="docs/assets/DeepAudit.gif" alt="DeepAudit Demo" width="90%">
 </div>
 
 ---
@@ -39,7 +39,7 @@
 
 ### 🤖 Agent 审计入口
 
-<img src="frontend/public/images/README-show/Agent审计入口（首页）.png" alt="Agent审计入口" width="90%">
+<img src="docs/assets/README-show/Agent审计入口（首页）.png" alt="Agent审计入口" width="90%">
 
 *首页快速进入 Multi-Agent 深度审计*
 
@@ -49,24 +49,24 @@
 <tr>
 <td width="50%" align="center">
 <strong>📋 审计流日志</strong><br/><br/>
-<img src="frontend/public/images/README-show/审计流日志.png" alt="审计流日志" width="95%"><br/>
+<img src="docs/assets/README-show/审计流日志.png" alt="审计流日志" width="95%"><br/>
 <em>实时查看 Agent 思考与执行过程</em>
 </td>
 <td width="50%" align="center">
 <strong>🎛️ 智能仪表盘</strong><br/><br/>
-<img src="frontend/public/images/README-show/仪表盘.png" alt="仪表盘" width="95%"><br/>
+<img src="docs/assets/README-show/仪表盘.png" alt="仪表盘" width="95%"><br/>
 <em>一眼掌握项目安全态势</em>
 </td>
 </tr>
 <tr>
 <td width="50%" align="center">
 <strong>⚡ 即时分析</strong><br/><br/>
-<img src="frontend/public/images/README-show/即时分析.png" alt="即时分析" width="95%"><br/>
+<img src="docs/assets/README-show/即时分析.png" alt="即时分析" width="95%"><br/>
 <em>粘贴代码 / 上传文件，秒出结果</em>
 </td>
 <td width="50%" align="center">
 <strong>🗂️ 项目管理</strong><br/><br/>
-<img src="frontend/public/images/README-show/项目管理.png" alt="项目管理" width="95%"><br/>
+<img src="docs/assets/README-show/项目管理.png" alt="项目管理" width="95%"><br/>
 <em>GitHub/GitLab/Gitea 导入，多项目协同管理</em>
 </td>
 </tr>
@@ -76,7 +76,7 @@
 
 ### 📊 专业报告
 
-<img src="frontend/public/images/README-show/审计报告示例.png" alt="审计报告" width="90%">
+<img src="docs/assets/README-show/审计报告示例.png" alt="审计报告" width="90%">
 
 *一键导出 PDF / Markdown / JSON*（图中为快速模式，非Agent模式报告）
 
@@ -200,7 +200,7 @@ DeepAudit 内测版本对 [OpenClaw](https://github.com/openclaw/openclaw) 项�
 DeepAudit 采用微服务架构，核心由 Multi-Agent 引擎驱动。
 
 <div align="center">
-<img src="frontend/public/images/README-show/架构图.png" alt="DeepAudit 架构图" width="90%">
+<img src="docs/assets/README-show/架构图.png" alt="DeepAudit 架构图" width="90%">
 </div>
 
 ### 🔄 审计工作流

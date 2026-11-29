@@ -1,8 +1,11 @@
 node_modules
 dist
+coverage
+src/**/__tests__
+**/*.test.*
 .git
 .gitignore
-*.md
-.env*
+**/*.md
+**/.env*
 .vscode
 .DS_Store

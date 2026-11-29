@@ -26,7 +26,7 @@
 </div>
 
 <div align="center">
-  <img src="frontend/public/DeepAudit.gif" alt="DeepAudit Demo" width="90%">
+  <img src="docs/assets/DeepAudit.gif" alt="DeepAudit Demo" width="90%">
 </div>
 
 ---
@@ -37,7 +37,7 @@
 
 ### 🤖 Agent 監査エントリー
 
-<img src="frontend/public/images/README-show/Agent审计入口（首页）.png" alt="Agent監査エントリー" width="90%">
+<img src="docs/assets/README-show/Agent审计入口（首页）.png" alt="Agent監査エントリー" width="90%">
 
 *ホームページから Multi-Agent ディープ監査へすばやくアクセス*
 
@@ -47,24 +47,24 @@
 <tr>
 <td width="50%" align="center">
 <strong>📋 監査フローログ</strong><br/><br/>
-<img src="frontend/public/images/README-show/审计流日志.png" alt="監査フローログ" width="95%"><br/>
+<img src="docs/assets/README-show/审计流日志.png" alt="監査フローログ" width="95%"><br/>
 <em>Agent の思考と実行プロセスをリアルタイムで確認</em>
 </td>
 <td width="50%" align="center">
 <strong>🎛️ スマートダッシュボード</strong><br/><br/>
-<img src="frontend/public/images/README-show/仪表盘.png" alt="ダッシュボード" width="95%"><br/>
+<img src="docs/assets/README-show/仪表盘.png" alt="ダッシュボード" width="95%"><br/>
 <em>プロジェクトのセキュリティ状況を一目で把握</em>
 </td>
 </tr>
 <tr>
 <td width="50%" align="center">
 <strong>⚡ 即時分析</strong><br/><br/>
-<img src="frontend/public/images/README-show/即时分析.png" alt="即時分析" width="95%"><br/>
+<img src="docs/assets/README-show/即时分析.png" alt="即時分析" width="95%"><br/>
 <em>コード貼り付け / ファイルアップロードで、数秒で結果が出る</em>
 </td>
 <td width="50%" align="center">
 <strong>🗂️ プロジェクト管理</strong><br/><br/>
-<img src="frontend/public/images/README-show/项目管理.png" alt="プロジェクト管理" width="95%"><br/>
+<img src="docs/assets/README-show/项目管理.png" alt="プロジェクト管理" width="95%"><br/>
 <em>GitHub/GitLab/Gitea からのインポート、複数プロジェクトの協調管理</em>
 </td>
 </tr>
@@ -74,7 +74,7 @@
 
 ### 📊 プロフェッショナルレポート
 
-<img src="frontend/public/images/README-show/审计报告示例.png" alt="監査レポート" width="90%">
+<img src="docs/assets/README-show/审计报告示例.png" alt="監査レポート" width="90%">
 
 *ワンクリックで PDF / Markdown / JSON をエクスポート*（図はクイックモードであり、Agent モードのレポートではありません）
 
@@ -198,7 +198,7 @@ DeepAudit の内部テスト版は [OpenClaw](https://github.com/openclaw/opencl
 DeepAudit はマイクロサービスアーキテクチャを採用し、コアは Multi-Agent エンジンによって駆動されます。
 
 <div align="center">
-<img src="frontend/public/images/README-show/架构图.png" alt="DeepAudit アーキテクチャ図" width="90%">
+<img src="docs/assets/README-show/架构图.png" alt="DeepAudit アーキテクチャ図" width="90%">
 </div>
 
 ### 🔄 監査ワークフロー

@@ -26,7 +26,7 @@
 </div>
 
 <div align="center">
-  <img src="frontend/public/DeepAudit.gif" alt="DeepAudit Demo" width="90%">
+  <img src="docs/assets/DeepAudit.gif" alt="DeepAudit Demo" width="90%">
 </div>
 
 ---
@@ -37,7 +37,7 @@
 
 ### Agent Audit Entry
 
-<img src="frontend/public/images/README-show/Agent审计入口（首页）.png" alt="Agent Audit Entry" width="90%">
+<img src="docs/assets/README-show/Agent审计入口（首页）.png" alt="Agent Audit Entry" width="90%">
 
 *Quick access to Multi-Agent deep audit from the homepage*
 
@@ -47,24 +47,24 @@
 <tr>
 <td width="50%" align="center">
 <strong>Audit Flow Logs</strong><br/><br/>
-<img src="frontend/public/images/README-show/审计流日志.png" alt="Audit Flow Logs" width="95%"><br/>
+<img src="docs/assets/README-show/审计流日志.png" alt="Audit Flow Logs" width="95%"><br/>
 <em>Real-time visibility into agent reasoning and execution</em>
 </td>
 <td width="50%" align="center">
 <strong>Smart Dashboard</strong><br/><br/>
-<img src="frontend/public/images/README-show/仪表盘.png" alt="Smart Dashboard" width="95%"><br/>
+<img src="docs/assets/README-show/仪表盘.png" alt="Smart Dashboard" width="95%"><br/>
 <em>Understand the overall security posture of a project at a glance</em>
 </td>
 </tr>
 <tr>
 <td width="50%" align="center">
 <strong>Instant Analysis</strong><br/><br/>
-<img src="frontend/public/images/README-show/即时分析.png" alt="Instant Analysis" width="95%"><br/>
+<img src="docs/assets/README-show/即时分析.png" alt="Instant Analysis" width="95%"><br/>
 <em>Paste code or upload files and get results in seconds</em>
 </td>
 <td width="50%" align="center">
 <strong>Project Management</strong><br/><br/>
-<img src="frontend/public/images/README-show/项目管理.png" alt="Project Management" width="95%"><br/>
+<img src="docs/assets/README-show/项目管理.png" alt="Project Management" width="95%"><br/>
 <em>Import from GitHub/GitLab/Gitea and manage multiple projects together</em>
 </td>
 </tr>
@@ -74,7 +74,7 @@
 
 ### Professional Reports
 
-<img src="frontend/public/images/README-show/审计报告示例.png" alt="Audit Report" width="90%">
+<img src="docs/assets/README-show/审计报告示例.png" alt="Audit Report" width="90%">
 
 *One-click export to PDF / Markdown / JSON* (the screenshot shows quick mode, not an Agent-mode report)
 
@@ -201,7 +201,7 @@ Users only need to import a project, and DeepAudit automatically starts the work
 DeepAudit uses a microservice architecture driven by a Multi-Agent engine at its core.
 
 <div align="center">
-<img src="frontend/public/images/README-show/架构图.png" alt="DeepAudit Architecture Diagram" width="90%">
+<img src="docs/assets/README-show/架构图.png" alt="DeepAudit Architecture Diagram" width="90%">
 </div>
 
 ### Audit Workflow
