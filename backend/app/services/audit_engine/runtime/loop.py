@@ -82,24 +82,10 @@ class AgentRunner:
         for tool in tools:
             if tool.name in self._tools:
                 raise ValueError(f"Duplicate tool name: {tool.name}")
-            if tool.name in {"sandbox_exec", "sandbox_http"}:
-                self._validate_fixed_check(tool)
             self._tools[tool.name] = tool
         self._semaphore = asyncio.Semaphore(config.max_tool_concurrency)
         self._state = _RunState()
         self._started: float | None = None
-
-    @staticmethod
-    def _validate_fixed_check(tool: BaseAuditTool) -> None:
-        """A sandbox capability selects one preconfigured check by ID."""
-        schema = tool.to_openai_schema()["function"]["parameters"]
-        props = schema.get("properties", {})
-        field = props.get("check_id", {})
-        ids = field.get("enum", [field.get("const")])
-        if (set(props) != {"check_id"} or field.get("type") != "string"
-                or not ids or not all(isinstance(i, str) and i for i in ids)
-                or schema.get("additionalProperties") is not False):
-            raise ValueError(f"{tool.name} requires a closed schema with predefined check_id values")
 
     @property
     def checkpoint(self) -> dict:

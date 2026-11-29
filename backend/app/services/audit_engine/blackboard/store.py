@@ -32,6 +32,7 @@ class _Snapshot(BaseModel):
     slices: dict[str, AuditSlice] = Field(default_factory=dict)
     signals: dict[str, SastSignal] = Field(default_factory=dict)
     findings: dict[str, CandidateFinding] = Field(default_factory=dict)
+    custom_rules: list[dict[str, Any]] = Field(default_factory=list)
 
 
 def _normalized_file(path: str | None) -> str:
@@ -148,6 +149,10 @@ class AuditBlackboard:
                 findings[stable_id] = existing
                 self._fingerprints[fingerprint] = stable_id
             return existing.model_copy(deep=True)
+
+    async def add_custom_rule(self, note: dict[str, Any]) -> None:
+        async with self._lock:
+            self._state.custom_rules.append(dict(note))
 
     async def get_finding(self, finding_id: str) -> CandidateFinding | None:
         async with self._lock:

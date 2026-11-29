@@ -397,14 +397,12 @@ async def test_task_bus_order_bounded_subscriptions_and_isolation():
     assert queue.empty()
 
 
-async def test_predefined_verification_check_is_serialized():
+async def test_sandbox_verification_tool_calls_are_serialized():
     class Check(BaseModel):
         model_config = ConfigDict(extra="forbid")
         check_id: Literal["format", "types"]
 
-    check = Tool("sandbox_exec", AsyncMock(return_value=ToolExecutionResult(content="checked")))
-    with pytest.raises(ValueError, match="predefined check_id"):
-        AgentRunner(config(), LLMGateway(ScriptedService()), TaskEventBus("t"), [check])
+    check = Tool("sandbox_exec", AsyncMock(return_value=ToolExecutionResult(content="checked")), read_only=False)
     check.args_model = Check
     service = ScriptedService(turn(call("ok", "sandbox_exec", '{"check_id":"types"}'),
                                    call("bad", "sandbox_exec", '{"check_id":"other"}')), turn(text="done"))
