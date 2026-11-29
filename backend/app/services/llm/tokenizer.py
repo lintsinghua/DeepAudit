@@ -4,6 +4,7 @@ Token Estimator - Token 计数器
 使用 tiktoken 进行精确计数，不可用时回退到启发式估算。
 """
 
+import json
 import logging
 from functools import lru_cache
 from typing import Optional
@@ -180,7 +181,7 @@ class TokenEstimator:
         return max(1, int(tokens + 0.5))
 
     @staticmethod
-    def estimate_messages_tokens(messages: list, model: str = "gpt-4") -> int:
+    def estimate_messages_tokens(messages: list, model: str = "gpt-4", tools: Optional[list] = None) -> int:
         """
         估算消息列表的 token 数量
 
@@ -207,6 +208,16 @@ class TokenEstimator:
                 for part in content:
                     if isinstance(part, dict) and part.get("type") == "text":
                         total += TokenEstimator.count_tokens(part.get("text", ""), model)
+
+            for key in ("name", "tool_call_id", "reasoning_content", "tool_calls"):
+                if msg.get(key):
+                    value = msg[key]
+                    if not isinstance(value, str):
+                        value = json.dumps(value, ensure_ascii=False)
+                    total += TokenEstimator.count_tokens(value, model)
+
+        if tools:
+            total += TokenEstimator.count_tokens(json.dumps(tools, ensure_ascii=False), model)
 
         # 消息列表的额外开销
         total += 3

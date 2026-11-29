@@ -119,11 +119,24 @@ class PromptCacheManager:
         # Anthropic Claude 支持缓存
         if provider.lower() in ["anthropic", "claude"]:
             # 检查模型名称
-            for cacheable_model in self.CACHEABLE_MODELS:
-                if cacheable_model in model.lower():
-                    return self.CACHEABLE_MODELS.get(cacheable_model, False)
+            for known, enabled in self.CACHEABLE_MODELS.items():
+                if known in model.lower():
+                    return enabled
+            return model.lower().rsplit("/", 1)[-1].startswith("claude-")
         
         return False
+
+    def mark_static_prefix(self, messages: List[Dict[str, Any]], model: str) -> List[Dict[str, Any]]:
+        """Mark the shared system/task prefix with one Anthropic cache breakpoint."""
+        if not self.supports_caching(model, "claude") or not messages or messages[0]["role"] != "system":
+            return messages
+        end = 1 if len(messages) > 1 and messages[1]["role"] == "user" and messages[1]["content"] else 0
+        tokens = sum(estimate_tokens(m["content"] or "", model) for m in messages[:end + 1])
+        if tokens < self.config.min_system_prompt_tokens:
+            return messages
+        marked = messages.copy()
+        marked[end] = self._add_cache_to_message(messages[end].copy())
+        return marked
     
     def determine_strategy(
         self,

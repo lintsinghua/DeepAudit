@@ -15,6 +15,7 @@ class LLMProvider(str, Enum):
     """支持的LLM提供商类型"""
     GEMINI = "gemini"        # Google Gemini
     OPENAI = "openai"        # OpenAI (GPT系列)
+    OPENROUTER = "openrouter"
     CLAUDE = "claude"        # Anthropic Claude
     QWEN = "qwen"            # 阿里云通义千问
     DEEPSEEK = "deepseek"    # DeepSeek
@@ -40,6 +41,14 @@ class LLMConfig:
     frequency_penalty: float = 0
     presence_penalty: float = 0
     custom_headers: Dict[str, str] = field(default_factory=dict)
+    reasoning_effort: Optional[str] = None
+
+    def output_token_limit(self, requested: Optional[int] = None, effort: Optional[str] = None) -> int:
+        if requested is not None:
+            return requested
+        if (effort or self.reasoning_effort) not in (None, "none") and self.max_tokens == 4096:
+            return 16384
+        return self.max_tokens
 
     def __post_init__(self):
         self.base_url = trusted_model_endpoint(self.base_url)
@@ -50,8 +59,27 @@ class LLMConfig:
 @dataclass
 class LLMMessage:
     """LLM请求消息"""
-    role: str  # 'system', 'user', 'assistant'
-    content: str
+    role: str
+    content: Optional[str] = ""
+    tool_calls: Optional[List[Dict[str, Any]]] = None
+    tool_call_id: Optional[str] = None
+    name: Optional[str] = None
+    reasoning_content: Optional[str] = None
+
+    @classmethod
+    def from_dict(cls, message: Dict[str, Any]) -> "LLMMessage":
+        return cls(role=message["role"], content=message.get("content", ""),
+                   tool_calls=message.get("tool_calls"), tool_call_id=message.get("tool_call_id"),
+                   name=message.get("name"), reasoning_content=message.get("reasoning_content"))
+
+    def to_dict(self) -> Dict[str, Any]:
+        message = {"role": self.role, "content": self.content}
+        fields = {"assistant": ("tool_calls", "reasoning_content"), "tool": ("tool_call_id", "name")}
+        for key in fields.get(self.role, ()):
+            value = getattr(self, key)
+            if value is not None:
+                message[key] = value
+        return message
 
 
 @dataclass
@@ -62,6 +90,11 @@ class LLMRequest:
     max_tokens: Optional[int] = None
     top_p: Optional[float] = None
     stream: bool = False
+    tools: Optional[List[Dict[str, Any]]] = None
+    tool_choice: Optional[Any] = None
+    parallel_tool_calls: Optional[bool] = None
+    reasoning_effort: Optional[str] = None
+    extra_body: Optional[Dict[str, Any]] = None
 
 
 @dataclass
@@ -70,6 +103,9 @@ class LLMUsage:
     prompt_tokens: int
     completion_tokens: int
     total_tokens: int
+    cached_tokens: int = 0
+    reasoning_tokens: int = 0
+    cost_usd: Optional[float] = None
 
 
 @dataclass
@@ -79,6 +115,8 @@ class LLMResponse:
     model: Optional[str] = None
     usage: Optional[LLMUsage] = None
     finish_reason: Optional[str] = None
+    tool_calls: Optional[List[Dict[str, Any]]] = None
+    reasoning_content: Optional[str] = None
 
 
 class LLMError(Exception):
@@ -102,6 +140,7 @@ class LLMError(Exception):
 DEFAULT_MODELS: Dict[LLMProvider, str] = {
     LLMProvider.GEMINI: "gemini-3-pro",
     LLMProvider.OPENAI: "gpt-5",
+    LLMProvider.OPENROUTER: "openai/gpt-5-mini",
     LLMProvider.CLAUDE: "claude-sonnet-4.5",
     LLMProvider.QWEN: "qwen3-max-instruct",
     LLMProvider.DEEPSEEK: "deepseek-v3.1-terminus",
@@ -117,6 +156,7 @@ DEFAULT_MODELS: Dict[LLMProvider, str] = {
 # 各平台API端点
 DEFAULT_BASE_URLS: Dict[LLMProvider, str] = {
     LLMProvider.OPENAI: "https://api.openai.com/v1",
+    LLMProvider.OPENROUTER: "https://openrouter.ai/api/v1",
     LLMProvider.QWEN: "https://dashscope.aliyuncs.com/compatible-mode/v1",
     LLMProvider.DEEPSEEK: "https://api.deepseek.com",
     LLMProvider.ZHIPU: "https://open.bigmodel.cn/api/paas/v4",

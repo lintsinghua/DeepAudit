@@ -1,0 +1,350 @@
+"""Task-scoped native function-calling loop for source review."""
+
+import asyncio
+import hashlib
+import json
+from collections.abc import Awaitable, Callable, Iterable
+from contextlib import aclosing
+from itertools import takewhile
+from time import monotonic
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from .context import ContextManager
+from .events import EventType, RuntimeEvent, TaskEventBus
+from .gateway import BudgetExhaustedError, LLMGateway, ModelRole
+from .tool_protocol import BaseAuditTool, ToolExecutionResult
+
+RunStatus = Literal["completed", "failed", "cancelled", "budget_exhausted", "max_iterations"]
+
+
+class AgentConfig(BaseModel):
+    agent_id: str
+    task_id: str
+    role: ModelRole
+    name: str
+    system_prompt: str
+    max_iterations: int = Field(20, ge=1)
+    max_tool_concurrency: int = Field(6, ge=1)
+    timeout_seconds: float = Field(300, gt=0)
+    stall_limit: int = Field(3, ge=1)
+    temperature: float | None = None
+    max_tokens: int | None = Field(None, ge=1)
+
+
+class AgentRunResult(BaseModel):
+    agent_id: str
+    role: ModelRole
+    status: RunStatus
+    final_text: str
+    submitted_artifacts: list[dict]
+    iterations: int
+    tool_calls: int
+    tokens_prompt: int
+    tokens_completion: int
+    tokens_cached: int
+    cost_usd: float
+    duration_ms: int
+    error: str | None
+    checkpoint: dict
+
+
+class _RunState(BaseModel):
+    iterations: int = 0
+    tool_calls: int = 0
+    submitted_artifacts: list[dict] = Field(default_factory=list)
+    final_text: str = ""
+    error: str | None = None
+    pending: list[dict] = Field(default_factory=list)
+    in_flight_write: str | None = None
+    last_signature: str = ""
+    repeats: int = 0
+    terminal: bool = False
+    duration_ms: int = 0
+
+
+class AgentRunner:
+    def __init__(self, config: AgentConfig, gateway: LLMGateway, event_bus: TaskEventBus,
+                 tools: Iterable[BaseAuditTool] = (), *, context: ContextManager | None = None,
+                 cancel_event: asyncio.Event | None = None, phase: str = "audit",
+                 on_checkpoint: Callable[[dict], Awaitable[None]] | None = None):
+        if event_bus.task_id != config.task_id:
+            raise ValueError("The event bus must belong to this task")
+        self.config = config
+        self.gateway = gateway
+        self.event_bus = event_bus
+        self.context = context
+        self.cancel_event = cancel_event if cancel_event is not None else asyncio.Event()
+        self.phase = phase
+        self._on_checkpoint = on_checkpoint
+        self._tools = {}
+        for tool in tools:
+            if tool.name in self._tools:
+                raise ValueError(f"Duplicate tool name: {tool.name}")
+            if tool.name in {"sandbox_exec", "sandbox_http"}:
+                self._validate_fixed_check(tool)
+            self._tools[tool.name] = tool
+        self._semaphore = asyncio.Semaphore(config.max_tool_concurrency)
+        self._state = _RunState()
+        self._started: float | None = None
+
+    @staticmethod
+    def _validate_fixed_check(tool: BaseAuditTool) -> None:
+        """A sandbox capability selects one preconfigured check by ID."""
+        schema = tool.to_openai_schema()["function"]["parameters"]
+        props = schema.get("properties", {})
+        field = props.get("check_id", {})
+        ids = field.get("enum", [field.get("const")])
+        if (set(props) != {"check_id"} or field.get("type") != "string"
+                or not ids or not all(isinstance(i, str) and i for i in ids)
+                or schema.get("additionalProperties") is not False):
+            raise ValueError(f"{tool.name} requires a closed schema with predefined check_id values")
+
+    @property
+    def checkpoint(self) -> dict:
+        state = self._state.model_dump(mode="json")
+        if self._started is not None:
+            state["duration_ms"] += int((monotonic() - self._started) * 1000)
+        return {"version": 1, "task_id": self.config.task_id, "agent_id": self.config.agent_id,
+                "role": self.config.role.value, "state": state,
+                "context": self.context.snapshot() if self.context is not None else None,
+                "budget": self.gateway.budget.snapshot()}
+
+    async def _save(self):
+        if self._on_checkpoint is not None:
+            await self._on_checkpoint(self.checkpoint)
+
+    async def _emit(self, kind: EventType, message: str = "", **payload):
+        await self.event_bus.publish(RuntimeEvent(
+            task_id=self.config.task_id, agent_id=self.config.agent_id, agent_role=self.config.role.value,
+            phase=self.phase, event_type=kind, message=message, payload=payload,
+        ))
+
+    async def resume_from_checkpoint(self, checkpoint: dict, *, cancel_event: asyncio.Event | None = None
+                                     ) -> AgentRunResult:
+        if self._started is not None:
+            raise RuntimeError("Agent is already running")
+        if (checkpoint["version"] != 1 or checkpoint["task_id"] != self.config.task_id
+                or checkpoint["agent_id"] != self.config.agent_id or checkpoint["role"] != self.config.role.value):
+            raise ValueError("Checkpoint version or agent identity mismatch")
+        self._state = _RunState.model_validate(checkpoint["state"])
+        if self.context is None:
+            self.context = ContextManager(self.config.system_prompt, "")
+        self.context.restore(checkpoint["context"])
+        self.gateway.budget.restore(checkpoint["budget"])
+        return await self.run(cancel_event=cancel_event)
+
+    async def run(self, initial_task_msg: str = "", *, cancel_event: asyncio.Event | None = None) -> AgentRunResult:
+        if self._started is not None:
+            raise RuntimeError("Agent is already running")
+        if self.context is None:
+            self.context = ContextManager(self.config.system_prompt, initial_task_msg)
+        if self._tools:
+            self._tools.setdefault("read_artifact", self.context.artifact_reader)
+        event = cancel_event if cancel_event is not None else self.cancel_event
+        self._started = monotonic()
+        state = self._state
+        state.error = None
+        deadline = asyncio.get_running_loop().time() + self.config.timeout_seconds - state.duration_ms / 1000
+        try:
+            try:
+                status = await self._run_until_cancelled(event, deadline)
+            except BudgetExhaustedError as exc:
+                status, state.error = "budget_exhausted", str(exc)
+            except Exception as exc:
+                status, state.error = "failed", str(exc)
+            try:
+                async with asyncio.timeout_at(deadline):
+                    await self._save()
+                    await self._emit("agent_error" if state.error else "agent_complete",
+                                     state.error or status, status=status)
+            except TimeoutError:
+                status, state.error = "failed", state.error or "Agent time limit exceeded"
+            except Exception as exc:
+                status, state.error = "failed", state.error or str(exc)
+        finally:
+            state.duration_ms += int((monotonic() - self._started) * 1000)
+            self._started = None
+
+        usage = self.gateway.budget.usage_for(self.config.agent_id)
+        return AgentRunResult(
+            agent_id=self.config.agent_id, role=self.config.role, status=status, final_text=state.final_text,
+            submitted_artifacts=state.submitted_artifacts, iterations=state.iterations, tool_calls=state.tool_calls,
+            tokens_prompt=usage.prompt_tokens, tokens_completion=usage.completion_tokens,
+            tokens_cached=usage.cached_tokens, cost_usd=usage.cost_usd, duration_ms=state.duration_ms,
+            error=state.error, checkpoint=self.checkpoint,
+        )
+
+    async def _run_until_cancelled(self, event: asyncio.Event, deadline: float) -> RunStatus:
+        if event.is_set():
+            return "cancelled"
+        if asyncio.get_running_loop().time() >= deadline:
+            raise TimeoutError("Agent time limit exceeded")
+        work = asyncio.create_task(self._drive(event))
+        cancellation = asyncio.create_task(event.wait())
+        try:
+            done, _ = await asyncio.wait((work, cancellation), return_when=asyncio.FIRST_COMPLETED,
+                                         timeout=deadline - asyncio.get_running_loop().time())
+            if work in done:
+                return work.result()
+            if event.is_set():
+                return "cancelled"
+            raise TimeoutError("Agent time limit exceeded")
+        finally:
+            work.cancel()
+            cancellation.cancel()
+            await asyncio.gather(work, cancellation, return_exceptions=True)
+
+    def _read_only(self, call: dict) -> bool:
+        name = call["function"]["name"]
+        tool = self._tools.get(name)
+        return name not in {"submit_artifact", "sandbox_exec", "sandbox_http"} and (tool is None or tool.read_only)
+
+    def _signature(self, calls: list[dict]) -> str:
+        batch = []
+        for call in calls:
+            fn = call["function"]
+            args = fn.get("arguments")
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    pass
+            batch.append(json.dumps([fn["name"], args], sort_keys=True, ensure_ascii=False))
+        if all(self._read_only(call) for call in calls):
+            batch.sort()
+        return hashlib.sha256(json.dumps(batch).encode()).hexdigest()
+
+    async def _drive(self, cancel: asyncio.Event) -> RunStatus:
+        await self._emit("agent_start", self.config.name)
+        state = self._state
+        schemas = [self._tools[name].to_openai_schema() for name in sorted(self._tools)]
+        while True:
+            if cancel.is_set():
+                return "cancelled"
+            if state.in_flight_write is not None:
+                raise RuntimeError(f"Interrupted write {state.in_flight_write} has an unconfirmed outcome")
+            if state.pending:
+                if state.repeats >= self.config.stall_limit and state.repeats > 1:
+                    await self._skip_pending("Repeated identical calls without progress")
+                    await self._emit("warning", "Repeated identical tool calls")
+                    raise RuntimeError("Agent stalled on repeated tool calls")
+                await self._dispatch(cancel)
+                continue
+            if state.terminal:
+                return "completed"
+            if state.iterations >= self.config.max_iterations:
+                return "max_iterations"
+
+            self.gateway.budget.check()
+            model = self.gateway.for_role(self.config.role).config.model
+            await self.context.compact(model=model, tools=schemas)
+            if cancel.is_set():
+                return "cancelled"
+            stream = self.gateway.stream(self.config.role, self.config.agent_id, self.context.messages,
+                                         tools=schemas, temperature=self.config.temperature,
+                                         max_tokens=self.config.max_tokens)
+            async with aclosing(stream):
+                async for chunk in stream:
+                    kind = chunk["type"]
+                    if kind in ("reasoning", "token"):
+                        event_type = "reasoning_delta" if kind == "reasoning" else "thinking_delta"
+                        await self._emit(event_type, chunk["content"], content=chunk["content"])
+                    elif kind == "error":
+                        raise RuntimeError(chunk.get("user_message") or chunk.get("error") or "Model request failed")
+                    elif kind == "done":
+                        self._accept_turn(chunk)
+            await self._save()
+
+    def _accept_turn(self, chunk: dict) -> None:
+        state = self._state
+        state.iterations += 1
+        if chunk.get("finish_reason") in {"length", "content_filter"}:
+            self.gateway.budget.check()
+            raise RuntimeError(f"Incomplete model turn ({chunk['finish_reason']})")
+        calls = chunk.get("tool_calls") or []
+        text = chunk.get("content") or ""
+        message = {"role": "assistant", "content": text}
+        if chunk.get("reasoning_content"):
+            message["reasoning_content"] = chunk["reasoning_content"]
+        if calls:
+            ids = [call.get("id") for call in calls]
+            if not all(ids) or len(set(ids)) != len(ids):
+                raise ValueError("Model returned missing or duplicate tool call IDs")
+            signature = self._signature(calls)
+            state.repeats = state.repeats + 1 if signature == state.last_signature else 1
+            state.last_signature = signature
+            message["tool_calls"] = calls
+            state.pending = list(calls)
+        else:
+            if not text.strip():
+                raise RuntimeError("Model returned an empty final answer")
+            state.terminal = True
+        state.final_text = text
+        self.context.messages.append(message)
+
+    async def _execute(self, call: dict) -> ToolExecutionResult:
+        fn = call["function"]
+        tool = self._tools.get(fn["name"])
+        if tool is None:
+            return ToolExecutionResult.failure("unknown_tool", "Choose a declared tool.", tool=fn["name"])
+        async with self._semaphore:
+            return await tool.run(fn.get("arguments", "{}"))
+
+    async def _dispatch(self, cancel: asyncio.Event) -> None:
+        state = self._state
+        await self._emit("tool_batch_start", count=len(state.pending))
+        while state.pending and not cancel.is_set():
+            if state.terminal:
+                await self._skip_pending("Terminal result already submitted")
+                return
+            reads = list(takewhile(self._read_only, state.pending))
+            group = reads or state.pending[:1]
+            for call in group:
+                await self._emit("tool_call", call["function"]["name"], call_id=call["id"])
+            if cancel.is_set():
+                return
+            if not reads:
+                # Persist intent before a side effect. An ambiguous interrupted write must not be retried.
+                state.in_flight_write = group[0]["id"]
+                await self._save()
+                if cancel.is_set():
+                    state.in_flight_write = None
+                    return
+            results = await asyncio.gather(*(self._execute(call) for call in group))
+            for call, result in zip(group, results):
+                await self._record(call, result)
+
+    async def _record(self, call: dict, result: ToolExecutionResult) -> None:
+        state = self._state
+        name = call["function"]["name"]
+        if state.in_flight_write and result.outcome_unknown:
+            raise RuntimeError(f"Unconfirmed outcome for {name} ({call['id']}): {result.content}")
+        artifact = result.artifact if not result.is_error else None
+        note = result.note if not result.is_error else None
+        content = result.content
+        if artifact is not None or note is not None:
+            content = json.dumps({"result": content, "artifact": artifact, "note": note}, ensure_ascii=False)
+        await self.context.append_tool_result(name, call["id"], content,
+                                              preserve=not self._read_only(call) or artifact is not None or note is not None)
+        state.tool_calls += 1
+        state.pending.pop(0)
+        state.in_flight_write = None
+        if artifact is not None:
+            state.submitted_artifacts.append(artifact)
+        if result.terminal and not result.is_error:
+            state.terminal = True
+            state.final_text = result.content
+        await self._save()
+        await self._emit("tool_result", name, call_id=call["id"], is_error=result.is_error)
+        if artifact is not None:
+            await self._emit("artifact_submitted", name, artifact=artifact)
+        if note is not None:
+            await self._emit("note_recorded", name, note=note)
+
+    async def _skip_pending(self, reason: str) -> None:
+        while self._state.pending:
+            call = self._state.pending[0]
+            await self.context.append_tool_result(call["function"]["name"], call["id"], reason)
+            self._state.pending.pop(0)
