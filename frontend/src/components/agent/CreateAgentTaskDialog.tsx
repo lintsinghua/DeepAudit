@@ -1,576 +1,190 @@
-/**
- * Agent 审计任务创建对话框
- * Cyberpunk Terminal Aesthetic
- */
-
-import { useState, useEffect, useMemo } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { FolderOpen, GitBranch, Loader2 } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
-import { ScrollArea } from "@/components/ui/scroll-area";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { BranchSelector } from "@/components/ui/branch-selector";
-import {
-  Search,
-  ChevronRight,
-  GitBranch,
-  Package,
-  Globe,
-  Loader2,
-  Bot,
-  Settings2,
-  Play,
-  Upload,
-  FolderOpen,
-} from "lucide-react";
-import { toast } from "sonner";
-import { api } from "@/shared/config/database";
-import { createAgentTask } from "@/shared/api/agentTasks";
-import { isRepositoryProject, isZipProject } from "@/shared/utils/projectUtils";
-import { getZipFileInfo, type ZipFileMeta } from "@/shared/utils/zipStorage";
-import { validateZipFile } from "@/features/projects/services/repoZipScan";
-import type { Project } from "@/shared/types";
 import FileSelectionDialog from "@/components/audit/FileSelectionDialog";
+import { useProjects } from "@/components/audit/hooks/useTaskForm";
+import { api } from "@/shared/config/database";
+import { validateZipFile } from "@/features/projects/services/repoZipScan";
+import { getZipFileInfo, type ZipFileMeta } from "@/shared/utils/zipStorage";
+import { createAgentTask, type AuditProfile, type CreateAgentTaskRequest, type EngineMode } from "@/shared/api/agentTasks";
+import { isRepositoryProject } from "@/shared/utils/projectUtils";
+import { cn } from "@/shared/utils/utils";
+import type { Project } from "@/shared/types";
 
-interface CreateAgentTaskDialogProps {
+const engines: { id: EngineMode; label: string; detail: string }[] = [
+  { id: "standard", label: "标准引擎（推荐）", detail: "Tree-sitter、离线 SAST、按需 LSP（Layer A）" },
+  { id: "deep_joern", label: "深度增强 / Joern", detail: "Layer A + Joern CPG 跨文件污点分析（Apache 2.0）" },
+  { id: "deep_codeql", label: "深度增强 / CodeQL", detail: "Layer A + GitHub CodeQL CLI" },
+];
+const profiles: { id: AuditProfile; label: string }[] = [
+  { id: "quick", label: "快速高危优先" }, { id: "standard", label: "平衡整仓" }, { id: "deep", label: "深度全量切片 + 变体扩扫" },
+];
+const excludes = ["node_modules/**", ".git/**", "dist/**", "build/**", "*.log"];
+const lines = (text: string) => [...new Set(text.split(/\r?\n/).map(value => value.trim()).filter(Boolean))];
+
+interface DialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  createStaticTask?: (request: CreateAgentTaskRequest) => Promise<{ id: string }>;
 }
 
-const DEFAULT_EXCLUDES = [
-  "node_modules/**",
-  ".git/**",
-  "dist/**",
-  "build/**",
-  "*.log",
-];
-
-export default function CreateAgentTaskDialog({
-  open,
-  onOpenChange,
-}: CreateAgentTaskDialogProps) {
+function Configuration({ projects, loading, close, createStaticTask }: {
+  projects: Project[]; loading: boolean; close: () => void; createStaticTask: DialogProps["createStaticTask"];
+}) {
   const navigate = useNavigate();
-
-  // 状态
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [loadingProjects, setLoadingProjects] = useState(true);
-  const [selectedProjectId, setSelectedProjectId] = useState<string>("");
-  const [searchTerm, setSearchTerm] = useState("");
-  const [branch, setBranch] = useState("main");
+  const [projectId, setProjectId] = useState("");
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [branch, setBranch] = useState("");
   const [branches, setBranches] = useState<string[]>([]);
   const [loadingBranches, setLoadingBranches] = useState(false);
-  const [excludePatterns, setExcludePatterns] = useState(DEFAULT_EXCLUDES);
-  const [showAdvanced, setShowAdvanced] = useState(false);
-  const [creating, setCreating] = useState(false);
+  const [archive, setArchive] = useState<ZipFileMeta | null>(null);
+  const [replacement, setReplacement] = useState<File | null>(null);
+  const [engine, setEngine] = useState<EngineMode>("standard");
+  const [profile, setProfile] = useState<AuditProfile>("standard");
+  const [concurrency, setConcurrency] = useState("4");
+  const [budget, setBudget] = useState("100000");
+  const [timeout, setTimeoutSeconds] = useState("1800");
+  const [targets, setTargets] = useState("");
+  const [patterns, setPatterns] = useState(excludes.join("\n"));
+  const [files, setFiles] = useState("");
+  const [filePicker, setFilePicker] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const project = projects.find(item => item.id === projectId);
+  const repo = !!project && isRepositoryProject(project);
 
-  // ZIP 文件状态
-  const [zipFile, setZipFile] = useState<File | null>(null);
-  const [storedZipInfo, setStoredZipInfo] = useState<ZipFileMeta | null>(null);
-  const [useStoredZip, setUseStoredZip] = useState(true);
-
-  // 文件选择状态
-  const [selectedFiles, setSelectedFiles] = useState<string[] | undefined>();
-  const [showFileSelection, setShowFileSelection] = useState(false);
-
-  const selectedProject = projects.find((p) => p.id === selectedProjectId);
-
-  // 加载项目列表
   useEffect(() => {
-    if (open) {
-      setLoadingProjects(true);
-      api.getProjects()
-        .then((data) => {
-          setProjects(data.filter((p: Project) => p.is_active));
-        })
-        .catch(() => {
-          toast.error("加载项目列表失败");
-        })
-        .finally(() => setLoadingProjects(false));
-
-      // 重置状态
-      setSelectedProjectId("");
-      setSearchTerm("");
-      setBranch("main");
-      setExcludePatterns(DEFAULT_EXCLUDES);
-      setShowAdvanced(false);
-      setZipFile(null);
-      setStoredZipInfo(null);
-      setSelectedFiles(undefined);
+    let active = true;
+    setFiles("");
+    setArchive(null);
+    setReplacement(null);
+    setBranches([]);
+    setBranch(project?.default_branch || "");
+    setLoadingBranches(repo);
+    if (project && !repo) {
+      getZipFileInfo(project.id).then(info => { if (active) setArchive(info); });
+    } else if (project) {
+      const fallback = project.default_branch || "main";
+      api.getProjectBranches(project.id).then(result => {
+        if (!active) return;
+        setBranches(result.branches.length ? result.branches : [fallback]);
+        setBranch(result.default_branch || result.branches[0] || fallback);
+        if (result.error) toast.error(result.error);
+      }).catch(() => {
+        if (!active) return;
+        setBranches([fallback]); setBranch(fallback); toast.error("加载分支失败，已使用项目默认分支");
+      }).finally(() => { if (active) setLoadingBranches(false); });
     }
-  }, [open]);
+    return () => { active = false; };
+  }, [project, repo]);
 
-  // 加载分支列表
-  useEffect(() => {
-    const loadBranches = async () => {
-      const project = projects.find((p) => p.id === selectedProjectId);
-      if (!project || !isRepositoryProject(project)) {
-        setBranches([]);
-        return;
-      }
-
-      setLoadingBranches(true);
-      try {
-        const result = await api.getProjectBranches(project.id);
-
-        if (result.error) {
-          toast.error(`加载分支失败: ${result.error}`);
-        }
-
-        setBranches(result.branches);
-        if (result.default_branch) {
-          setBranch(result.default_branch);
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "未知错误";
-        toast.error(`加载分支失败: ${msg}`);
-        setBranches([project.default_branch || "main"]);
-      } finally {
-        setLoadingBranches(false);
-      }
-    };
-
-    loadBranches();
-  }, [selectedProjectId, projects]);
-
-  // 加载 ZIP 文件信息
-  useEffect(() => {
-    const loadZipInfo = async () => {
-      if (!selectedProject || !isZipProject(selectedProject)) {
-        setStoredZipInfo(null);
-        return;
-      }
-
-      try {
-        const info = await getZipFileInfo(selectedProject.id);
-        setStoredZipInfo(info);
-        setUseStoredZip(info.has_file);
-      } catch {
-        setStoredZipInfo(null);
-      }
-    };
-
-    loadZipInfo();
-  }, [selectedProject?.id]);
-
-  // 过滤项目
-  const filteredProjects = useMemo(() => {
-    if (!searchTerm) return projects;
-    const term = searchTerm.toLowerCase();
-    return projects.filter(
-      (p) =>
-        p.name.toLowerCase().includes(term) ||
-        p.description?.toLowerCase().includes(term)
-    );
-  }, [projects, searchTerm]);
-
-  // 是否可以开始
-  const canStart = useMemo(() => {
-    if (!selectedProject) return false;
-    if (isZipProject(selectedProject)) {
-      return (useStoredZip && storedZipInfo?.has_file) || !!zipFile;
-    }
-    return !!selectedProject.repository_url && !!branch.trim();
-  }, [selectedProject, useStoredZip, storedZipInfo, zipFile, branch]);
-
-  // 创建任务
-  const handleCreate = async () => {
-    if (!selectedProject) return;
-
-    setCreating(true);
+  const sourceReady = repo ? !!project?.repository_url && !!branch.trim() && !loadingBranches : !!archive?.has_file || !!replacement;
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!createStaticTask || !project || !sourceReady || saving) return;
+    setSaving(true);
     try {
-      const agentTask = await createAgentTask({
-        project_id: selectedProject.id,
-        name: `Agent审计-${selectedProject.name}`,
-        branch_name: isRepositoryProject(selectedProject) ? branch : undefined,
-        exclude_patterns: excludePatterns,
-        target_files: selectedFiles,
-        verification_level: "sandbox",
-      });
-
-      onOpenChange(false);
-      toast.success("Agent 审计任务已创建");
-      navigate(`/agent-audit/${agentTask.id}`);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "创建失败";
-      toast.error(msg);
-    } finally {
-      setCreating(false);
-    }
-  };
-
-  // 处理文件上传
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      const validation = validateZipFile(file);
-      if (!validation.valid) {
-        toast.error(validation.error || "文件无效");
-        e.target.value = "";
-        return;
+      if (!repo && replacement) {
+        const uploaded = await api.uploadProjectZip(project.id, replacement);
+        setArchive({ has_file: true, ...uploaded });
+        setReplacement(null);
       }
-      setZipFile(file);
-      setUseStoredZip(false);
-    }
-  };
+      const targetFiles = lines(files);
+      const vulnerabilities = lines(targets);
+      const task = await createStaticTask({
+        project_id: project.id, name: name.trim() || `${project.name} 白盒审计`, description: description.trim() || undefined,
+        engine_mode: engine, audit_profile: profile, max_concurrency: Number(concurrency),
+        token_budget: Number(budget), timeout_seconds: Number(timeout), branch_name: repo ? branch : undefined,
+        exclude_patterns: lines(patterns), target_files: targetFiles.length ? targetFiles : undefined,
+        target_vulnerabilities: vulnerabilities.length ? vulnerabilities : undefined,
+      });
+      close();
+      navigate(`/agent-audit/${task.id}`);
+    } catch (error) { toast.error(error instanceof Error ? error.message : "创建任务失败"); }
+    finally { setSaving(false); }
+  }
 
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="!w-[min(90vw,520px)] !max-w-none max-h-[85vh] flex flex-col p-0 gap-0 cyber-dialog border border-border rounded-lg">
-        {/* Header */}
-        <DialogHeader className="px-5 py-4 border-b border-border flex-shrink-0 bg-muted">
-          <DialogTitle className="flex items-center gap-3 font-mono text-foreground">
-            <div className="p-2 bg-primary/20 rounded border border-primary/30">
-              <Bot className="w-5 h-5 text-primary" />
-            </div>
-            <div>
-              <span className="text-base font-bold uppercase tracking-wider">New Agent Audit</span>
-              <p className="text-xs text-muted-foreground font-normal mt-0.5">
-                AI-Powered Security Analysis
-              </p>
-            </div>
-          </DialogTitle>
-        </DialogHeader>
-
-        <div className="flex-1 overflow-y-auto p-5 space-y-5">
-          {/* 项目选择 */}
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-mono font-bold uppercase text-muted-foreground">
-                Select Project
-              </span>
-              <Badge className="cyber-badge-muted font-mono text-xs">
-                {filteredProjects.length} available
-              </Badge>
-            </div>
-
-            {/* 搜索框 */}
-            <div className="relative">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-              <Input
-                placeholder="Search projects..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="!pl-9 h-10 cyber-input"
-              />
-            </div>
-
-            {/* 项目列表 */}
-            <ScrollArea className="h-[200px] border border-border rounded bg-muted/50">
-              {loadingProjects ? (
-                <div className="flex items-center justify-center h-full">
-                  <Loader2 className="w-5 h-5 animate-spin text-primary" />
-                </div>
-              ) : filteredProjects.length === 0 ? (
-                <div className="flex flex-col items-center justify-center h-full text-muted-foreground font-mono">
-                  <Package className="w-8 h-8 mb-2 opacity-50" />
-                  <span className="text-sm">{searchTerm ? "No matches" : "No projects"}</span>
-                </div>
-              ) : (
-                <div className="p-1">
-                  {filteredProjects.map((project) => (
-                    <ProjectItem
-                      key={project.id}
-                      project={project}
-                      selected={selectedProjectId === project.id}
-                      onSelect={() => setSelectedProjectId(project.id)}
-                    />
-                  ))}
-                </div>
-              )}
-            </ScrollArea>
-          </div>
-
-          {/* 配置区域 */}
-          {selectedProject && (
-            <div className="space-y-4">
-              {/* 仓库项目：分支选择 */}
-              {isRepositoryProject(selectedProject) && (
-                <div className="flex items-center gap-3 p-3 border border-border rounded bg-blue-950/20">
-                  <GitBranch className="w-5 h-5 text-blue-400" />
-                  <span className="font-mono text-sm text-muted-foreground w-16">Branch</span>
-                  {loadingBranches ? (
-                    <div className="flex items-center gap-2 flex-1">
-                      <Loader2 className="w-4 h-4 animate-spin text-blue-400" />
-                      <span className="text-sm text-blue-400 font-mono">Loading...</span>
-                    </div>
-                  ) : (
-                    <BranchSelector
-                      value={branch}
-                      onChange={setBranch}
-                      branches={branches}
-                      placeholder="Select branch"
-                      className="flex-1"
-                    />
-                  )}
-                </div>
-              )}
-
-              {/* ZIP 项目：文件选择 */}
-              {isZipProject(selectedProject) && (
-                <div className="p-3 border border-border rounded bg-amber-950/20 space-y-3">
-                  <div className="flex items-center gap-3">
-                    <Package className="w-5 h-5 text-amber-400" />
-                    <span className="font-mono text-sm text-muted-foreground uppercase font-bold">ZIP File</span>
-                  </div>
-
-                  {storedZipInfo?.has_file && (
-                    <div
-                      className={`p-2 rounded border cursor-pointer transition-colors ${useStoredZip
-                          ? 'border-emerald-500/50 bg-emerald-950/30'
-                          : 'border-border hover:border-border bg-muted/50'
-                        }`}
-                      onClick={() => setUseStoredZip(true)}
-                    >
-                      <div className="flex items-center gap-2">
-                        <div className={`w-3 h-3 rounded-full border-2 ${useStoredZip ? 'border-emerald-500 bg-emerald-500' : 'border-border'
-                          }`} />
-                        <span className="text-sm text-foreground font-mono">
-                          {storedZipInfo.original_filename}
-                        </span>
-                        <Badge className="cyber-badge-success text-xs">
-                          Stored
-                        </Badge>
-                      </div>
-                    </div>
-                  )}
-
-                  <div
-                    className={`p-2 rounded border cursor-pointer transition-colors ${!useStoredZip && zipFile
-                        ? 'border-amber-500/50 bg-amber-950/30'
-                        : 'border-border hover:border-border bg-muted/50'
-                      }`}
-                  >
-                    <label className="flex items-center gap-2 cursor-pointer">
-                      <div className={`w-3 h-3 rounded-full border-2 ${!useStoredZip && zipFile ? 'border-amber-500 bg-amber-500' : 'border-border'
-                        }`} />
-                      <Upload className="w-4 h-4 text-muted-foreground" />
-                      <span className="text-sm text-muted-foreground font-mono">
-                        {zipFile ? zipFile.name : "Upload new file..."}
-                      </span>
-                      <input
-                        type="file"
-                        accept=".zip"
-                        onChange={handleFileChange}
-                        className="hidden"
-                      />
-                    </label>
-                  </div>
-                </div>
-              )}
-
-              {/* 高级选项 */}
-              <Collapsible open={showAdvanced} onOpenChange={setShowAdvanced}>
-                <CollapsibleTrigger className="flex items-center gap-2 text-xs font-mono text-muted-foreground hover:text-foreground transition-colors">
-                  <ChevronRight className={`w-4 h-4 transition-transform ${showAdvanced ? "rotate-90" : ""}`} />
-                  <Settings2 className="w-4 h-4" />
-                  <span className="uppercase font-bold">Advanced Options</span>
-                </CollapsibleTrigger>
-                <CollapsibleContent className="mt-3 space-y-3">
-                  {/* 文件选择 */}
-                  {(() => {
-                    const isRepo = isRepositoryProject(selectedProject);
-                    const isZip = isZipProject(selectedProject);
-                    const hasStoredZip = storedZipInfo?.has_file;
-                    const canSelectFiles = isRepo || (isZip && useStoredZip && hasStoredZip);
-
-                    return (
-                      <div className="flex items-center justify-between p-3 border border-dashed border-border rounded bg-muted/50">
-                        <div>
-                          <p className="font-mono text-xs uppercase font-bold text-muted-foreground">
-                            Scan Scope
-                          </p>
-                          <p className="text-sm text-foreground font-mono font-bold mt-1">
-                            {selectedFiles
-                              ? `${selectedFiles.length} files selected`
-                              : "All files"}
-                          </p>
-                        </div>
-                        <div className="flex gap-2">
-                          {selectedFiles && canSelectFiles && (
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => setSelectedFiles(undefined)}
-                              className="h-8 text-xs text-rose-400 hover:bg-rose-900/30 hover:text-rose-300"
-                            >
-                              Reset
-                            </Button>
-                          )}
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => setShowFileSelection(true)}
-                            disabled={!canSelectFiles}
-                            className="h-8 text-xs cyber-btn-outline font-mono font-bold disabled:opacity-50"
-                          >
-                            <FolderOpen className="w-3 h-3 mr-1" />
-                            Select Files
-                          </Button>
-                        </div>
-                      </div>
-                    );
-                  })()}
-
-                  {/* 排除模式 */}
-                  <div className="p-3 border border-dashed border-border rounded bg-muted/50 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono text-xs uppercase font-bold text-muted-foreground">
-                        Exclude Patterns
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setExcludePatterns(DEFAULT_EXCLUDES)}
-                        className="text-xs font-mono text-primary hover:text-primary/80"
-                      >
-                        Reset
-                      </button>
-                    </div>
-
-                    <div className="flex flex-wrap gap-1.5">
-                      {excludePatterns.map((p) => (
-                        <Badge
-                          key={p}
-                          className="bg-muted text-foreground border-0 font-mono text-xs cursor-pointer hover:bg-rose-900/50 hover:text-rose-400"
-                          onClick={() => setExcludePatterns((prev) => prev.filter((x) => x !== p))}
-                        >
-                          {p} ×
-                        </Badge>
-                      ))}
-                    </div>
-
-                    <Input
-                      placeholder="Add pattern, press Enter..."
-                      className="h-8 cyber-input text-sm"
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && e.currentTarget.value) {
-                          const val = e.currentTarget.value.trim();
-                          if (val && !excludePatterns.includes(val)) {
-                            setExcludePatterns((prev) => [...prev, val]);
-                          }
-                          e.currentTarget.value = "";
-                        }
-                      }}
-                    />
-                  </div>
-                </CollapsibleContent>
-              </Collapsible>
-            </div>
-          )}
+  const numericFields = [
+    { key: "concurrency", label: "最大并发数", value: concurrency, set: setConcurrency },
+    { key: "tokens", label: "Token 预算", value: budget, set: setBudget },
+    { key: "timeout", label: "超时（秒）", value: timeout, set: setTimeoutSeconds },
+  ];
+  return <form onSubmit={submit} className="flex min-h-0 flex-1 flex-col">
+    <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-4">
+      <label className="block space-y-1.5 text-sm font-medium">项目
+        <select required className="block h-10 w-full rounded-md border border-input bg-background px-3" value={projectId} onChange={e => setProjectId(e.target.value)} disabled={loading || saving}>
+          <option value="">{loading ? "正在加载项目…" : "选择项目"}</option>
+          {projects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+        </select>
+      </label>
+      {repo && <div className="flex items-center gap-3 text-sm"><GitBranch size={16} /><span>分支</span>
+        {loadingBranches ? <Loader2 className="size-4 motion-safe:animate-spin" /> :
+          <BranchSelector className="flex-1" value={branch} branches={branches} onChange={value => { setBranch(value); setFiles(""); }} />}
+      </div>}
+      {project && !repo && <div className="space-y-2">
+        {archive?.has_file && <p className="text-sm">当前项目 ZIP <span className="font-mono">{archive.original_filename}</span></p>}
+        <label className="block space-y-1 text-sm">{archive?.has_file ? "替换项目 ZIP（可选）" : "项目 ZIP"}
+          <Input type="file" accept=".zip" onChange={event => {
+            const file = event.target.files?.[0];
+            if (!file) { setReplacement(null); return; }
+            const validation = validateZipFile(file);
+            if (!validation.valid) { toast.error(validation.error); event.target.value = ""; setReplacement(null); return; }
+            setFiles(""); setReplacement(file);
+          }} />
+        </label>
+      </div>}
+      <fieldset className="space-y-2">
+        <legend className="mb-2 text-sm font-semibold">分析引擎</legend>
+        {engines.map(item => <label key={item.id} className={cn("flex cursor-pointer items-start gap-3 rounded-lg border border-border px-3 py-2.5 transition-colors focus-within:ring-2 focus-within:ring-primary", engine === item.id && "border-primary/50 bg-primary/5")}>
+          <input type="radio" className="mt-1 accent-primary focus:outline-none" name="engine_mode" value={item.id} checked={engine === item.id} onChange={() => setEngine(item.id)} />
+          <span><strong className="block text-sm font-medium">{item.label}</strong><span className="text-xs text-muted-foreground">{item.detail}</span></span>
+        </label>)}
+        {engine === "deep_codeql" && <p className="rounded-md bg-amber-500/10 px-3 py-2 text-xs leading-relaxed">
+          CodeQL 免费仓库分析适用于符合条款的开源项目或学术研究。私有商业仓库需要相应授权。{" "}
+          <a className="underline underline-offset-2" href="https://github.com/github/codeql-cli-binaries/blob/main/LICENSE.md" target="_blank" rel="noreferrer">GitHub CodeQL 许可条款</a>
+        </p>}
+      </fieldset>
+      <fieldset><legend className="mb-2 text-sm font-semibold">审计档位</legend>
+        <div className="grid gap-2 sm:grid-cols-[1fr_1fr_1.6fr]">{profiles.map(item => <label key={item.id} className={cn("flex cursor-pointer items-center justify-center rounded-md border border-border px-2 py-2 text-sm focus-within:ring-2 focus-within:ring-primary", profile === item.id && "border-primary/50 bg-primary/10 font-semibold")}>
+          <input type="radio" name="audit_profile" value={item.id} checked={profile === item.id} onChange={() => setProfile(item.id)} className="sr-only" />{item.label}
+        </label>)}</div>
+      </fieldset>
+      <fieldset><legend className="mb-2 text-sm font-semibold">并发与预算</legend>
+        <div className="grid grid-cols-3 gap-2">{numericFields.map(field => <label key={field.key} className="space-y-1 text-xs text-muted-foreground">{field.label}
+          <Input type="number" required min="1" step="1" value={field.value} onChange={e => field.set(e.target.value)} className="h-9 px-2 text-sm text-foreground" /></label>)}</div>
+      </fieldset>
+      <details className="rounded-lg border border-border p-3"><summary className="cursor-pointer rounded text-sm font-semibold">任务信息与审计范围</summary>
+        <div className="mt-3 space-y-3">
+          <label className="block space-y-1 text-sm">任务名称<Input value={name} maxLength={255} onChange={e => setName(e.target.value)} placeholder={project ? `${project.name} 白盒审计` : ""} /></label>
+          <label className="block space-y-1 text-sm">任务描述<Textarea value={description} onChange={e => setDescription(e.target.value)} rows={2} /></label>
+          <label className="block space-y-1 text-sm">目标漏洞类型（每行一项）<Textarea value={targets} onChange={e => setTargets(e.target.value)} placeholder="使用默认类型" rows={2} /></label>
+          <label className="block space-y-1 text-sm">排除模式（每行一项）<Textarea className="font-mono text-xs" value={patterns} onChange={e => setPatterns(e.target.value)} rows={3} /></label>
+          <label className="block space-y-1 text-sm">目标文件（每行一路径）<Textarea className="font-mono text-xs" value={files} onChange={e => setFiles(e.target.value)} placeholder="留空时审计整个项目" rows={3} /></label>
+          <Button type="button" size="sm" variant="outline" disabled={!sourceReady || !!replacement} onClick={() => setFilePicker(true)}><FolderOpen />从项目选择文件</Button>
         </div>
-
-        {/* Footer */}
-        <div className="flex-shrink-0 flex justify-end gap-3 px-5 py-4 bg-muted border-t border-border">
-          <Button
-            variant="ghost"
-            onClick={() => onOpenChange(false)}
-            disabled={creating}
-            className="px-4 h-10 font-mono text-muted-foreground hover:text-foreground hover:bg-muted"
-          >
-            Cancel
-          </Button>
-          <Button
-            onClick={handleCreate}
-            disabled={!canStart || creating}
-            className="px-5 h-10 cyber-btn-primary font-mono font-bold uppercase"
-          >
-            {creating ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin mr-2" />
-                Starting...
-              </>
-            ) : (
-              <>
-                <Play className="w-4 h-4 mr-2" />
-                Start Audit
-              </>
-            )}
-          </Button>
-        </div>
-      </DialogContent>
-
-      {/* 文件选择对话框 */}
-      <FileSelectionDialog
-        open={showFileSelection}
-        onOpenChange={setShowFileSelection}
-        projectId={selectedProjectId}
-        branch={branch}
-        excludePatterns={excludePatterns}
-        onConfirm={setSelectedFiles}
-      />
-    </Dialog>
-  );
+      </details>
+    </div>
+    <DialogFooter className="items-center px-5 py-3">
+      <Button type="button" size="sm" variant="ghost" onClick={close}>关闭</Button>
+      <Button type="submit" size="sm" disabled={saving || !project || !sourceReady}>{saving ? "正在创建…" : "创建并启动审计"}</Button>
+    </DialogFooter>
+    {filePicker && <FileSelectionDialog open={filePicker} onOpenChange={setFilePicker} projectId={projectId} branch={repo ? branch : undefined} excludePatterns={lines(patterns)} onConfirm={paths => setFiles(paths.join("\n"))} />}
+  </form>;
 }
 
-// 项目列表项
-function ProjectItem({
-  project,
-  selected,
-  onSelect,
-}: {
-  project: Project;
-  selected: boolean;
-  onSelect: () => void;
-}) {
-  const isRepo = isRepositoryProject(project);
-
-  return (
-    <div
-      className={`flex items-center gap-3 p-3 cursor-pointer rounded transition-all ${selected
-          ? "bg-primary/10 border border-primary/50"
-          : "hover:bg-muted border border-transparent"
-        }`}
-      onClick={onSelect}
-    >
-      <div className={`p-1.5 rounded ${isRepo ? "bg-blue-500/20" : "bg-amber-500/20"}`}>
-        {isRepo ? (
-          <Globe className="w-4 h-4 text-blue-400" />
-        ) : (
-          <Package className="w-4 h-4 text-amber-400" />
-        )}
-      </div>
-
-      <div className="flex-1 min-w-0">
-        <div className="flex items-center gap-2">
-          <span className={`font-mono text-sm truncate ${selected ? 'text-foreground font-bold' : 'text-foreground'}`}>
-            {project.name}
-          </span>
-          <Badge
-            className={`text-xs px-1 py-0 font-mono ${isRepo
-                ? "bg-blue-500/20 text-blue-400 border-blue-500/30"
-                : "bg-amber-500/20 text-amber-400 border-amber-500/30"
-              }`}
-          >
-            {isRepo ? "REPO" : "ZIP"}
-          </Badge>
-        </div>
-        {project.description && (
-          <p className="text-xs text-muted-foreground mt-0.5 font-mono truncate">
-            {project.description}
-          </p>
-        )}
-      </div>
-
-      {selected && (
-        <div className="w-2 h-2 rounded-full bg-primary animate-pulse shadow-[0_0_8px_rgba(255,107,44,0.6)]" />
-      )}
-    </div>
-  );
+export default function CreateAgentTaskDialog({ open, onOpenChange, createStaticTask = createAgentTask }: DialogProps) {
+  const { projects, loading, loadProjects } = useProjects();
+  useEffect(() => { if (open) void loadProjects(); }, [open, loadProjects]);
+  return <Dialog open={open} onOpenChange={onOpenChange}>
+    <DialogContent aria-describedby={undefined} className="audit-config flex max-h-[88dvh] w-[min(94vw,36rem)] max-w-none flex-col gap-0 rounded-xl">
+      <DialogHeader className="border-b border-border px-5 py-4"><DialogTitle className="text-lg font-semibold tracking-normal">新建白盒审计</DialogTitle></DialogHeader>
+      {open && <Configuration projects={projects} loading={loading} close={() => onOpenChange(false)} createStaticTask={createStaticTask} />}
+    </DialogContent>
+  </Dialog>;
 }

@@ -267,7 +267,7 @@ describe("agentTasks API", () => {
 
 	// ---- getAgentTree ----
 	describe("getAgentTree", () => {
-		it("should GET /agent-tasks/:taskId/agent-tree", async () => {
+		it("should GET /agent-tasks/:taskId/tree", async () => {
 			const mockTree = {
 				task_id: "task-1",
 				root_agent_id: "agent-root",
@@ -282,7 +282,7 @@ describe("agentTasks API", () => {
 
 			const result = await getAgentTree("task-1");
 
-			expect(apiClient.get).toHaveBeenCalledWith("/agent-tasks/task-1/agent-tree");
+			expect(apiClient.get).toHaveBeenCalledWith("/agent-tasks/task-1/tree");
 			expect(result).toEqual(mockTree);
 		});
 	});

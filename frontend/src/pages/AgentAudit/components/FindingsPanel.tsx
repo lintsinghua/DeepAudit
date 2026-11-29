@@ -1,0 +1,159 @@
+import { useMemo, useState } from "react";
+import { Check, ChevronDown, FileCode2, GitPullRequest, ShieldCheck } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { updateAgentFinding, type AgentFinding, type EvidenceStep } from "@/shared/api/agentTasks";
+import { cn } from "@/shared/utils/utils";
+import { Empty, EvidenceCode, FilterSelect, RecordFields, Severity, Tag } from "./WorkbenchUI";
+import { findingGroup, groupLabels, locationLabel, orderedEvidence, severityLabels, statusLabels, tierLabel, verdictLabel, type FindingGroup } from "../workbench";
+
+const roles: Record<string, string> = {
+  source: "Source", propagator: "Propagator", sanitizer_bypass: "Sanitizer Bypass", sink: "Sink",
+};
+
+export function EvidenceChainViewer({ steps }: { steps: EvidenceStep[] }) {
+  return <section aria-label="跨文件证据链" className="space-y-3">
+    <h3 className="flex items-center gap-2 text-sm font-semibold"><GitPullRequest size={16} />跨文件证据链</h3>
+    <ol className="ml-2 space-y-3 border-l border-border">
+      {orderedEvidence(steps).map((step, index) => <li key={`${step.step}-${index}`} className="relative pl-5">
+        <span aria-hidden="true" className="absolute -left-[5px] top-2 size-2 rounded-full bg-primary ring-4 ring-card" />
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <Tag>{roles[step.role] ?? step.role}</Tag>
+          <span className="break-all font-mono text-xs">{locationLabel(step.file_path, step.line_start, step.line_end)}</span>
+          {step.symbol && <code className="break-all text-xs text-muted-foreground">{step.symbol}</code>}
+        </div>
+        {step.explanation && <p className="mt-1.5 whitespace-pre-wrap text-sm">{step.explanation}</p>}
+        {step.code_snippet && <details className="mt-1">
+          <summary className="w-fit cursor-pointer rounded py-1 text-xs font-medium text-primary">查看代码</summary>
+          <EvidenceCode code={step.code_snippet} start={step.line_start} />
+        </details>}
+      </li>)}
+    </ol>
+  </section>;
+}
+
+export function CriticReviewCard({ finding }: { finding: AgentFinding }) {
+  const verdict = finding.critic_verdict;
+  return <section className="space-y-3 rounded-lg border border-border bg-background/60 p-4">
+    <div className="flex flex-wrap items-center gap-2">
+      <h3 className="mr-auto flex items-center gap-2 text-sm font-semibold"><ShieldCheck size={16} />Critic 审查</h3>
+      <Tag className={verdict === "rejected_fp" ? "bg-amber-500/10" : verdict ? "bg-emerald-500/10" : ""}>{verdictLabel(verdict)}</Tag>
+    </div>
+    <dl className="flex flex-wrap gap-x-5 gap-y-2 text-xs">
+      {finding.critic_confidence != null && <div><dt className="text-muted-foreground">Critic 置信度</dt><dd>{Math.round(finding.critic_confidence * 100)}%</dd></div>}
+      {finding.hard_gate_passed != null && <div><dt className="text-muted-foreground">证据硬校验</dt><dd>{finding.hard_gate_passed ? "通过" : "未通过"}</dd></div>}
+      {finding.original_severity && <div><dt className="text-muted-foreground">原始严重度</dt><dd>{severityLabels[finding.original_severity] ?? finding.original_severity}</dd></div>}
+    </dl>
+    {finding.attack_preconditions && <div><h4 className="text-xs font-semibold text-muted-foreground">攻击前置条件</h4><p className="mt-1 whitespace-pre-wrap text-sm">{finding.attack_preconditions}</p></div>}
+    {finding.critic_reasoning && <div><h4 className="text-xs font-semibold text-muted-foreground">裁决依据</h4><p className="mt-1 whitespace-pre-wrap text-sm">{finding.critic_reasoning}</p></div>}
+    {!!finding.counter_evidence?.length && <div><h4 className="text-xs font-semibold text-muted-foreground">反证检查</h4>
+      <ul className="mt-1 space-y-1">{finding.counter_evidence.map((check, i) => <li key={i} className="rounded border border-border px-3"><RecordFields record={check} /></li>)}</ul>
+    </div>}
+  </section>;
+}
+
+function VerificationCard({ finding, legacy, refresh }: { finding: AgentFinding; legacy: boolean; refresh: () => void }) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  async function triage(status: string) {
+    if (saving || legacy) return;
+    setSaving(true);
+    setError("");
+    try {
+      await updateAgentFinding(finding.task_id, finding.id, { status });
+      refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "更新状态失败");
+    } finally {
+      setSaving(false);
+    }
+  }
+  return <section className="space-y-3 rounded-lg border border-border bg-background/60 p-4">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h3 className="flex items-center gap-2 text-sm font-semibold"><FileCode2 size={16} />验证与修复</h3>
+      <Tag>{tierLabel(finding.verification_tier, legacy)}</Tag>
+    </div>
+    {finding.poc_code && <details><summary className="cursor-pointer rounded text-sm">验证脚本 / PoC</summary>
+      <EvidenceCode code={finding.poc_code} />
+    </details>}
+    {!!finding.poc_steps?.length && <div><h4 className="text-xs font-semibold text-muted-foreground">验证步骤</h4>
+      <ol className="mt-1 list-decimal space-y-1 pl-5 text-sm">{finding.poc_steps.map((step, idx) => <li key={idx} className="whitespace-pre-wrap">{step}</li>)}</ol>
+    </div>}
+    {finding.poc_output && <details><summary className="cursor-pointer rounded text-sm">沙箱执行输出</summary>
+      <pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-3 text-xs">{finding.poc_output}</pre>
+    </details>}
+    {(finding.fix_description || finding.suggestion) && <div><h4 className="text-xs font-semibold text-muted-foreground">修复建议</h4>
+      <p className="mt-1 whitespace-pre-wrap text-sm">{finding.fix_description || finding.suggestion}</p></div>}
+    {finding.fix_code && <details><summary className="cursor-pointer rounded text-sm">修复代码 / Diff</summary><EvidenceCode code={finding.fix_code} diff /></details>}
+    <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
+      <span className="mr-auto text-xs text-muted-foreground">人工处置 <strong className="font-medium text-foreground">{statusLabels[finding.status] ?? finding.status}</strong></span>
+      {!legacy && (["confirmed", "false_positive", "fixed"] as const).map(status =>
+        <Button key={status} size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={saving || finding.status === status} onClick={() => void triage(status)}>
+          {finding.status === status && <Check size={12} />}{({ confirmed: "确认漏洞", false_positive: "标为误报", fixed: "标为已修复" })[status]}
+        </Button>)}
+    </div>
+    {error && <p role="alert" className="text-sm text-destructive">更新失败 {error}</p>}
+  </section>;
+}
+
+export function FindingsPanel({ findings, legacy, focusId, refresh }: {
+  findings: AgentFinding[]; legacy: boolean; focusId: string | null; refresh: () => void;
+}) {
+  const focused = findings.find(item => item.id === focusId);
+  const [chosenGroup, setGroup] = useState<FindingGroup | null>(null);
+  const [severity, setSeverity] = useState("");
+  const [openId, setOpenId] = useState<string | null>();
+  const groups = useMemo(() => {
+    const result: Record<FindingGroup, AgentFinding[]> = { confirmed: [], review: [], rejected: [] };
+    for (const finding of findings) {
+      if (!severity || severity === finding.severity) result[findingGroup(finding, legacy)].push(finding);
+    }
+    return result;
+  }, [findings, legacy, severity]);
+  const available: FindingGroup[] = legacy ? ["confirmed", "review"] : ["confirmed", "review", "rejected"];
+  const group = chosenGroup ?? (focused && findingGroup(focused, legacy)) ?? available.find(key => groups[key].length) ?? "confirmed";
+  const items = groups[group];
+  const expanded = openId === undefined ? (items.find(item => item.id === focusId) ?? items[0])?.id : openId;
+
+  return <div className="space-y-4">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div aria-label="发现分组" role="group" className="flex flex-wrap gap-1.5">
+        {available.map(key => <button key={key} type="button" aria-pressed={group === key}
+          className={cn("rounded-full border border-border px-3 py-1.5 text-xs transition-colors hover:bg-muted", group === key && "border-primary/50 bg-primary/10 font-semibold")}
+          onClick={() => { setGroup(key); setOpenId(undefined); }}>
+          {legacy && key === "confirmed" ? "已验证" : groupLabels[key]} <span className="ml-1 font-mono tabular-nums">{groups[key].length}</span>
+        </button>)}
+      </div>
+      <FilterSelect aria-label="严重度" value={severity} onChange={e => { setSeverity(e.target.value); setOpenId(undefined); }}>
+        <option value="">全部严重度</option>
+        {Object.entries(severityLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+      </FilterSelect>
+    </div>
+    {items.length === 0 && <Empty>{findings.length ? "当前筛选下没有发现" : "暂无漏洞发现"}</Empty>}
+    <div className="space-y-2">
+      {items.map(item => {
+        const open = expanded === item.id;
+        return <article key={item.id} className={cn("min-w-0 overflow-hidden rounded-lg border border-border bg-card", open && "border-primary/35")}>
+          <button type="button" aria-expanded={open} aria-controls={`finding-${item.id}`} className="flex w-full items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-muted/40 focus-visible:-outline-offset-2"
+            onClick={() => setOpenId(open ? null : item.id)}>
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2"><Severity value={item.severity} /><strong className="break-words text-sm">{item.title}</strong></div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                {item.cwe_id && <span>{item.cwe_id}</span>}
+                <span className="break-all font-mono">{locationLabel(item.file_path, item.line_start, item.line_end)}</span>
+                <span>{tierLabel(item.verification_tier, legacy)}</span>
+              </div>
+            </div>
+            <ChevronDown className={cn("mt-0.5 size-4 shrink-0 text-muted-foreground motion-safe:transition-transform", open && "rotate-180")} />
+          </button>
+          {open && <div id={`finding-${item.id}`} className="space-y-4 border-t border-border p-4 motion-safe:animate-in motion-safe:fade-in-0">
+            {item.description && <p className="whitespace-pre-wrap text-sm leading-relaxed">{item.description}</p>}
+            {item.evidence_chain?.length ? <EvidenceChainViewer steps={item.evidence_chain} />
+              : item.code_snippet && <EvidenceCode code={item.code_snippet} start={item.line_start ?? 1} />}
+            {!legacy && <CriticReviewCard finding={item} />}
+            <VerificationCard finding={item} legacy={legacy} refresh={refresh} />
+          </div>}
+        </article>;
+      })}
+    </div>
+  </div>;
+}

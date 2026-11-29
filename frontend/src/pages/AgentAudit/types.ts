@@ -3,7 +3,7 @@
  * Type definitions for the Agent Audit page
  */
 
-import type { AgentTask, AgentFinding, AgentTreeNode } from "@/shared/api/agentTasks";
+import type { AgentTask, AgentFinding, AgentTreeNode, AgentTreeResponse } from "@/shared/api/agentTasks";
 
 // ============ Log Types ============
 
@@ -40,55 +40,6 @@ export interface LogItem {
 // ============ Connection Types ============
 
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
-
-// ============ State Types ============
-
-export interface AgentAuditState {
-  task: AgentTask | null;
-  findings: AgentFinding[];
-  agentTree: AgentTreeResponse | null;
-  logs: LogItem[];
-  selectedAgentId: string | null;
-  showAllLogs: boolean;
-  isLoading: boolean;
-  error: string | null;
-  connectionStatus: ConnectionStatus;
-  isAutoScroll: boolean;
-  expandedLogIds: Set<string>;
-}
-
-export interface AgentTreeResponse {
-  task_id: string;
-  root_agent_id: string | null;
-  total_agents: number;
-  running_agents: number;
-  completed_agents: number;
-  failed_agents: number;
-  total_findings: number;
-  nodes: AgentTreeNode[];
-}
-
-// ============ Action Types ============
-
-export type AgentAuditAction =
-  | { type: 'SET_TASK'; payload: AgentTask }
-  | { type: 'SET_FINDINGS'; payload: AgentFinding[] }
-  | { type: 'ADD_FINDING'; payload: Partial<AgentFinding> & { id: string } }
-  | { type: 'SET_AGENT_TREE'; payload: AgentTreeResponse }
-  | { type: 'SET_LOGS'; payload: LogItem[] }
-  | { type: 'ADD_LOG'; payload: Omit<LogItem, 'id' | 'time'> & { id?: string; time?: string } }
-  | { type: 'UPDATE_LOG'; payload: { id: string; updates: Partial<LogItem> } }
-  | { type: 'UPDATE_OR_ADD_PROGRESS_LOG'; payload: { progressKey: string; title: string; agentName?: string; time?: string } }
-  | { type: 'COMPLETE_TOOL_LOG'; payload: { toolName: string; output: string; duration: number } }
-  | { type: 'REMOVE_LOG'; payload: string }
-  | { type: 'SELECT_AGENT'; payload: string | null }
-  | { type: 'TOGGLE_SHOW_ALL_LOGS' }
-  | { type: 'SET_LOADING'; payload: boolean }
-  | { type: 'SET_ERROR'; payload: string | null }
-  | { type: 'SET_CONNECTION_STATUS'; payload: ConnectionStatus }
-  | { type: 'SET_AUTO_SCROLL'; payload: boolean }
-  | { type: 'TOGGLE_LOG_EXPANDED'; payload: string }
-  | { type: 'RESET' };
 
 // ============ Component Props ============
 

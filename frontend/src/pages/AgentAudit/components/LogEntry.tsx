@@ -8,7 +8,7 @@ import { memo } from "react";
 import {
   ChevronDown, ChevronUp, Loader2,
   CheckCircle2, Wifi, XOctagon, AlertTriangle,
-  Play, ArrowRight, Zap
+  Play, Zap
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { LOG_TYPE_CONFIG, SEVERITY_COLORS } from "../constants";
@@ -28,7 +28,7 @@ const LOG_TYPE_LABELS: Record<string, string> = {
 };
 
 // Helper to format title (remove emojis and clean up)
-function formatTitle(title: string, type: string): string {
+function formatTitle(title: string): string {
   // Remove common emojis
   let cleaned = title
     .replace(/[\u{1F300}-\u{1F9FF}]/gu, '')
@@ -79,7 +79,7 @@ export const LogEntry = memo(function LogEntry({ item, isExpanded, onToggle }: L
   const showContent = isThinking || isExpanded;
   const isCollapsible = !isThinking && item.content;
 
-  const formattedTitle = formatTitle(item.title, item.type);
+  const formattedTitle = formatTitle(item.title);
   const statusIcon = isInfo ? getStatusIcon(formattedTitle) : null;
 
   return (

@@ -1,173 +1,49 @@
-/**
- * Agent Tree Node Component
- * Clean tree visualization with simple connection lines
- */
-
-import { useState, memo } from "react";
-import { ChevronDown, ChevronRight, Bot, Cpu, Scan, FileSearch, ShieldCheck, Zap } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
-import { AGENT_STATUS_CONFIG } from "../constants";
+import { useState } from "react";
+import { ChevronDown, ChevronRight, Layers3 } from "lucide-react";
+import { cn } from "@/shared/utils/utils";
 import type { AgentTreeNodeItemProps } from "../types";
+import type { AuditSlice } from "@/shared/api/agentTasks";
+import { statusLabels } from "../workbench";
+import { Tag } from "./WorkbenchUI";
 
-// Agent type icons
-const AGENT_TYPE_ICONS: Record<string, React.ReactNode> = {
-  orchestrator: <Cpu className="w-4 h-4 text-violet-600 dark:text-violet-500" />,
-  recon: <Scan className="w-4 h-4 text-teal-600 dark:text-teal-500" />,
-  analysis: <FileSearch className="w-4 h-4 text-amber-600 dark:text-amber-500" />,
-  verification: <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-500" />,
+const roleColors: Record<string, string> = {
+  orchestrator: "bg-violet-500/10 text-violet-700 dark:text-violet-300",
+  architect: "bg-sky-500/10 text-sky-700 dark:text-sky-300",
+  hunter: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
+  critic: "bg-rose-500/10 text-rose-700 dark:text-rose-300",
+  verifier: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
 };
 
-// Agent type background colors
-const AGENT_TYPE_BG: Record<string, string> = {
-  orchestrator: 'bg-violet-100 dark:bg-violet-500/15 border-violet-300 dark:border-violet-500/30',
-  recon: 'bg-teal-100 dark:bg-teal-500/15 border-teal-300 dark:border-teal-500/30',
-  analysis: 'bg-amber-100 dark:bg-amber-500/15 border-amber-300 dark:border-amber-500/30',
-  verification: 'bg-emerald-100 dark:bg-emerald-500/15 border-emerald-300 dark:border-emerald-500/30',
-};
+type NodeProps = AgentTreeNodeItemProps & { slices?: Map<string, AuditSlice>; onSlice?: (id: string) => void };
 
-export const AgentTreeNodeItem = memo(function AgentTreeNodeItem({
-  node,
-  depth = 0,
-  selectedId,
-  onSelect,
-  isLast = false
-}: AgentTreeNodeItemProps & { isLast?: boolean }) {
+export function AgentTreeNodeItem({ node, depth = 0, selectedId, onSelect, slices, onSlice }: NodeProps) {
   const [expanded, setExpanded] = useState(true);
-  const hasChildren = node.children && node.children.length > 0;
-  const isSelected = selectedId === node.agent_id;
-  const isRunning = node.status === 'running';
-  const isCompleted = node.status === 'completed';
-  const isFailed = node.status === 'failed';
-
-  const typeIcon = AGENT_TYPE_ICONS[node.agent_type] || <Bot className="w-3.5 h-3.5 text-muted-foreground" />;
-  const typeBg = AGENT_TYPE_BG[node.agent_type] || 'bg-muted border-border';
-
-  const indent = depth * 24;
-
-  return (
-    <div className="relative">
-      {/* 树形连接线 */}
-      {depth > 0 && (
-        <>
-          {/* 垂直线 - 从父节点延伸下来 */}
-          <div
-            className="absolute border-l-2 border-slate-300 dark:border-slate-600"
-            style={{
-              left: `${indent - 12}px`,
-              top: 0,
-              height: isLast ? '20px' : '100%',
-            }}
-          />
-          {/* 水平线 - 连接到当前节点 */}
-          <div
-            className="absolute border-t-2 border-slate-300 dark:border-slate-600"
-            style={{
-              left: `${indent - 12}px`,
-              top: '20px',
-              width: '12px',
-            }}
-          />
-        </>
-      )}
-
-      {/* Node item */}
-      <div
-        className={`
-          relative flex items-center gap-2 py-2 px-2 cursor-pointer rounded-md
-          ${isSelected
-            ? 'bg-primary/15 border-2 border-primary shadow-[0_0_12px_rgba(255,95,31,0.4)]'
-            : isRunning
-              ? 'bg-emerald-50 dark:bg-emerald-950/30 border-2 border-emerald-400 dark:border-emerald-500 shadow-[0_0_10px_rgba(52,211,153,0.3)]'
-              : isCompleted
-                ? 'bg-slate-50 dark:bg-card border border-emerald-300 dark:border-emerald-600'
-                : isFailed
-                  ? 'bg-rose-50 dark:bg-rose-950/20 border border-rose-300 dark:border-rose-500'
-                  : node.status === 'waiting'
-                    ? 'bg-amber-50 dark:bg-amber-950/20 border border-amber-300 dark:border-amber-500'
-                    : 'bg-slate-50 dark:bg-card border border-slate-300 dark:border-slate-600 hover:border-slate-400 dark:hover:border-slate-500'
-          }
-        `}
-        style={{ marginLeft: `${indent}px` }}
-        onClick={() => onSelect(node.agent_id)}
-      >
-        {/* Expand/collapse button */}
-        {hasChildren ? (
-          <button
-            onClick={(e) => { e.stopPropagation(); setExpanded(!expanded); }}
-            className="flex-shrink-0 w-5 h-5 flex items-center justify-center rounded hover:bg-muted"
-          >
-            {expanded ? (
-              <ChevronDown className="w-4 h-4 text-muted-foreground" />
-            ) : (
-              <ChevronRight className="w-4 h-4 text-muted-foreground" />
-            )}
-          </button>
-        ) : (
-          <span className="w-5" />
-        )}
-
-        {/* Status indicator */}
-        <div className="relative flex-shrink-0">
-          <div className={`
-            w-2.5 h-2.5 rounded-full
-            ${isRunning ? 'bg-emerald-500' : ''}
-            ${isCompleted ? 'bg-emerald-500' : ''}
-            ${isFailed ? 'bg-rose-500' : ''}
-            ${node.status === 'waiting' ? 'bg-amber-500' : ''}
-            ${node.status === 'created' ? 'bg-slate-400' : ''}
-          `} />
-          {isRunning && (
-            <div className="absolute inset-0 w-2.5 h-2.5 rounded-full bg-emerald-500 animate-ping opacity-50" />
-          )}
-        </div>
-
-        {/* Agent type icon */}
-        <div className={`flex-shrink-0 p-1 rounded border ${typeBg}`}>
-          {typeIcon}
-        </div>
-
-        {/* Agent name */}
-        <span className={`
-          text-sm font-mono truncate flex-1
-          ${isSelected ? 'text-foreground font-semibold' : 'text-foreground'}
-        `}>
-          {node.agent_name}
-        </span>
-
-        {/* Metrics */}
-        <div className="flex items-center gap-1.5 flex-shrink-0">
-          {(node.iterations ?? 0) > 0 && (
-            <div className="flex items-center gap-1 text-xs text-muted-foreground font-mono bg-muted px-1.5 py-0.5 rounded border border-border">
-              <Zap className="w-3 h-3" />
-              <span>{node.iterations}</span>
-            </div>
-          )}
-
-          {!node.parent_agent_id && node.findings_count > 0 && (
-            <Badge className="h-5 px-2 text-xs bg-rose-100 dark:bg-rose-500/20 text-rose-600 dark:text-rose-300 border border-rose-300 dark:border-rose-500/40 font-mono font-bold">
-              {node.findings_count}
-            </Badge>
-          )}
-        </div>
+  const role = node.role || node.agent_type;
+  const roleKey = role?.toLowerCase() ?? "";
+  const color = roleColors[roleKey] ?? (roleKey.includes("hunt") ? roleColors.hunter : "bg-muted");
+  const slice = node.slice_id && slices?.get(node.slice_id);
+  return <li>
+    <div className={cn("rounded-md border px-2 py-1", selectedId === node.agent_id ? "border-primary/50 bg-primary/5" : "border-transparent hover:bg-muted/50")}>
+      <div className="flex items-start gap-1">
+        {!!node.children?.length && <button type="button" aria-label={`${expanded ? "折叠" : "展开"} ${node.agent_name}`} aria-expanded={expanded} onClick={() => setExpanded(!expanded)} className="mt-1 rounded">
+          {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+        </button>}
+        <button type="button" aria-pressed={selectedId === node.agent_id} onClick={() => onSelect(node.agent_id)} className="min-w-0 flex-1 rounded py-1 text-left">
+          <span className="flex items-center gap-1.5">
+            <span className={cn("size-2 shrink-0 rounded-full bg-muted-foreground/50", ["running", "completed"].includes(node.status) && "bg-emerald-500", node.status === "failed" && "bg-rose-500")} />
+            <strong className="break-all text-sm font-medium">{node.agent_name || node.agent_id}</strong>
+          </span>
+          <span className="mt-1 flex flex-wrap items-center gap-1.5"><Tag className={color}>{role || "Agent"}</Tag>
+            <span className="text-xs text-muted-foreground">{statusLabels[node.status] ?? node.status}</span></span>
+          <span className="mt-1 block text-xs tabular-nums text-muted-foreground">{node.iterations ?? 0} 轮 / {(node.tokens_used ?? 0).toLocaleString()} tokens</span>
+        </button>
       </div>
-
-      {/* Children */}
-      {expanded && hasChildren && (
-        <div className="relative">
-          {node.children.map((child, index) => (
-            <AgentTreeNodeItem
-              key={child.agent_id}
-              node={child}
-              depth={depth + 1}
-              selectedId={selectedId}
-              onSelect={onSelect}
-              isLast={index === node.children.length - 1}
-            />
-          ))}
-        </div>
-      )}
+      {slice && onSlice && <button type="button" className="inline-flex max-w-full items-center gap-1 rounded text-xs text-primary hover:underline" onClick={() => onSlice(slice.id)}>
+        <Layers3 size={12} /><span className="truncate">{slice.title || slice.slice_key}</span>
+      </button>}
     </div>
-  );
-});
-
-export default AgentTreeNodeItem;
+    {expanded && !!node.children?.length && <ul className={cn("border-l border-border", depth < 3 && "ml-2 pl-1.5")}>
+      {node.children.map(child => <AgentTreeNodeItem key={child.agent_id} node={child} depth={depth + 1} selectedId={selectedId} onSelect={onSelect} slices={slices} onSlice={onSlice} />)}
+    </ul>}
+  </li>;
+}

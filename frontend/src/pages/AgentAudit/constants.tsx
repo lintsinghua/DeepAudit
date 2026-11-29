@@ -8,8 +8,8 @@
 import React from "react";
 import {
   Brain, Wrench, Target, Bug, Zap, Terminal,
-  AlertTriangle, Shield, Search, FileCode,
-  CheckCircle2, XCircle, Clock, Loader2, Square, Bot,
+  AlertTriangle, Shield,
+  CheckCircle2, XCircle, Clock, Loader2, Square,
   Cpu, Scan, FileSearch, ShieldCheck
 } from "lucide-react";
 

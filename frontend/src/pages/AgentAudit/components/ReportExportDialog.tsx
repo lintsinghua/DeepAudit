@@ -30,7 +30,6 @@ import {
   RefreshCw,
   Eye,
   Terminal,
-  Shield,
   Bug,
   CheckCircle2,
   Sparkles,
@@ -38,15 +37,12 @@ import {
   ChevronDown,
   ChevronUp,
   Search,
-  X,
   Keyboard,
   FileDown,
   Zap,
-  TrendingUp,
   Clock,
 } from "lucide-react";
 import { apiClient } from "@/shared/api/serverClient";
-import { downloadAgentReport } from "@/shared/api/agentTasks";
 import type { AgentTask, AgentFinding } from "@/shared/api/agentTasks";
 
 // ============ Types ============
@@ -123,17 +119,6 @@ const DEFAULT_EXPORT_OPTIONS: ExportOptions = {
 };
 
 // ============ Helper Functions ============
-
-function getSeverityColor(severity: string): string {
-  const colors: Record<string, string> = {
-    critical: "text-rose-600 dark:text-rose-400",
-    high: "text-orange-600 dark:text-orange-400",
-    medium: "text-amber-600 dark:text-amber-400",
-    low: "text-sky-600 dark:text-sky-400",
-    info: "text-muted-foreground",
-  };
-  return colors[severity.toLowerCase()] || colors.info;
-}
 
 function formatBytes(bytes: number): string {
   if (bytes === 0) return "0 B";
@@ -408,45 +393,6 @@ const ExportOptionsPanel = memo(function ExportOptionsPanel({
           </div>
         </div>
       </div>
-    </div>
-  );
-});
-
-// 搜索栏组件
-const PreviewSearchBar = memo(function PreviewSearchBar({
-  searchQuery,
-  onSearchChange,
-  matchCount,
-  onClear,
-}: {
-  searchQuery: string;
-  onSearchChange: (query: string) => void;
-  matchCount: number;
-  onClear: () => void;
-}) {
-  return (
-    <div className="flex items-center gap-2 px-3 py-2 bg-muted border-b border-border">
-      <Search className="w-3.5 h-3.5 text-muted-foreground" />
-      <input
-        type="text"
-        value={searchQuery}
-        onChange={(e) => onSearchChange(e.target.value)}
-        placeholder="搜索预览内容..."
-        className="flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground outline-none"
-      />
-      {searchQuery && (
-        <>
-          <span className="text-xs text-muted-foreground font-mono">
-            {matchCount} 匹配
-          </span>
-          <button
-            onClick={onClear}
-            className="p-1 rounded hover:bg-muted/50 text-muted-foreground hover:text-foreground transition-colors"
-          >
-            <X className="w-3 h-3" />
-          </button>
-        </>
-      )}
     </div>
   );
 });
