@@ -56,19 +56,17 @@ class LLMService:
         Returns:
             包含各种超时配置的字典
         """
-        from app.services.agent.config import get_agent_config
-        limits = get_agent_config()
         user_llm_config = self._user_config.get('llmConfig', {})
+        default_agent_timeout = getattr(settings, 'AGENT_TIMEOUT_SECONDS', 1800)
+        default_sub_agent_timeout = getattr(settings, 'SUB_AGENT_TIMEOUT_SECONDS', 600)
+        default_tool_timeout = getattr(settings, 'TOOL_TIMEOUT_SECONDS', 120)
 
         return {
             'llm_first_token_timeout': user_llm_config.get('llmFirstTokenTimeout') or getattr(settings, 'LLM_FIRST_TOKEN_TIMEOUT', 30),
             'llm_stream_timeout': user_llm_config.get('llmStreamTimeout') or getattr(settings, 'LLM_STREAM_TIMEOUT', 60),
-            'agent_timeout': min(user_llm_config.get('agentTimeout') or settings.AGENT_TIMEOUT_SECONDS,
-                                 limits.orchestrator_timeout_seconds),
-            'sub_agent_timeout': min(user_llm_config.get('subAgentTimeout') or settings.SUB_AGENT_TIMEOUT_SECONDS,
-                                     limits.sub_agent_timeout_seconds),
-            'tool_timeout': min(user_llm_config.get('toolTimeout') or settings.TOOL_TIMEOUT_SECONDS,
-                                limits.tool_timeout_seconds),
+            'agent_timeout': min(user_llm_config.get('agentTimeout') or default_agent_timeout, default_agent_timeout),
+            'sub_agent_timeout': min(user_llm_config.get('subAgentTimeout') or default_sub_agent_timeout, default_sub_agent_timeout),
+            'tool_timeout': min(user_llm_config.get('toolTimeout') or default_tool_timeout, default_tool_timeout),
         }
     
     @property

@@ -155,117 +155,24 @@ async def test_timeout_preserves_completed_usage_and_marks_case_unscored(tmp_pat
     assert report.summary["patched_fp_rate"] is report.summary["total_cost_usd"] is None
 
 
-async def test_v1_local_transport_all_agents_and_metering(tmp_path, monkeypatch):
+async def test_v1_retired_after_m4_cutover(tmp_path, monkeypatch):
     make_suite(tmp_path)
-    record = {
-        "title": "Review item",
-        "file_path": "example.py",
-        "vulnerability_type": "xss",
-        "severity": "low",
-        "line_start": 1,
-        "line_end": 2,
-    }
-
-    def action(name, arguments):
-        return f"Action: {name}\nAction Input: {json.dumps(arguments)}"
-
-    def dispatch(role):
-        return action("dispatch_agent", {"agent": role, "task": "Inspect source evidence."})
-
-    responses = [
-        dispatch("recon"),
-        'Final Answer: {"high_risk_areas": [], "entry_points": []}',
-        dispatch("analysis"),
-        action("read_file", {"file_path": "example.py"}),
-        "Final Answer: " + json.dumps({"findings": [record]}),
-        dispatch("verification"),
-        action("read_file", {"file_path": "example.py"}),
-        "Final Answer: "
-        + json.dumps({"findings": [{**record, "verdict": "false_positive", "confidence": 0}]}),
-        action("finish", {"findings": []}),
-    ]
-    requests = []
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_POST(self):
-            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            requests.append((self.path, body))
-            index = min(len(requests), len(responses)) - 1
-            content = json.dumps(
-                {
-                    "id": f"call-{index}",
-                    "object": "chat.completion",
-                    "model": body["model"],
-                    "created": 1,
-                    "choices": [
-                        {
-                            "index": 0,
-                            "message": {"role": "assistant", "content": responses[index]},
-                            "finish_reason": "stop",
-                        }
-                    ],
-                    "usage": {
-                        "prompt_tokens": 8,
-                        "completion_tokens": 2,
-                        "total_tokens": 10,
-                        "prompt_tokens_details": {"cached_tokens": 3},
-                        "cost": 0.001,
-                    },
-                }
-            ).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(content)))
-            self.end_headers()
-            self.wfile.write(content)
-
-        def log_message(self, *args):
-            pass
-
-    output = tmp_path / "v1.json"
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-        worker = Thread(target=server.serve_forever, daemon=True)
-        worker.start()
-        base = f"http://127.0.0.1:{server.server_port}/api/v1"
-        monkeypatch.setenv("MODEL_ALLOWED_ENDPOINTS", base)
-        monkeypatch.setenv("EVAL_TEST_KEY", "local-test-key")
-        monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://local@127.0.0.1:1/unavailable")
-        monkeypatch.setenv("DOCKER_HOST", f"unix://{tmp_path}/missing.sock")
-        try:
-            code = await main(
-                [
-                    "--engine",
-                    "v1",
-                    "--skip-rag",
-                    "--external-suite",
-                    str(tmp_path),
-                    "--base-url",
-                    base,
-                    "--api-key-env",
-                    "EVAL_TEST_KEY",
-                    "--output",
-                    str(output),
-                ]
-            )
-        finally:
-            server.shutdown()
-            worker.join()
-    report = SuiteReport.model_validate_json(output.read_bytes())
-    result = report.cases[0]
-    assert code == 0, result.error
-    assert len(requests) == len(responses)
-    assert all(
-        path == "/api/v1/chat/completions"
-        and body["model"] == RunConfig().model
-        and body["reasoning"] == {"effort": "max"}
-        for path, body in requests
+    output = tmp_path / "v1_retired.json"
+    monkeypatch.setenv("EVAL_TEST_KEY", "local-test-key")
+    code = await main(
+        [
+            "--engine",
+            "v1",
+            "--skip-rag",
+            "--external-suite",
+            str(tmp_path),
+            "--api-key-env",
+            "EVAL_TEST_KEY",
+            "--output",
+            str(output),
+        ]
     )
-    assert all("private-label" not in json.dumps(body["messages"]) for _, body in requests)
-    assert (result.fp, result.patched_fp, result.critic_rejected_count) == (1, 1, 0)
-    assert (
-        result.tokens_prompt,
-        result.tokens_completion,
-        result.tokens_cached,
-        result.tokens_total,
-    ) == (72, 18, 27, 90)
-    assert result.cost_usd == pytest.approx(0.009)
+    assert code == 1
+    report = SuiteReport.model_validate_json(output.read_bytes())
+    assert report.cases[0].status == "error"
+    assert "retired" in (report.cases[0].error or "").lower()

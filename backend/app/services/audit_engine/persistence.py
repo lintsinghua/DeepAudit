@@ -1,0 +1,780 @@
+"""Task-local runtime registry, DB persistence bridge, and Markdown/JSON report builders for v2 audits."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+from collections.abc import Callable
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Optional
+from uuid import uuid4
+
+from sqlalchemy import delete, select
+
+from app.api.v1.endpoints.config import SENSITIVE_LLM_FIELDS, SENSITIVE_OTHER_FIELDS, decrypt_config
+from app.models.agent_task import (
+    AgentEvent,
+    AgentFinding,
+    AgentTask,
+    AgentTaskStatus,
+    AgentTreeNode,
+    AuditBlackboardNote,
+    AuditSastSignal,
+    AuditSlice,
+    CriticVerdict,
+    FindingStatus,
+    VerificationTier,
+)
+from app.models.project import Project
+from app.models.user_config import UserConfig
+from app.services.llm import LLMService
+from app.services.llm.factory import LLMFactory
+
+from .pipeline import AuditPipelineConfig, AuditPipelineResult, run_standalone_audit
+from .runtime import RuntimeEvent, TaskEventBus
+from .workspace_loader import cleanup_workspace, load_project_workspace
+
+logger = logging.getLogger(__name__)
+
+# Task-local runtime registries (per-process active tasks)
+_running_asyncio_tasks: dict[str, asyncio.Task] = {}
+_task_buses: dict[str, TaskEventBus] = {}
+_cancel_events: dict[str, asyncio.Event] = {}
+
+_LIVE_ONLY_EVENTS = {"thinking_delta", "reasoning_delta"}
+_TERMINAL_EVENTS = {"task_complete", "task_cancel", "task_error", "task_end"}
+
+_STATUS_MAP = {
+    "running": AgentTaskStatus.RUNNING,
+    "completed": AgentTaskStatus.COMPLETED,
+    "partial": AgentTaskStatus.COMPLETED,
+    "budget_exhausted": AgentTaskStatus.COMPLETED,
+    "cancelled": AgentTaskStatus.CANCELLED,
+    "timed_out": AgentTaskStatus.FAILED,
+    "failed": AgentTaskStatus.FAILED,
+}
+
+
+def is_task_cancelled(task_id: str) -> bool:
+    ev = _cancel_events.get(task_id)
+    return bool(ev and ev.is_set())
+
+
+def get_task_bus(task_id: str) -> Optional[TaskEventBus]:
+    return _task_buses.get(task_id)
+
+
+def request_task_cancel(task_id: str) -> bool:
+    ev = _cancel_events.get(task_id)
+    if ev is not None:
+        ev.set()
+    running = _running_asyncio_tasks.get(task_id)
+    if running and not running.done():
+        running.cancel()
+        return True
+    return ev is not None
+
+
+def runtime_event_to_sse_dict(event: RuntimeEvent) -> dict[str, Any]:
+    """Serialize a live RuntimeEvent into the exact JSON frame expected by frontend useAgentAuditState."""
+    event_type = event.event_type
+    if event_type == "progress" and event.message in {
+        "baseline",
+        "architect",
+        "hunting",
+        "critic",
+        "verification",
+        "reporting",
+    }:
+        sse_type = "phase_start"
+    elif event_type == "artifact_submitted":
+        art = (event.payload or {}).get("artifact_type", "")
+        if art == "candidate_finding":
+            sse_type = "finding_new"
+        elif art == "critic_review":
+            sse_type = "finding_update"
+        elif art == "verification_record":
+            sse_type = "finding_verified"
+        else:
+            sse_type = event_type
+    else:
+        sse_type = event_type
+
+    payload = event.payload or {}
+    return {
+        "id": f"{event.task_id}-{event.sequence}",
+        "task_id": event.task_id,
+        "event_type": sse_type,
+        "type": sse_type,
+        "agent_id": event.agent_id,
+        "agent_role": event.agent_role,
+        "phase": event.phase,
+        "message": event.message,
+        "payload": payload,
+        "tool_name": payload.get("tool_name") or payload.get("name"),
+        "tool_input": payload.get("arguments") or payload.get("input"),
+        "tool_output": payload.get("output") or payload.get("preview"),
+        "tool_duration_ms": payload.get("duration_ms"),
+        "finding_id": payload.get("finding_id"),
+        "tokens_used": payload.get("tokens_used") or 0,
+        "metadata": payload,
+        "sequence": event.sequence,
+        "timestamp": event.timestamp.isoformat() if event.timestamp else datetime.now(timezone.utc).isoformat(),
+    }
+
+
+async def persist_runtime_event(session_factory: Callable, event: RuntimeEvent) -> None:
+    """Persist durable runtime events to agent_events (skipping high-volume token deltas)."""
+    if event.event_type in _LIVE_ONLY_EVENTS:
+        return
+    frame = runtime_event_to_sse_dict(event)
+    try:
+        async with session_factory() as db:
+            db.add(
+                AgentEvent(
+                    id=str(uuid4()),
+                    task_id=event.task_id,
+                    event_type=frame["event_type"],
+                    phase=frame["phase"],
+                    message=frame["message"],
+                    agent_id=frame["agent_id"],
+                    payload=frame["payload"],
+                    tool_name=frame["tool_name"],
+                    tool_input=frame["tool_input"],
+                    tool_output=frame["tool_output"],
+                    tool_duration_ms=frame["tool_duration_ms"],
+                    finding_id=frame["finding_id"],
+                    tokens_used=int(frame["tokens_used"] or 0),
+                    event_metadata={"agent_role": event.agent_role, **(frame["payload"] or {})},
+                    sequence=event.sequence,
+                )
+            )
+            await db.commit()
+    except Exception:
+        logger.exception("Failed to persist runtime event %s for task %s", event.event_type, event.task_id)
+
+
+async def sync_pipeline_state(
+    session_factory: Callable, task_id: str, snapshot: AuditPipelineResult
+) -> None:
+    """Synchronize an AuditPipelineResult phase snapshot into PostgreSQL tables."""
+    async with session_factory() as db:
+        task = await db.get(AgentTask, task_id)
+        if task is None:
+            return
+
+        # 1. Upsert slices and maintain slice_key -> DB UUID map
+        existing_slices = {
+            row.slice_key: row
+            for row in (
+                await db.execute(select(AuditSlice).where(AuditSlice.task_id == task_id))
+            )
+            .scalars()
+            .all()
+        }
+        slice_id_map: dict[str, str] = {}
+        for s in snapshot.slices:
+            row = existing_slices.get(s.slice_id)
+            if row is None:
+                row = AuditSlice(
+                    id=str(uuid4()),
+                    task_id=task_id,
+                    slice_key=s.slice_id,
+                    slice_type=s.slice_type,
+                    title=s.title,
+                )
+                db.add(row)
+                existing_slices[s.slice_id] = row
+            row.slice_type = s.slice_type
+            row.title = s.title
+            row.priority = s.priority
+            row.target_files = list(s.target_files)
+            row.entry_points = list(s.entry_points)
+            row.signal_ids = list(s.signal_ids)
+            row.status = s.status
+            row.assigned_agent_id = s.assigned_agent_id
+            row.findings_count = int(s.findings_count or 0)
+            row.duration_ms = int(s.duration_ms or 0)
+            if s.status == "completed" and row.completed_at is None:
+                row.completed_at = datetime.now(timezone.utc)
+            slice_id_map[s.slice_id] = row.id
+
+        # 2. Upsert SAST signals and maintain signal_id -> DB UUID map
+        existing_signals = {
+            (row.raw_metadata or {}).get("signal_id", row.id): row
+            for row in (
+                await db.execute(select(AuditSastSignal).where(AuditSastSignal.task_id == task_id))
+            )
+            .scalars()
+            .all()
+        }
+        signal_id_map: dict[str, str] = {}
+        for sig in snapshot.signals:
+            row = existing_signals.get(sig.signal_id)
+            if row is None:
+                row = AuditSastSignal(
+                    id=str(uuid4()),
+                    task_id=task_id,
+                    tool_name=sig.tool_name,
+                    rule_id=sig.rule_id,
+                    severity=sig.severity,
+                    file_path=sig.file_path,
+                    message=sig.message,
+                )
+                db.add(row)
+                existing_signals[sig.signal_id] = row
+            row.cwe_id = sig.cwe_id
+            row.severity = sig.severity
+            row.line_start = sig.line_start
+            row.line_end = sig.line_end
+            row.message = sig.message
+            row.snippet = sig.snippet
+            row.cluster_key = sig.cluster_key
+            row.triage_status = sig.triage_status
+            row.raw_metadata = {"signal_id": sig.signal_id, "linked_candidate_id": sig.linked_finding_id}
+            signal_id_map[sig.signal_id] = row.id
+
+        await db.flush()
+
+        # 3. Upsert findings (preserving accepted, downgraded, unreviewed, and rejected_fp)
+        existing_findings = {
+            (row.finding_metadata or {}).get("candidate_id", row.id): row
+            for row in (
+                await db.execute(select(AgentFinding).where(AgentFinding.task_id == task_id))
+            )
+            .scalars()
+            .all()
+        }
+        finding_id_map: dict[str, str] = {}
+        for cand in snapshot.findings:
+            row = existing_findings.get(cand.finding_id)
+            if row is None:
+                row = AgentFinding(
+                    id=str(uuid4()),
+                    task_id=task_id,
+                    vulnerability_type=cand.vulnerability_type,
+                    severity=cand.severity.lower(),
+                    title=cand.title,
+                )
+                db.add(row)
+                existing_findings[cand.finding_id] = row
+
+            chain_dicts = [step.model_dump() for step in cand.evidence_chain]
+            primary_snippet = chain_dicts[-1].get("code_snippet") if chain_dicts else None
+            preconditions = (
+                "\n".join(cand.attack_preconditions)
+                if isinstance(cand.attack_preconditions, list)
+                else cand.attack_preconditions
+            )
+            is_verified = cand.verification_status == "confirmed"
+            if cand.critic_verdict == CriticVerdict.REJECTED_FP:
+                status = FindingStatus.FALSE_POSITIVE
+            elif is_verified:
+                status = FindingStatus.VERIFIED
+            else:
+                status = row.status if row.status in {FindingStatus.FIXED, FindingStatus.WONT_FIX} else FindingStatus.NEW
+
+            row.vulnerability_type = cand.vulnerability_type
+            row.severity = cand.severity.lower()
+            row.original_severity = (cand.original_severity or cand.severity).lower()
+            row.title = cand.title
+            row.description = cand.summary or cand.title
+            row.file_path = cand.file_path
+            row.line_start = cand.line_start
+            row.line_end = cand.line_end
+            row.function_name = cand.symbol_name
+            row.code_snippet = primary_snippet
+            row.cwe_id = cand.cwe_id
+            row.evidence_chain = chain_dicts
+            row.hard_gate_passed = cand.hard_gate_passed
+            row.critic_verdict = cand.critic_verdict
+            row.critic_confidence = cand.critic_confidence
+            row.critic_reasoning = cand.critic_reasoning
+            row.counter_evidence = list(cand.counter_evidence)
+            row.attack_preconditions = preconditions or None
+            row.verification_tier = cand.verification_tier or VerificationTier.UNVERIFIED
+            row.is_verified = is_verified
+            row.status = status
+            row.has_poc = bool(cand.poc_script)
+            row.poc_code = cand.poc_script
+            row.poc_output = cand.poc_output
+            row.poc_steps = list(cand.reproduction_steps) if cand.reproduction_steps else None
+            row.suggestion = cand.remediation_guide
+            row.fix_description = cand.remediation_guide
+            row.fix_code = cand.fix_diff
+            row.slice_id = slice_id_map.get(cand.slice_id) if cand.slice_id else None
+            row.signal_id = signal_id_map.get(cand.signal_id) if cand.signal_id else None
+            row.fingerprint = cand.fingerprint or row.generate_fingerprint()
+            row.finding_metadata = {
+                "candidate_id": cand.finding_id,
+                "author_agent_id": cand.author_agent_id,
+                "verification_status": cand.verification_status,
+                "hard_gate_errors": list(cand.hard_gate_errors),
+            }
+            if is_verified and row.verified_at is None:
+                row.verified_at = datetime.now(timezone.utc)
+            finding_id_map[cand.finding_id] = row.id
+
+        # Link triaged signals to persisted finding IDs
+        for sig in snapshot.signals:
+            if sig.linked_finding_id and sig.linked_finding_id in finding_id_map:
+                sig_row = existing_signals.get(sig.signal_id)
+                if sig_row is not None:
+                    sig_row.linked_finding_id = finding_id_map[sig.linked_finding_id]
+
+        # 4. Sync blackboard notes
+        await db.execute(delete(AuditBlackboardNote).where(AuditBlackboardNote.task_id == task_id))
+        notes = snapshot.blackboard_notes or {}
+        for defense_id, defense in (notes.get("defenses") or {}).items():
+            db.add(
+                AuditBlackboardNote(
+                    id=str(uuid4()),
+                    task_id=task_id,
+                    note_type="defense",
+                    note_key=str(defense_id),
+                    payload=defense,
+                    author_agent_id=defense.get("author_agent_id") if isinstance(defense, dict) else None,
+                )
+            )
+        taint_spec = notes.get("taint_spec") or {}
+        if any(taint_spec.get(k) for k in ("sources", "sinks", "sanitizers")):
+            db.add(
+                AuditBlackboardNote(
+                    id=str(uuid4()),
+                    task_id=task_id,
+                    note_type="taint_spec",
+                    note_key="project_taint_spec",
+                    payload=taint_spec,
+                )
+            )
+        for fn_key, summary in (notes.get("function_summaries") or {}).items():
+            db.add(
+                AuditBlackboardNote(
+                    id=str(uuid4()),
+                    task_id=task_id,
+                    note_type="function_summary",
+                    note_key=str(fn_key),
+                    payload=summary,
+                    author_agent_id=summary.get("author_agent_id") if isinstance(summary, dict) else None,
+                )
+            )
+        for idx, rule_note in enumerate(notes.get("custom_rules") or []):
+            payload = rule_note.get("payload", rule_note) if isinstance(rule_note, dict) else {"value": rule_note}
+            db.add(
+                AuditBlackboardNote(
+                    id=str(uuid4()),
+                    task_id=task_id,
+                    note_type="custom_rule",
+                    note_key=str(payload.get("rule_name") or f"rule-{idx}"),
+                    payload=payload,
+                    author_agent_id=rule_note.get("author_agent_id") if isinstance(rule_note, dict) else None,
+                )
+            )
+
+        # 5. Upsert AgentTreeNodes
+        existing_nodes = {
+            row.agent_id: row
+            for row in (
+                await db.execute(select(AgentTreeNode).where(AgentTreeNode.task_id == task_id))
+            )
+            .scalars()
+            .all()
+        }
+        for node in snapshot.agent_nodes:
+            row = existing_nodes.get(node.agent_id)
+            if row is None:
+                row = AgentTreeNode(
+                    id=str(uuid4()),
+                    task_id=task_id,
+                    agent_id=node.agent_id,
+                    agent_name=node.name,
+                    agent_type=node.role,
+                )
+                db.add(row)
+                existing_nodes[node.agent_id] = row
+            row.agent_name = node.name
+            row.agent_type = node.role
+            row.role = node.role
+            row.parent_agent_id = node.parent_agent_id
+            row.depth = node.depth
+            row.slice_id = slice_id_map.get(node.slice_id) if node.slice_id else None
+            row.status = node.status
+            row.result_summary = node.result_summary
+            row.findings_count = node.findings_count
+            row.iterations = node.iterations
+            row.tool_calls = node.tool_calls
+            row.tokens_used = node.tokens_used
+            row.duration_ms = node.duration_ms
+            row.checkpoint_state = node.checkpoint_state
+
+        # 6. Update AgentTask aggregates
+        active_findings = [
+            f for f in snapshot.findings if f.critic_verdict != CriticVerdict.REJECTED_FP
+        ]
+        rejected_findings = [
+            f for f in snapshot.findings if f.critic_verdict == CriticVerdict.REJECTED_FP
+        ]
+        analyzed_files = {
+            path for s in snapshot.slices if s.status == "completed" for path in s.target_files
+        }
+        files_with_findings = {f.file_path for f in active_findings if f.file_path}
+
+        task.status = _STATUS_MAP.get(snapshot.status, AgentTaskStatus.RUNNING)
+        task.current_phase = snapshot.phase
+        task.current_step = f"阶段: {snapshot.phase}"
+        task.repo_stats = snapshot.repo_stats
+        task.attack_surface_summary = {
+            "languages": (snapshot.repo_stats or {}).get("languages", {}),
+            "entrypoints_count": sum(len(s.entry_points) for s in snapshot.slices),
+            "defenses_count": len(notes.get("defenses") or {}),
+            "warnings": list(snapshot.warnings),
+        }
+        task.total_files = int((snapshot.repo_stats or {}).get("total_files", 0) or 0)
+        task.indexed_files = task.total_files
+        task.analyzed_files = len(analyzed_files)
+        task.files_with_findings = len(files_with_findings)
+        task.slices_total = snapshot.coverage.slices_total
+        task.slices_completed = snapshot.coverage.slices_completed
+        task.signals_total = snapshot.coverage.signals_total
+        task.signals_triaged = snapshot.coverage.signals_triaged
+
+        task.findings_count = len(active_findings)
+        task.verified_count = sum(1 for f in active_findings if f.verification_status == "confirmed")
+        task.false_positive_count = len(rejected_findings)
+        task.findings_rejected_fp = len(rejected_findings)
+        task.critical_count = sum(1 for f in active_findings if f.severity.lower() == "critical")
+        task.high_count = sum(1 for f in active_findings if f.severity.lower() == "high")
+        task.medium_count = sum(1 for f in active_findings if f.severity.lower() == "medium")
+        task.low_count = sum(1 for f in active_findings if f.severity.lower() == "low")
+
+        task.total_iterations = sum(n.iterations for n in snapshot.agent_nodes)
+        task.tool_calls_count = sum(n.tool_calls for n in snapshot.agent_nodes)
+        task.tokens_prompt = snapshot.usage.prompt_tokens
+        task.tokens_completion = snapshot.usage.completion_tokens
+        task.tokens_cached = snapshot.usage.cached_tokens
+        task.tokens_used = snapshot.usage.total_tokens
+        task.estimated_cost_usd = snapshot.usage.cost_usd
+        if snapshot.security_score is not None:
+            task.security_score = float(snapshot.security_score)
+            task.quality_score = float(snapshot.security_score)
+        if snapshot.error:
+            task.error_message = snapshot.error
+        if task.status in {
+            AgentTaskStatus.COMPLETED,
+            AgentTaskStatus.FAILED,
+            AgentTaskStatus.CANCELLED,
+        } and task.completed_at is None:
+            task.completed_at = datetime.now(timezone.utc)
+
+        await db.commit()
+
+
+async def _load_user_config_bundle(session_factory: Callable, user_id: Optional[str]) -> dict[str, Any]:
+    if not user_id:
+        return {"llmConfig": {}, "otherConfig": {}}
+    async with session_factory() as db:
+        result = await db.execute(select(UserConfig).where(UserConfig.user_id == user_id))
+        row = result.scalar_one_or_none()
+        if row is None:
+            return {"llmConfig": {}, "otherConfig": {}}
+        try:
+            llm_cfg = decrypt_config(json.loads(row.llm_config or "{}"), SENSITIVE_LLM_FIELDS)
+        except Exception:
+            llm_cfg = {}
+        try:
+            other_cfg = decrypt_config(json.loads(row.other_config or "{}"), SENSITIVE_OTHER_FIELDS)
+        except Exception:
+            other_cfg = {}
+        return {"llmConfig": llm_cfg, "otherConfig": other_cfg}
+
+
+async def run_v2_task_worker(
+    task_id: str,
+    session_factory: Callable,
+    *,
+    workspace_loader: Callable = load_project_workspace,
+) -> None:
+    """Execute one v2 AgentTask end-to-end with DB synchronization and guaranteed cleanup."""
+    cancel_event = _cancel_events.setdefault(task_id, asyncio.Event())
+
+    async def sink(event: RuntimeEvent) -> None:
+        await persist_runtime_event(session_factory, event)
+
+    bus = TaskEventBus(task_id, sink=sink)
+    _task_buses[task_id] = bus
+
+    adapter = None
+    try:
+        async with session_factory() as db:
+            task = await db.get(AgentTask, task_id)
+            if task is None:
+                return
+            project = await db.get(Project, task.project_id)
+            if project is None:
+                task.status = AgentTaskStatus.FAILED
+                task.error_message = "关联项目不存在"
+                task.completed_at = datetime.now(timezone.utc)
+                await db.commit()
+                return
+            task.status = AgentTaskStatus.RUNNING
+            task.current_phase = "baseline"
+            task.started_at = datetime.now(timezone.utc)
+            await db.commit()
+
+            task_meta = {
+                "engine_mode": task.engine_mode or "standard",
+                "audit_profile": task.audit_profile or "standard",
+                "max_concurrency": task.max_concurrency or 4,
+                "token_budget": task.token_budget,
+                "timeout_seconds": task.timeout_seconds or 1800,
+                "verification_level": "static"
+                if (task.verification_level or "sandbox") == "analysis_only"
+                else "sandbox",
+                "branch_name": task.branch_name,
+                "created_by": task.created_by,
+            }
+
+        user_bundle = await _load_user_config_bundle(session_factory, task_meta["created_by"])
+        other_cfg = user_bundle.get("otherConfig", {})
+
+        project_root = await workspace_loader(
+            project,
+            task_id,
+            branch_name=task_meta["branch_name"],
+            github_token=other_cfg.get("githubToken") or os.environ.get("GITHUB_TOKEN"),
+            gitlab_token=other_cfg.get("gitlabToken") or os.environ.get("GITLAB_TOKEN"),
+            gitea_token=other_cfg.get("giteaToken") or os.environ.get("GITEA_TOKEN"),
+            cancel_check=cancel_event.is_set,
+        )
+
+        llm_service = LLMService(user_config=user_bundle)
+        adapter = LLMFactory.create_adapter(llm_service.config)
+
+        pipeline_cfg = AuditPipelineConfig(
+            project_root=Path(project_root),
+            task_id=task_id,
+            audit_profile=task_meta["audit_profile"],
+            engine_mode=task_meta["engine_mode"],
+            use_sandbox=True,
+            enable_verifier=True,
+            verification_level=task_meta["verification_level"],
+            max_concurrency=max(1, int(task_meta["max_concurrency"])),
+            token_budget=task_meta["token_budget"],
+            timeout_seconds=float(task_meta["timeout_seconds"]),
+        )
+
+        async def on_sync(snapshot: AuditPipelineResult) -> None:
+            await sync_pipeline_state(session_factory, task_id, snapshot)
+
+        await run_standalone_audit(
+            pipeline_cfg,
+            llm_service,
+            event_bus=bus,
+            cancel_event=cancel_event,
+            on_state_sync=on_sync,
+        )
+    except asyncio.CancelledError:
+        async with session_factory() as db:
+            task = await db.get(AgentTask, task_id)
+            if task is not None and task.status not in {
+                AgentTaskStatus.COMPLETED,
+                AgentTaskStatus.FAILED,
+                AgentTaskStatus.CANCELLED,
+            }:
+                task.status = AgentTaskStatus.CANCELLED
+                task.completed_at = datetime.now(timezone.utc)
+                await db.commit()
+        await bus.publish(
+            RuntimeEvent(
+                task_id=task_id,
+                agent_id="orchestrator",
+                agent_role="orchestrator",
+                phase="reporting",
+                event_type="error",
+                message="任务已取消",
+                payload={"status": "cancelled"},
+            )
+        )
+        raise
+    except Exception as exc:
+        logger.exception("v2 audit task %s failed: %s", task_id, exc)
+        async with session_factory() as db:
+            task = await db.get(AgentTask, task_id)
+            if task is not None:
+                task.status = AgentTaskStatus.FAILED
+                task.error_message = str(exc) or type(exc).__name__
+                task.completed_at = datetime.now(timezone.utc)
+                await db.commit()
+        await bus.publish(
+            RuntimeEvent(
+                task_id=task_id,
+                agent_id="orchestrator",
+                agent_role="orchestrator",
+                phase="reporting",
+                event_type="error",
+                message=str(exc) or type(exc).__name__,
+                payload={"status": "failed"},
+            )
+        )
+    finally:
+        if adapter is not None:
+            try:
+                await adapter.close()
+            except Exception:
+                pass
+        cleanup_workspace(task_id)
+        _task_buses.pop(task_id, None)
+        _cancel_events.pop(task_id, None)
+
+
+def build_json_report(
+    task: AgentTask, project_name: str, findings: list[AgentFinding]
+) -> dict[str, Any]:
+    """Build structured JSON audit report covering both v2 evidence chains and legacy v1 rows."""
+    active = [f for f in findings if f.critic_verdict != CriticVerdict.REJECTED_FP]
+    rejected = [f for f in findings if f.critic_verdict == CriticVerdict.REJECTED_FP]
+    duration = (
+        int((task.completed_at - task.started_at).total_seconds())
+        if task.completed_at and task.started_at
+        else None
+    )
+
+    def norm_sev(sev: Optional[str]) -> str:
+        return (sev or "").strip().lower()
+
+    return {
+        "report_metadata": {
+            "task_id": task.id,
+            "project_id": task.project_id,
+            "project_name": project_name,
+            "engine_version": task.engine_version or "v1",
+            "engine_mode": task.engine_mode or "standard",
+            "audit_profile": task.audit_profile or "standard",
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "task_status": task.status,
+            "duration_seconds": duration,
+        },
+        "summary": {
+            "security_score": task.security_score,
+            "total_files_analyzed": task.analyzed_files or 0,
+            "total_findings": len(active),
+            "verified_findings": sum(1 for f in active if f.is_verified),
+            "findings_rejected_fp": len(rejected),
+            "slices_total": task.slices_total or 0,
+            "slices_completed": task.slices_completed or 0,
+            "signals_total": task.signals_total or 0,
+            "signals_triaged": task.signals_triaged or 0,
+            "severity_distribution": {
+                "critical": sum(1 for f in active if norm_sev(f.severity) == "critical"),
+                "high": sum(1 for f in active if norm_sev(f.severity) == "high"),
+                "medium": sum(1 for f in active if norm_sev(f.severity) == "medium"),
+                "low": sum(1 for f in active if norm_sev(f.severity) == "low"),
+            },
+            "agent_metrics": {
+                "total_iterations": task.total_iterations or 0,
+                "tool_calls": task.tool_calls_count or 0,
+                "tokens_used": task.tokens_used or 0,
+                "tokens_prompt": task.tokens_prompt or 0,
+                "tokens_completion": task.tokens_completion or 0,
+                "tokens_cached": task.tokens_cached or 0,
+                "estimated_cost_usd": task.estimated_cost_usd,
+            },
+        },
+        "findings": [
+            {
+                "id": f.id,
+                "title": f.title,
+                "severity": f.severity,
+                "original_severity": f.original_severity,
+                "vulnerability_type": f.vulnerability_type,
+                "cwe_id": f.cwe_id,
+                "description": f.description,
+                "file_path": f.file_path,
+                "line_start": f.line_start,
+                "line_end": f.line_end,
+                "code_snippet": f.code_snippet,
+                "status": f.status,
+                "is_verified": bool(f.is_verified),
+                "verification_tier": f.verification_tier,
+                "hard_gate_passed": f.hard_gate_passed,
+                "critic_verdict": f.critic_verdict,
+                "critic_confidence": f.critic_confidence,
+                "critic_reasoning": f.critic_reasoning,
+                "evidence_chain": f.evidence_chain or [],
+                "attack_preconditions": f.attack_preconditions,
+                "suggestion": f.suggestion,
+                "fix_code": f.fix_code,
+            }
+            for f in active
+        ],
+    }
+
+
+def build_markdown_report(
+    task: AgentTask, project_name: str, findings: list[AgentFinding]
+) -> str:
+    """Build rich Markdown audit report with cross-file evidence chains and Critic verdicts."""
+    active = [f for f in findings if f.critic_verdict != CriticVerdict.REJECTED_FP]
+    rejected_count = sum(1 for f in findings if f.critic_verdict == CriticVerdict.REJECTED_FP)
+    lines = [
+        f"# DeepAudit 安全审计报告 — {project_name}",
+        "",
+        f"- **任务 ID**: `{task.id}`",
+        f"- **引擎版本**: `{task.engine_version or 'v1'}` ({task.engine_mode or 'standard'} / {task.audit_profile or 'standard'})",
+        f"- **任务状态**: `{task.status}`",
+        f"- **安全评分**: `{task.security_score if task.security_score is not None else 'N/A'}`",
+        f"- **有效漏洞数**: `{len(active)}`（已验证 `{sum(1 for f in active if f.is_verified)}`，Critic 拦截误报 `{rejected_count}`）",
+        f"- **覆盖率**: 切片 `{task.slices_completed or 0}/{task.slices_total or 0}` | SAST 信号 `{task.signals_triaged or 0}/{task.signals_total or 0}`",
+        "",
+        "---",
+        "",
+        "## 漏洞明细",
+        "",
+    ]
+    if not active:
+        lines.append("本次审计未发现有效安全漏洞。")
+        return "\n".join(lines) + "\n"
+
+    for idx, f in enumerate(active, start=1):
+        loc = f"{f.file_path}:{f.line_start}" if f.file_path and f.line_start else (f.file_path or "N/A")
+        lines.extend(
+            [
+                f"### {idx}. [{(f.severity or 'low').upper()}] {f.title}",
+                "",
+                f"- **类型 / CWE**: `{f.vulnerability_type}`" + (f" (`{f.cwe_id}`)" if f.cwe_id else ""),
+                f"- **主位置**: `{loc}`",
+                f"- **验证级别**: `{f.verification_tier or 'unverified'}` | **Critic 裁决**: `{f.critic_verdict or 'N/A'}`",
+                "",
+            ]
+        )
+        if f.description:
+            lines.extend([f"**漏洞说明**: {f.description}", ""])
+        if f.critic_reasoning:
+            lines.extend([f"**红蓝对抗审查结论**: {f.critic_reasoning}", ""])
+        chain = f.evidence_chain or []
+        if chain:
+            lines.append("**跨文件证据链**:")
+            lines.append("")
+            for step in chain:
+                step_num = step.get("step", "")
+                role = step.get("role", "propagator")
+                spath = step.get("file_path", "")
+                sline = step.get("line_start", "")
+                sym = f" `{step['symbol']}`" if step.get("symbol") else ""
+                expl = step.get("explanation", "")
+                lines.append(f"{step_num}. **[{role}]** `{spath}:{sline}`{sym} — {expl}")
+                if step.get("code_snippet"):
+                    lines.extend(["```", str(step["code_snippet"]), "```"])
+            lines.append("")
+        elif f.code_snippet:
+            lines.extend(["```", f.code_snippet, "```", ""])
+        if f.suggestion:
+            lines.extend([f"**修复建议**: {f.suggestion}", ""])
+        if f.fix_code:
+            lines.extend(["**修复补丁**:", "```diff", f.fix_code, "```", ""])
+        lines.append("---")
+        lines.append("")
+    return "\n".join(lines)

@@ -1,0 +1,634 @@
+"""End-to-end REST, SSE, persistence, report, and legacy v1 compatibility tests for Agent v2 API."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import datetime, timezone
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+from app.api import deps
+from app.api.v1.endpoints import agent_tasks
+from app.db.base import Base
+from app.db.session import get_db
+from app.models.agent_task import (
+    AgentCheckpoint,
+    AgentEvent,
+    AgentFinding,
+    AgentTask,
+    AgentTaskStatus,
+    AgentTreeNode,
+    CriticVerdict,
+    VerificationTier,
+)
+from app.models.project import Project
+from app.models.user import User
+from app.services.audit_engine.blackboard import AuditSlice, CandidateFinding, EvidenceStep, SastSignal
+from app.services.audit_engine.persistence import (
+    _task_buses,
+    persist_runtime_event,
+    sync_pipeline_state,
+)
+from app.services.audit_engine.pipeline import (
+    AgentTreeNodeRecord,
+    AuditCoverage,
+    AuditPipelineResult,
+    AuditUsage,
+)
+from app.services.audit_engine.runtime import RuntimeEvent, TaskEventBus
+
+
+@pytest.fixture
+async def api_env(monkeypatch):
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    owner = User(
+        id=str(uuid4()),
+        email="owner@example.com",
+        hashed_password="x",
+        full_name="Owner",
+        role="admin",
+        is_active=True,
+    )
+    other = User(
+        id=str(uuid4()),
+        email="other@example.com",
+        hashed_password="x",
+        full_name="Other",
+        role="member",
+        is_active=True,
+    )
+    project = Project(
+        id=str(uuid4()),
+        name="Demo Security Repo",
+        description="Test repo",
+        source_type="zip",
+        owner_id=owner.id,
+    )
+    async with session_factory() as db:
+        db.add_all([owner, other, project])
+        await db.commit()
+
+    current_user_holder = {"user": owner}
+
+    app = FastAPI()
+    app.include_router(agent_tasks.router, prefix="/api/v1/agent-tasks")
+
+    async def override_db():
+        async with session_factory() as db:
+            yield db
+
+    async def override_user():
+        return current_user_holder["user"]
+
+    app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[deps.get_current_user] = override_user
+
+    # Prevent background tasks from firing real Docker/LLM during pure API CRUD tests
+    started_ids: list[str] = []
+
+    async def fake_execute(task_id: str) -> None:
+        started_ids.append(task_id)
+
+    monkeypatch.setattr(agent_tasks, "_execute_agent_task", fake_execute)
+    monkeypatch.setattr(agent_tasks, "async_session_factory", session_factory)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        yield {
+            "client": client,
+            "session_factory": session_factory,
+            "owner": owner,
+            "other": other,
+            "project": project,
+            "set_user": lambda u: current_user_holder.__setitem__("user", u),
+            "started_ids": started_ids,
+        }
+
+    await engine.dispose()
+
+
+async def test_v2_task_crud_start_cancel_delete_and_authz(api_env):
+    client = api_env["client"]
+    project = api_env["project"]
+
+    resp = await client.post(
+        "/api/v1/agent-tasks/",
+        json={
+            "project_id": project.id,
+            "name": "Full Repo v2 Audit",
+            "engine_mode": "deep_joern",
+            "audit_profile": "deep",
+            "max_concurrency": 6,
+            "token_budget": 150000,
+            "timeout_seconds": 1200,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    task = resp.json()
+    task_id = task["id"]
+    assert task["engine_version"] == "v2"
+    assert task["engine_mode"] == "deep_joern"
+    assert task["audit_profile"] == "deep"
+    assert task["max_concurrency"] == 6
+    assert task_id in api_env["started_ids"]
+
+    listed = await client.get("/api/v1/agent-tasks/", params={"project_id": project.id})
+    assert listed.status_code == 200
+    assert [t["id"] for t in listed.json()] == [task_id]
+
+    detail = await client.get(f"/api/v1/agent-tasks/{task_id}")
+    assert detail.status_code == 200 and detail.json()["id"] == task_id
+
+    # Explicit start works for pending v2 task
+    start_resp = await client.post(f"/api/v1/agent-tasks/{task_id}/start")
+    assert start_resp.status_code == 200
+
+    # Non-owner gets 403
+    api_env["set_user"](api_env["other"])
+    assert (await client.get(f"/api/v1/agent-tasks/{task_id}")).status_code == 403
+    assert (await client.post(f"/api/v1/agent-tasks/{task_id}/cancel")).status_code == 403
+    api_env["set_user"](api_env["owner"])
+
+    cancel_resp = await client.post(f"/api/v1/agent-tasks/{task_id}/cancel")
+    assert cancel_resp.status_code == 200
+    assert (await client.get(f"/api/v1/agent-tasks/{task_id}")).json()["status"] == "cancelled"
+
+    del_resp = await client.delete(f"/api/v1/agent-tasks/{task_id}")
+    assert del_resp.status_code == 200
+    assert (await client.get(f"/api/v1/agent-tasks/{task_id}")).status_code == 404
+
+
+async def test_sync_pipeline_state_workbench_endpoints_and_reports(api_env):
+    client = api_env["client"]
+    session_factory = api_env["session_factory"]
+    project = api_env["project"]
+
+    create = await client.post(
+        "/api/v1/agent-tasks/",
+        json={"project_id": project.id, "name": "Pipeline Sync Test"},
+    )
+    task_id = create.json()["id"]
+
+    snapshot = AuditPipelineResult(
+        task_id=task_id,
+        phase="reporting",
+        status="completed",
+        repo_stats={"total_files": 12, "languages": {"python": 12}},
+        blackboard_notes={
+            "defenses": {
+                "def-1": {
+                    "id": "def-1",
+                    "name": "Parameterized ID Lookup",
+                    "category": "orm",
+                    "file_path": "db/query_builder.py",
+                    "line_start": 13,
+                    "scope": "fetch_by_id",
+                    "description": "Uses ? placeholder",
+                    "confidence": 1.0,
+                }
+            },
+            "taint_spec": {"sources": [{"symbol": "list_users"}], "sinks": [{"symbol": "run_sql"}]},
+            "function_summaries": {
+                "db/query_builder.py:run_sql": {
+                    "symbol_key": "db/query_builder.py:run_sql",
+                    "file_path": "db/query_builder.py",
+                    "signature": "run_sql(dept)",
+                    "taint_propagation": "interpolates dept into SQL",
+                    "author_agent_id": "hunter-2",
+                }
+            },
+            "custom_rules": [
+                {
+                    "author_agent_id": "hunter-2",
+                    "payload": {"rule_name": "raw_sql_fstring", "signal_ids": ["sig-1"]},
+                }
+            ],
+        },
+        slices=[
+            AuditSlice(
+                slice_id="slice-p0",
+                slice_type="sast_cluster",
+                title="CWE-89 in db",
+                priority="P0",
+                target_files=["app.py", "db/query_builder.py"],
+                entry_points=["app.py:22 list_users"],
+                signal_ids=["sig-1"],
+                status="completed",
+                assigned_agent_id="hunter-2",
+                findings_count=1,
+                duration_ms=850,
+            )
+        ],
+        signals=[
+            SastSignal(
+                signal_id="sig-1",
+                tool_name="bandit",
+                rule_id="B608",
+                cwe_id="CWE-89",
+                severity="high",
+                file_path="db/query_builder.py",
+                line_start=21,
+                line_end=21,
+                message="Possible SQL injection",
+                snippet="sql = f'...'",
+                cluster_key="db:CWE-89",
+                triage_status="confirmed",
+                linked_finding_id="cand-1",
+            )
+        ],
+        findings=[
+            CandidateFinding(
+                finding_id="cand-1",
+                slice_id="slice-p0",
+                signal_id="sig-1",
+                author_agent_id="hunter-2",
+                title="Cross-file SQL Injection in department report",
+                vulnerability_type="sql_injection",
+                cwe_id="CWE-89",
+                severity="critical",
+                original_severity="critical",
+                file_path="db/query_builder.py",
+                line_start=21,
+                line_end=23,
+                symbol_name="run_report_query",
+                summary="Untrusted department flows across 3 files into f-string SQL.",
+                evidence_chain=[
+                    EvidenceStep(
+                        step=1,
+                        role="source",
+                        file_path="app.py",
+                        line_start=22,
+                        line_end=22,
+                        symbol="list_users",
+                        code_snippet="dept = request.args.get('department')",
+                        explanation="HTTP query parameter enters handler.",
+                    ),
+                    EvidenceStep(
+                        step=2,
+                        role="sink",
+                        file_path="db/query_builder.py",
+                        line_start=21,
+                        line_end=21,
+                        symbol="run_report_query",
+                        code_snippet="cursor.execute(f\"SELECT * FROM users WHERE dept='{dept}'\")",
+                        explanation="Unparameterized SQL execution.",
+                    ),
+                ],
+                attack_preconditions=["Unauthenticated GET /users"],
+                remediation_guide="Use parameterized SQL placeholders.",
+                fix_diff="- cursor.execute(f\"...\")\n+ cursor.execute(\"SELECT * FROM users WHERE dept=?\", (dept,))",
+                hard_gate_passed=True,
+                critic_verdict=CriticVerdict.ACCEPTED,
+                critic_confidence=0.96,
+                critic_reasoning="No sanitizer exists along the 3-hop path.",
+                verification_tier=VerificationTier.TIER_C_STATIC,
+                verification_status="confirmed",
+            ),
+            CandidateFinding(
+                finding_id="cand-fp",
+                slice_id="slice-p0",
+                author_agent_id="hunter-2",
+                title="False positive on parameterized lookup",
+                vulnerability_type="sql_injection",
+                cwe_id="CWE-89",
+                severity="high",
+                file_path="db/query_builder.py",
+                line_start=13,
+                line_end=13,
+                hard_gate_passed=True,
+                critic_verdict=CriticVerdict.REJECTED_FP,
+                critic_confidence=0.99,
+                critic_reasoning="Parameter is bound via ? placeholder.",
+                verification_tier=VerificationTier.UNVERIFIED,
+            ),
+        ],
+        agent_nodes=[
+            AgentTreeNodeRecord(
+                agent_id="orchestrator",
+                role="orchestrator",
+                name="Audit orchestrator",
+                depth=0,
+                status="completed",
+                findings_count=1,
+                duration_ms=2500,
+            ),
+            AgentTreeNodeRecord(
+                agent_id="hunter-2",
+                parent_agent_id="orchestrator",
+                role="hunter",
+                name="CWE-89 in db",
+                slice_id="slice-p0",
+                depth=1,
+                status="completed",
+                iterations=4,
+                tool_calls=9,
+                tokens_used=2400,
+                findings_count=1,
+                duration_ms=850,
+            ),
+        ],
+        coverage=AuditCoverage(
+            slices_total=1,
+            slices_completed=1,
+            signals_total=1,
+            signals_triaged=1,
+            findings_confirmed=1,
+            findings_rejected_fp=1,
+        ),
+        usage=AuditUsage(
+            prompt_tokens=2000,
+            completion_tokens=400,
+            cached_tokens=500,
+            total_tokens=2400,
+            cost_usd=0.012,
+        ),
+        security_score=75.0,
+        warnings=[],
+    )
+
+    await sync_pipeline_state(session_factory, task_id, snapshot)
+
+    # Task aggregates
+    task = (await client.get(f"/api/v1/agent-tasks/{task_id}")).json()
+    assert task["status"] == "completed"
+    assert task["findings_count"] == 1
+    assert task["findings_rejected_fp"] == 1
+    assert task["verified_count"] == 1
+    assert task["critical_count"] == 1
+    assert task["slices_completed"] == 1 and task["slices_total"] == 1
+    assert task["tokens_used"] == 2400 and task["tokens_cached"] == 500
+
+    # Findings filtering (default excludes rejected_fp; include_rejected returns both)
+    active_findings = (await client.get(f"/api/v1/agent-tasks/{task_id}/findings")).json()
+    assert len(active_findings) == 1
+    finding_id = active_findings[0]["id"]
+    assert active_findings[0]["cwe_id"] == "CWE-89"
+    assert len(active_findings[0]["evidence_chain"]) == 2
+    assert active_findings[0]["verification_tier"] == "tier_c_static"
+
+    all_findings = (
+        await client.get(f"/api/v1/agent-tasks/{task_id}/findings", params={"include_rejected": True})
+    ).json()
+    assert len(all_findings) == 2
+
+    # Single finding + PATCH status
+    single = (await client.get(f"/api/v1/agent-tasks/{task_id}/findings/{finding_id}")).json()
+    assert single["id"] == finding_id
+    patched = await client.patch(
+        f"/api/v1/agent-tasks/{task_id}/findings/{finding_id}", json={"status": "confirmed"}
+    )
+    assert patched.status_code == 200 and patched.json()["status"] == "confirmed"
+
+    # Slices, Signals, Blackboard, Tree (both /tree and /agent-tree)
+    slices = (await client.get(f"/api/v1/agent-tasks/{task_id}/slices")).json()
+    assert len(slices) == 1 and slices[0]["slice_key"] == "slice-p0"
+
+    signals = (await client.get(f"/api/v1/agent-tasks/{task_id}/signals", params={"tool_name": "bandit"})).json()
+    assert len(signals) == 1 and signals[0]["linked_finding_id"] == finding_id
+
+    notes = (await client.get(f"/api/v1/agent-tasks/{task_id}/blackboard")).json()
+    assert {n["note_type"] for n in notes} == {"defense", "taint_spec", "function_summary", "custom_rule"}
+    defenses = (
+        await client.get(f"/api/v1/agent-tasks/{task_id}/blackboard", params={"note_type": "defense"})
+    ).json()
+    assert len(defenses) == 1
+
+    for path in (f"/api/v1/agent-tasks/{task_id}/tree", f"/api/v1/agent-tasks/{task_id}/agent-tree"):
+        tree = (await client.get(path)).json()
+        assert tree["total_agents"] == 2 and tree["root_agent_id"] == "orchestrator"
+        assert len(tree["nodes"]) == 1 and len(tree["nodes"][0]["children"]) == 1
+
+    # Summary & Reports (Markdown, JSON, PDF, and /export alias)
+    summary = (await client.get(f"/api/v1/agent-tasks/{task_id}/summary")).json()
+    assert summary["statistics"]["findings_count"] == 1
+    assert summary["severity_distribution"]["critical"] == 1
+
+    md = await client.get(f"/api/v1/agent-tasks/{task_id}/report", params={"format": "markdown"})
+    assert md.status_code == 200 and "跨文件证据链" in md.text and "False positive" not in md.text
+
+    js = await client.get(f"/api/v1/agent-tasks/{task_id}/export", params={"format": "json"})
+    assert js.status_code == 200 and js.json()["summary"]["findings_rejected_fp"] == 1
+    assert len(js.json()["findings"]) == 1
+
+    # PDF export endpoint wiring (real WeasyPrint PDF rendering is verified inside the Linux Docker image)
+    import sys
+    from types import ModuleType
+
+    fake_rg = ModuleType("app.services.report_generator")
+
+    class _FakeReportGenerator:
+        @classmethod
+        def generate_agent_report(cls, task_dict, findings_list, project="项目"):
+            assert task_dict["id"] == task_id
+            assert len(findings_list) == 1
+            assert findings_list[0]["cwe_id"] == "CWE-89"
+            return b"%PDF-1.7\n%mock\n"
+
+    fake_rg.ReportGenerator = _FakeReportGenerator
+    prior_rg = sys.modules.get("app.services.report_generator")
+    sys.modules["app.services.report_generator"] = fake_rg
+    try:
+        pdf = await client.get(f"/api/v1/agent-tasks/{task_id}/report", params={"format": "pdf"})
+        assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF-")
+    finally:
+        if prior_rg is not None:
+            sys.modules["app.services.report_generator"] = prior_rg
+        else:
+            sys.modules.pop("app.services.report_generator", None)
+
+
+async def test_sse_replay_and_live_stream_and_events_list(api_env):
+    client = api_env["client"]
+    session_factory = api_env["session_factory"]
+    project = api_env["project"]
+
+    create = await client.post("/api/v1/agent-tasks/", json={"project_id": project.id})
+    task_id = create.json()["id"]
+
+    bus = TaskEventBus(task_id, sink=lambda ev: persist_runtime_event(session_factory, ev))
+    _task_buses[task_id] = bus
+    try:
+        # 1. Historical durable event persisted before SSE connects
+        await bus.publish(
+            RuntimeEvent(
+                task_id=task_id,
+                agent_id="orchestrator",
+                agent_role="orchestrator",
+                phase="baseline",
+                event_type="progress",
+                message="baseline",
+            )
+        )
+        # High-frequency delta should NOT be written to agent_events
+        await bus.publish(
+            RuntimeEvent(
+                task_id=task_id,
+                agent_id="hunter-1",
+                agent_role="hunter",
+                phase="hunting",
+                event_type="reasoning_delta",
+                message="thinking...",
+            )
+        )
+
+        # Verify paginated replay
+        ev_list = (await client.get(f"/api/v1/agent-tasks/{task_id}/events/list")).json()
+        assert len(ev_list) == 1 and ev_list[0]["event_type"] == "phase_start"
+
+        # 2. Stream live events and finish with terminal task_complete
+        async def publish_later():
+            await asyncio.sleep(0.05)
+            await bus.publish(
+                RuntimeEvent(
+                    task_id=task_id,
+                    agent_id="hunter-1",
+                    agent_role="hunter",
+                    phase="hunting",
+                    event_type="artifact_submitted",
+                    message="submitted candidate",
+                    payload={"artifact_type": "candidate_finding", "finding_id": "f-1"},
+                )
+            )
+            await bus.publish(
+                RuntimeEvent(
+                    task_id=task_id,
+                    agent_id="orchestrator",
+                    agent_role="orchestrator",
+                    phase="reporting",
+                    event_type="progress",
+                    message="reporting",
+                )
+            )
+            # Publish terminal task_complete (model_construct allows literal override)
+            term = RuntimeEvent.model_construct(
+                task_id=task_id,
+                agent_id="orchestrator",
+                agent_role="orchestrator",
+                phase="reporting",
+                event_type="task_complete",
+                message="done",
+                payload={"status": "completed"},
+                sequence=0,
+                timestamp=datetime.now(timezone.utc),
+            )
+            await bus.publish(term)
+
+        pub = asyncio.create_task(publish_later())
+        chunks = []
+        async with client.stream("GET", f"/api/v1/agent-tasks/{task_id}/events") as resp:
+            assert resp.status_code == 200
+            async for line in resp.aiter_lines():
+                if line.startswith("event: "):
+                    chunks.append(line.removeprefix("event: "))
+        await pub
+        assert "phase_start" in chunks
+        assert "finding_new" in chunks
+        assert "task_complete" in chunks
+    finally:
+        _task_buses.pop(task_id, None)
+
+
+async def test_legacy_v1_readonly_compatibility(api_env):
+    client = api_env["client"]
+    session_factory = api_env["session_factory"]
+    owner = api_env["owner"]
+    project = api_env["project"]
+
+    v1_task_id = str(uuid4())
+    v1_finding_id = str(uuid4())
+    v1_ckpt_id = str(uuid4())
+    async with session_factory() as db:
+        db.add(
+            AgentTask(
+                id=v1_task_id,
+                project_id=project.id,
+                name="Legacy v1 Audit",
+                engine_version="v1",
+                status=AgentTaskStatus.COMPLETED,
+                current_phase="reporting",
+                findings_count=1,
+                verified_count=1,
+                security_score=82.0,
+                created_by=owner.id,
+            )
+        )
+        db.add(
+            AgentFinding(
+                id=v1_finding_id,
+                task_id=v1_task_id,
+                vulnerability_type="xss",
+                severity="medium",
+                title="Legacy Reflected XSS",
+                file_path="views.py",
+                line_start=42,
+                is_verified=True,
+                verification_tier=VerificationTier.LEGACY_VERIFIED,
+            )
+        )
+        db.add(
+            AgentEvent(
+                id=str(uuid4()),
+                task_id=v1_task_id,
+                event_type="task_complete",
+                phase="reporting",
+                message="v1 complete",
+                sequence=1,
+            )
+        )
+        db.add(
+            AgentTreeNode(
+                id=str(uuid4()),
+                task_id=v1_task_id,
+                agent_id="legacy-orch",
+                agent_name="OrchestratorAgent",
+                agent_type="orchestrator",
+                depth=0,
+                status="completed",
+            )
+        )
+        db.add(
+            AgentCheckpoint(
+                id=v1_ckpt_id,
+                task_id=v1_task_id,
+                agent_id="legacy-orch",
+                agent_name="OrchestratorAgent",
+                agent_type="orchestrator",
+                state_data=json.dumps({"step": 5}),
+                iteration=5,
+                status="completed",
+            )
+        )
+        await db.commit()
+
+    # Read endpoints all succeed cleanly on legacy v1 rows
+    task = (await client.get(f"/api/v1/agent-tasks/{v1_task_id}")).json()
+    assert task["engine_version"] == "v1"
+
+    findings = (await client.get(f"/api/v1/agent-tasks/{v1_task_id}/findings")).json()
+    assert len(findings) == 1 and findings[0]["verification_tier"] == "legacy_verified"
+
+    assert (await client.get(f"/api/v1/agent-tasks/{v1_task_id}/slices")).json() == []
+    assert len((await client.get(f"/api/v1/agent-tasks/{v1_task_id}/events/list")).json()) == 1
+    assert (await client.get(f"/api/v1/agent-tasks/{v1_task_id}/agent-tree")).json()["total_agents"] == 1
+
+    ckpts = (await client.get(f"/api/v1/agent-tasks/{v1_task_id}/checkpoints")).json()
+    assert len(ckpts) == 1
+    ckpt_detail = (await client.get(f"/api/v1/agent-tasks/{v1_task_id}/checkpoints/{v1_ckpt_id}")).json()
+    assert ckpt_detail["state_data"] == {"step": 5}
+
+    assert (await client.get(f"/api/v1/agent-tasks/{v1_task_id}/report", params={"format": "markdown"})).status_code == 200
+    assert (await client.get(f"/api/v1/agent-tasks/{v1_task_id}/summary")).status_code == 200
+
+    # Refuses restarting legacy v1 tasks
+    restart = await client.post(f"/api/v1/agent-tasks/{v1_task_id}/start")
+    assert restart.status_code == 400
+    assert "v1" in restart.json()["detail"]

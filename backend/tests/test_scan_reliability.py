@@ -9,13 +9,12 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.v1.endpoints import agent_tasks, auth, config, embedding_config, scan
+from app.api.v1.endpoints import agent_tasks, auth, config, scan
 from app.services.archive import extract_zip
 from app.models.audit import AuditTask, source_position
 from app.services import scanner
 from app.services.llm.service import OutputLimitError
 from app.services.llm.types import LLMConfig, LLMProvider, trusted_model_endpoint
-from app.services.rag.embeddings import EmbeddingService
 
 
 @pytest.mark.parametrize("value,expected", [(None, None), ("c5fc", None), ("8", 8),
@@ -44,10 +43,7 @@ def test_approved_model_endpoints_apply_to_new_and_saved_configs(monkeypatch):
     for constructor in (
         lambda: config.LLMTestRequest(provider="openai", apiKey="", baseUrl=other),
         lambda: config.LLMConfigSchema(llmBaseUrl=other),
-        lambda: embedding_config.EmbeddingConfig(provider="ollama", model="example", base_url=other),
-        lambda: embedding_config.TestEmbeddingRequest(provider="openai", model="example", base_url=other),
         lambda: LLMConfig(LLMProvider.OPENAI, "", "example", base_url=other),
-        lambda: EmbeddingService(provider="ollama", model="example", base_url=other),
         lambda: trusted_model_endpoint(allowed + "/extra"),
     ):
         with pytest.raises(ValueError, match="未获部署者授权"):
@@ -114,22 +110,6 @@ def test_archive_root_preserves_all_files(tmp_path, paths):
     assert all((tmp_path / path).read_text() == "pass" for path in paths)
 
 
-async def test_report_matches_saved_rows_and_real_paths(tmp_path):
-    (tmp_path / "src").mkdir()
-    (tmp_path / "src/code.py").write_text("x\ny\n")
-    db = MagicMock(spec=AsyncSession)
-    saved = await agent_tasks._save_findings(db, "task", [
-        {"file_path": "src/code.py", "line": "2", "severity": "HIGH"},
-        {"location": "code.py:8:2", "is_verified": True},
-        {"file": "absent.py"},
-    ], project_root=str(tmp_path))
-    added = [c.args[0] for c in db.add.call_args_list]
-    assert len(saved) == len(added) == 2
-    assert [f.file_path for f in added] == ["src/code.py", "src/code.py"]
-    assert [f.line_start for f in added] == [2, None]
-    assert saved[0]["severity"] == "high" and saved[1]["is_verified"]
-
-
 async def test_zip_failure_keeps_only_committed_counts(tmp_path, monkeypatch):
     archive = tmp_path / "test.zip"
     with ZipFile(archive, "w") as z:
@@ -151,25 +131,10 @@ async def test_zip_failure_keeps_only_committed_counts(tmp_path, monkeypatch):
     assert (task.status, task.scanned_files, task.total_files, task.issues_count) == ("failed", 1, 2, 1)
     assert "1 个文件分析失败" in task.scan_config
 
-async def test_index_limits_stop_before_rebuilding_existing_collection(tmp_path, monkeypatch):
-    from app.services.agent.config import get_agent_config
-    from app.services.rag.indexer import CodeIndexer, IndexLimitError
-
-    monkeypatch.setattr(get_agent_config(), "max_files_per_scan", 1)
-    for filename in ("a.py", "b.py"):
-        (tmp_path / filename).write_text("pass")
-    indexer = CodeIndexer("test", embedding_service=MagicMock(), vector_store=AsyncMock(), splitter=MagicMock())
-    indexer.initialize = AsyncMock()
-    with pytest.raises(IndexLimitError, match="请缩小扫描范围"):
-        await anext(indexer.smart_index_directory(str(tmp_path)))
-    indexer.initialize.assert_not_awaited()
-
-
 async def test_supervisor_times_out_worker_and_waits_for_cleanup(monkeypatch):
-    from app.services.agent.config import get_agent_config
-
+    task_row = SimpleNamespace(status="pending", timeout_seconds=0.02, created_by=None, error_message=None, completed_at=None)
     db = MagicMock(spec=AsyncSession)
-    db.get.return_value = SimpleNamespace(status="pending", timeout_seconds=60, created_by=None)
+    db.get.return_value = task_row
     db.scalar.return_value = "running"
 
     @asynccontextmanager
@@ -177,18 +142,18 @@ async def test_supervisor_times_out_worker_and_waits_for_cleanup(monkeypatch):
         yield db
 
     stopped = asyncio.Event()
-    async def worker(_id, _config):
+    async def worker(_id, _timeout):
         try:
             await asyncio.Event().wait()
         finally:
             stopped.set()
 
-    monkeypatch.setattr(get_agent_config(), "orchestrator_timeout_seconds", 0)
     monkeypatch.setattr(agent_tasks, "async_session_factory", session)
     monkeypatch.setattr(agent_tasks, "_run_agent_task", worker)
     await asyncio.wait_for(agent_tasks._execute_agent_task("deadline"), 1)
     db.commit.assert_awaited_once()
     assert stopped.is_set() and "deadline" not in agent_tasks._running_asyncio_tasks
+    assert task_row.status == "failed"
 
 
 async def test_explicit_branch_never_scans_default_after_an_error(monkeypatch):
@@ -259,16 +224,6 @@ def test_quick_scan_respects_explicit_zero_settings(monkeypatch):
     monkeypatch.setattr(scanner.settings, "MAX_ANALYZE_FILES", 50)
     config = scanner.get_analysis_config({"otherConfig": {"maxAnalyzeFiles": 0, "llmGapMs": 0}})
     assert (config["max_analyze_files"], config["llm_gap_ms"]) == (0, 0)
-
-
-async def test_embedding_defaults_do_not_return_deployer_credentials(monkeypatch):
-    monkeypatch.setattr(embedding_config.settings, "LLM_API_KEY", "private-default")
-    monkeypatch.setattr(embedding_config.settings, "EMBEDDING_BASE_URL", "https://embed.example/v1")
-    db = MagicMock(spec=AsyncSession)
-    db.execute.return_value = MagicMock()
-    db.execute.return_value.scalar_one_or_none.return_value = None
-    response = await embedding_config.get_current_config(db, SimpleNamespace(id="u"))
-    assert response.api_key is None and response.base_url == "https://embed.example/v1"
 
 
 async def test_file_preparation_joins_worker_on_cancel():

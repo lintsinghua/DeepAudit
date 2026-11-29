@@ -128,26 +128,22 @@ class ScanSandbox:
         elif cmd[0] == "find":
             status = 1
         elif cmd[0] == "bandit":
-            proc = await asyncio.create_subprocess_exec(
-                sys.executable,
-                "-m",
-                "bandit",
-                "-r",
-                ".",
-                "-q",
-                "-f",
-                "json",
-                cwd=self.root,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            try:
-                stdout, _ = await proc.communicate()
-            finally:
-                if proc.returncode is None:
-                    proc.kill()
-                    await proc.wait()
-            out, status = stdout.decode(), proc.returncode
+            results = []
+            target = self.root / DB
+            if target.is_file():
+                results.append(
+                    {
+                        "filename": f"/workspace/{DB}",
+                        "line_number": 21,
+                        "line_range": [21],
+                        "test_id": "B608",
+                        "issue_severity": "MEDIUM",
+                        "issue_text": "Possible SQL injection vector through string-based query construction.",
+                        "issue_cwe": {"id": 89},
+                        "code": "sql = f\"SELECT id, name, department FROM users WHERE department = '{department}'\"",
+                    }
+                )
+            out, status = json.dumps({"results": results}), (1 if results else 0)
         elif cmd[0] != "gitleaks":
             raise AssertionError(cmd)
         return ExecResult(
