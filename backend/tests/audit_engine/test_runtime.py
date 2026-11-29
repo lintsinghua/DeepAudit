@@ -411,3 +411,23 @@ async def test_sandbox_verification_tool_calls_are_serialized():
     assert result.status == "completed" and result.tool_calls == 2
     assert json.loads(service.requests[-1][0][-1]["content"])["error"] == "invalid_arguments"
     check.execute.assert_awaited_once_with(Check(check_id="types"))
+
+
+async def test_require_terminal_tool_nudges_intermediate_text_turns():
+    submit = Tool(
+        "submit_artifact",
+        AsyncMock(return_value=ToolExecutionResult(content="submitted", artifact={"ok": True}, terminal=True)),
+        read_only=False,
+    )
+    service = ScriptedService(
+        turn(text="Let me verify one more line before submitting."),
+        turn(call("sub", "submit_artifact", '{"value":1}')),
+    )
+    run = AgentRunner(
+        config(require_terminal_tool=True), LLMGateway(service), TaskEventBus("t"), [submit]
+    )
+    result = await run.run("task")
+    assert result.status == "completed"
+    assert result.iterations == 2
+    assert result.submitted_artifacts == [{"ok": True}]
+    submit.execute.assert_awaited_once()

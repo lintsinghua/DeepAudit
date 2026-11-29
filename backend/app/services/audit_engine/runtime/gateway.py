@@ -118,8 +118,8 @@ class LLMGateway:
         return self._overrides.get(role, self.service)
 
     async def stream(self, role: ModelRole, agent_id: str, messages: list[dict], *,
-                     tools: list[dict] | None = None, temperature: float | None = None,
-                     max_tokens: int | None = None):
+                     tools: list[dict] | None = None, tool_choice: str | dict | None = None,
+                     temperature: float | None = None, max_tokens: int | None = None):
         service = self.for_role(role)
         config = service.config
         prompt = TokenEstimator.estimate_messages_tokens(messages, config.model, tools)
@@ -129,8 +129,9 @@ class LLMGateway:
         unmetered_output = limit if self.budget.hard_token_cap is not None else 0
         usage = TokenTotals(prompt_tokens=prompt, completion_tokens=unmetered_output)
         try:
+            extra = {"tool_choice": tool_choice} if tool_choice is not None else {}
             stream = service.chat_completion_stream(messages, tools=tools or None,
-                                                    temperature=temperature, max_tokens=limit)
+                                                    temperature=temperature, max_tokens=limit, **extra)
             async with aclosing(stream):
                 async for chunk in stream:
                     if chunk["type"] in ("done", "error"):

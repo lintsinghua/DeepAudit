@@ -292,6 +292,7 @@ class AuditOrchestrator:
                 system_prompt=system_prompt,
                 max_iterations=iterations,
                 timeout_seconds=self.config.agent_timeout_seconds,
+                require_terminal_tool=True,
             ),
             self.gateway,
             self.bus,
@@ -480,7 +481,7 @@ class AuditOrchestrator:
         )
         if verify:
             findings = [f for f in findings if f["critic_verdict"] in {"accepted", "downgraded"}]
-        size = 1 if verify else 3
+        size = 1 if verify else 2
         by_file = defaultdict(list)
         for finding in findings:
             by_file[finding["file_path"]].append(finding)
@@ -495,13 +496,16 @@ class AuditOrchestrator:
                 "findings": await self._packet(batch),
             }
             if verify:
+                task["sandbox_tests_available"] = (
+                    self.sandbox is not None and self.config.verification_level == "sandbox"
+                )
                 await self._agent(
                     ModelRole.VERIFIER,
                     "Verify " + ids[0],
                     VERIFIER_SYSTEM_PROMPT,
                     task,
                     finding_ids=ids,
-                    iterations=12,
+                    iterations=20,
                 )
             else:
                 task["related_candidates"] = await self._packet(
@@ -522,7 +526,7 @@ class AuditOrchestrator:
                     CRITIC_SYSTEM_PROMPT,
                     task,
                     finding_ids=ids,
-                    iterations=15,
+                    iterations=max(16, 10 * len(ids)),
                 )
 
         await self._pool((findings[i : i + size] for i in range(0, len(findings), size)), review)

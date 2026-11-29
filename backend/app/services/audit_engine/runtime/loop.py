@@ -29,6 +29,7 @@ class AgentConfig(BaseModel):
     max_tool_concurrency: int = Field(6, ge=1)
     timeout_seconds: float = Field(300, gt=0)
     stall_limit: int = Field(3, ge=1)
+    require_terminal_tool: bool = False
     temperature: float | None = None
     max_tokens: int | None = Field(None, ge=1)
 
@@ -60,6 +61,7 @@ class _RunState(BaseModel):
     in_flight_write: str | None = None
     last_signature: str = ""
     repeats: int = 0
+    text_nudges: int = 0
     terminal: bool = False
     duration_ms: int = 0
 
@@ -228,9 +230,12 @@ class AgentRunner:
             await self.context.compact(model=model, tools=schemas)
             if cancel.is_set():
                 return "cancelled"
+            stream_kwargs = {}
+            if state.text_nudges > 0 and schemas:
+                stream_kwargs["tool_choice"] = "required"
             stream = self.gateway.stream(self.config.role, self.config.agent_id, self.context.messages,
                                          tools=schemas, temperature=self.config.temperature,
-                                         max_tokens=self.config.max_tokens)
+                                         max_tokens=self.config.max_tokens, **stream_kwargs)
             async with aclosing(stream):
                 async for chunk in stream:
                     kind = chunk["type"]
@@ -261,11 +266,30 @@ class AgentRunner:
             signature = self._signature(calls)
             state.repeats = state.repeats + 1 if signature == state.last_signature else 1
             state.last_signature = signature
+            state.text_nudges = 0
             message["tool_calls"] = calls
             state.pending = list(calls)
         else:
             if not text.strip():
                 raise RuntimeError("Model returned an empty final answer")
+            if (
+                self.config.require_terminal_tool
+                and state.text_nudges < self.config.stall_limit
+                and state.iterations < self.config.max_iterations
+            ):
+                state.text_nudges += 1
+                state.final_text = text
+                self.context.messages.append(message)
+                self.context.messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "Continue using tools and complete your assignment by calling "
+                            "submit_artifact with the required structured payload."
+                        ),
+                    }
+                )
+                return
             state.terminal = True
         state.final_text = text
         self.context.messages.append(message)

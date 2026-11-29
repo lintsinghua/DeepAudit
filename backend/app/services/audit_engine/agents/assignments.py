@@ -138,7 +138,8 @@ class _AssignedSubmission(SubmitArtifactTool):
             if isinstance(payload, VerificationRecord):
                 if payload.poc_script or payload.reproduction_steps or payload.poc_output:
                     return ToolExecutionResult.failure(
-                        "invalid_evidence", "Runtime observations are attached by the tool."
+                        "invalid_evidence",
+                        "Omit poc_script, poc_output, and reproduction_steps; pass only finding_id, verification_tier, verification_status, remediation_guide, and fix_diff.",
                     )
                 if (
                     payload.verification_tier == "tier_b_script"

@@ -328,7 +328,8 @@ async def sync_pipeline_state(
         # 4. Sync blackboard notes
         await db.execute(delete(AuditBlackboardNote).where(AuditBlackboardNote.task_id == task_id))
         notes = snapshot.blackboard_notes or {}
-        for defense_id, defense in (notes.get("defenses") or {}).items():
+        defenses_map = notes.get("defense_primitives") or notes.get("defenses") or {}
+        for defense_id, defense in defenses_map.items():
             db.add(
                 AuditBlackboardNote(
                     id=str(uuid4()),
@@ -429,7 +430,7 @@ async def sync_pipeline_state(
         task.attack_surface_summary = {
             "languages": (snapshot.repo_stats or {}).get("languages", {}),
             "entrypoints_count": sum(len(s.entry_points) for s in snapshot.slices),
-            "defenses_count": len(notes.get("defenses") or {}),
+            "defenses_count": len(defenses_map),
             "warnings": list(snapshot.warnings),
         }
         task.total_files = int((snapshot.repo_stats or {}).get("total_files", 0) or 0)
