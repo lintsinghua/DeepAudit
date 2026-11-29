@@ -1,25 +1,39 @@
 #!/bin/bash
-# 构建沙箱镜像
-
-set -e
+set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-IMAGE_NAME="deepaudit/sandbox"
-IMAGE_TAG="latest"
 
-echo "Building sandbox image: ${IMAGE_NAME}:${IMAGE_TAG}"
+usage() {
+    echo "Usage: ${0##*/} [base [--tag-legacy] | legacy]"
+    echo "  base          Build deepaudit/sandbox-base:latest (default)."
+    echo "  --tag-legacy  Also tag the base image as deepaudit/sandbox:latest."
+    echo "  legacy        Build the original Dockerfile as deepaudit/sandbox:latest."
+}
 
-docker build \
-    -t "${IMAGE_NAME}:${IMAGE_TAG}" \
-    -f "${SCRIPT_DIR}/Dockerfile" \
-    "${SCRIPT_DIR}"
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then
+    usage
+    exit 0
+fi
 
-echo "Build complete: ${IMAGE_NAME}:${IMAGE_TAG}"
+image=deepaudit/sandbox-base:latest
+dockerfile=Dockerfile.base
+if [[ ${1:-} == legacy ]]; then
+    image=deepaudit/sandbox:latest
+    dockerfile=Dockerfile
+    shift
+elif [[ ${1:-} == base ]]; then
+    shift
+fi
 
-# 验证镜像
-echo "Verifying image..."
-docker run --rm "${IMAGE_NAME}:${IMAGE_TAG}" python3 --version
-docker run --rm "${IMAGE_NAME}:${IMAGE_TAG}" node --version
+tags=(-t "$image")
+if [[ $dockerfile == Dockerfile.base && ${1:-} == --tag-legacy ]]; then
+    tags+=(-t deepaudit/sandbox:latest)
+    shift
+fi
+if (( $# )); then
+    usage >&2
+    exit 2
+fi
 
-echo "Sandbox image ready!"
-
+DOCKER_BUILDKIT=1 docker build -f "$SCRIPT_DIR/$dockerfile" "${tags[@]}" "$SCRIPT_DIR"
+docker run --rm --network none "$image" sh -ec 'python3 --version; node --version'
