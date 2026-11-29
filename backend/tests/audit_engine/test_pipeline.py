@@ -1,0 +1,824 @@
+import asyncio
+import json
+import shutil
+import sqlite3
+import sys
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+import pytest
+from docker.errors import DockerException
+
+from app.services.audit_engine import AuditPipelineConfig, run_standalone_audit
+from app.services.audit_engine.agents import orchestrator, prompts
+from app.services.audit_engine.agents.budget import AuditGateway, AuditTokenBudget
+from app.services.audit_engine.agents.slicer import RiskWeightedSlicer
+from app.services.audit_engine.intelligence import CodeIndex, LSPBridge
+from app.services.audit_engine.intelligence.backends import TaintBackendResult
+from app.services.audit_engine.runtime import TaskEventBus
+from app.services.audit_engine.runtime.gateway import ModelRole
+from app.services.audit_engine.sandbox import ExecResult
+from app.services.audit_engine.sast.normalizer import make_signal
+from app.services.llm import LLMConfig, LLMProvider, LLMService
+from app.services.llm.tokenizer import TokenEstimator
+from eval import runner
+from eval.schema import RunConfig, Usage
+
+FIXTURE = Path(__file__).resolve().parents[2] / "eval/fixtures/golden_v1/py_flask_sqli_chain"
+DB = "db/query_builder.py"
+SERVICE = "services/user_service.py"
+DEFENSE = dict(
+    id="bind-id",
+    name="Bound user ID",
+    category="orm",
+    file_path=DB,
+    line_start=13,
+    scope="QueryBuilder.fetch_by_id",
+    description="The ID is a bound SQL argument.",
+    confidence=1,
+)
+SPEC = {"sources": [{"symbol": "list_by_department"}], "sinks": [{"symbol": "run_report_query"}]}
+
+
+def tool(name, **args):
+    return name, args
+
+
+def submit(kind, **payload):
+    return tool("submit_artifact", artifact_type=kind, payload=payload)
+
+
+def plan(slices=(), defenses=(), spec=None):
+    return submit(
+        "architecture_plan",
+        slices=list(slices),
+        defense_primitives=list(defenses),
+        taint_spec=spec or {},
+        entry_points=[],
+        summary="Reviewed repository entrypoints.",
+    )
+
+
+class ScriptedLLM(LLMService):
+    def __init__(self, respond):
+        super().__init__()
+        self._config = LLMConfig(LLMProvider.OPENAI, "unused", "gpt-4", max_tokens=128)
+        self.respond = respond
+        self.requests = []
+
+    async def chat_completion_stream(self, messages, **options):
+        system = messages[0]["content"]
+        task = json.loads(messages[1]["content"])
+        turn = sum(m["role"] == "assistant" for m in messages)
+        self.requests.append((system, task, turn, options))
+        actions = await self.respond(system, task, turn, messages)
+        calls = [
+            {
+                "id": f"call-{turn}-{i}",
+                "type": "function",
+                "function": {"name": name, "arguments": json.dumps(args)},
+            }
+            for i, (name, args) in enumerate(actions)
+        ]
+        yield {
+            "type": "done",
+            "content": "",
+            "finish_reason": "tool_calls",
+            "tool_calls": calls,
+            "usage": {
+                "prompt_tokens": 12,
+                "completion_tokens": 4,
+                "total_tokens": 16,
+                "cached_tokens": 5,
+                "cost_usd": 0.002,
+            },
+        }
+
+
+class ScanSandbox:
+    """Route the fixed Bandit baseline invocation to the installed offline scanner."""
+
+    def __init__(self, spec):
+        self.closed = False
+        self.work = {}
+        self.commands = []
+
+    async def start(self, project_root):
+        self.root = Path(project_root)
+
+    async def close(self):
+        self.closed = True
+
+    async def write_work_file(self, path, value):
+        self.work[path] = value.encode()
+
+    async def read_work_file(self, path):
+        return self.work[path]
+
+    async def exec(self, cmd, **options):
+        self.commands.append(cmd)
+        status, out = 0, ""
+        if cmd[:2] == ["rg", "--files"]:
+            out = (
+                "\0".join(
+                    p.relative_to(self.root).as_posix() for p in sorted(self.root.rglob("*.py"))
+                )
+                + "\0"
+            )
+        elif cmd[0] == "find":
+            status = 1
+        elif cmd[0] == "bandit":
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable,
+                "-m",
+                "bandit",
+                "-r",
+                ".",
+                "-q",
+                "-f",
+                "json",
+                cwd=self.root,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            try:
+                stdout, _ = await proc.communicate()
+            finally:
+                if proc.returncode is None:
+                    proc.kill()
+                    await proc.wait()
+            out, status = stdout.decode(), proc.returncode
+        elif cmd[0] != "gitleaks":
+            raise AssertionError(cmd)
+        return ExecResult(
+            exit_code=status, stdout=out, stderr="", duration_ms=1, timed_out=False, truncated=False
+        )
+
+
+@pytest.fixture
+def resources(monkeypatch):
+    indexes, bridges, sandboxes = [], [], []
+
+    class Index(CodeIndex):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            indexes.append(self)
+            self.closed = False
+
+        def close(self):
+            super().close()
+            # sqlite3 checks thread ownership even on a closed handle.
+            with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+                self._db.execute("SELECT 1")
+            self.closed = True
+
+    class Bridge(LSPBridge):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            bridges.append(self)
+
+    def sandbox(spec):
+        box = ScanSandbox(spec)
+        sandboxes.append(box)
+        return box
+
+    monkeypatch.setattr(orchestrator, "CodeIndex", Index)
+    monkeypatch.setattr(orchestrator, "LSPBridge", Bridge)
+    monkeypatch.setattr(orchestrator, "PersistentSandbox", sandbox)
+    yield sandboxes
+    assert len(indexes) >= 2 and bridges
+    assert all(b.closed for b in sandboxes)
+    assert all(b._closed for b in bridges)
+    for index in indexes:
+        assert index.closed and not index.db_path.exists()
+
+
+def finding(safe=False):
+    if safe:
+        locations = [
+            ("app.py", 10, "get_user_by_id"),
+            (SERVICE, 9, "find_user_safe"),
+            (DB, 13, "fetch_by_id"),
+        ]
+    else:
+        locations = [
+            ("app.py", 16, "department_report"),
+            ("app.py", 18, "department_report"),
+            (SERVICE, 14, "list_by_department"),
+            (DB, 19, "run_report_query"),
+            (DB, 22, "run_report_query"),
+        ]
+    chain = []
+    for i, (path, line, symbol) in enumerate(locations, 1):
+        chain.append(
+            dict(
+                step=i,
+                role="source" if i == 1 else "sink" if i == len(locations) else "propagator",
+                file_path=path,
+                line_start=line,
+                line_end=line,
+                symbol=symbol,
+                code_snippet=(FIXTURE / path).read_text().splitlines()[line - 1],
+                explanation=f"Inspect argument handling in {symbol}.",
+            )
+        )
+    _, line, symbol = locations[-1]
+    return dict(
+        finding_id="safe-id" if safe else "department",
+        title="Check " + symbol,
+        vulnerability_type="sql_injection",
+        cwe_id="CWE-89",
+        severity="high",
+        symbol_name=symbol,
+        file_path=DB,
+        line_start=line,
+        line_end=line,
+        evidence_chain=chain,
+    )
+
+
+def read_chain():
+    return [tool("read_code", file_path=p, mode="lines") for p in ("app.py", SERVICE, DB)]
+
+
+def review(finding_id, verdict):
+    return submit(
+        "critic_review",
+        finding_id=finding_id,
+        verdict=verdict,
+        confidence=0.99,
+        reasoning="The ID is bound."
+        if verdict == "rejected_fp"
+        else "The department is interpolated.",
+    )
+
+
+async def golden_script(system, task, turn, messages):
+    if system == prompts.ARCHITECT_SYSTEM_PROMPT:
+        if turn == 0:
+            return [
+                tool("repo_map"),
+                tool("query_signals"),
+                tool("read_code", file_path=DB, mode="outline"),
+                tool("code_search", mode="fts", query="QueryBuilder"),
+            ]
+        if turn == 1:
+            return [
+                tool("blackboard_ops", action="record_defense", defense_primitive=DEFENSE),
+                tool("blackboard_ops", action="record_taint_spec", taint_spec=SPEC),
+            ]
+        return [
+            plan(
+                [
+                    dict(
+                        slice_id="reports",
+                        slice_type="entrypoint_module",
+                        title="Report routes",
+                        priority="P0",
+                        target_files=["app.py", SERVICE, DB],
+                    )
+                ],
+                [DEFENSE],
+                SPEC,
+            )
+        ]
+    if system in prompts.HUNTER_SYSTEM_PROMPTS.values():
+        assert "Bound user ID" in task["blackboard_digest"]
+        slice_id = task["slice"]["slice_id"]
+        if turn == 0:
+            return [
+                tool("blackboard_ops", action="read_digest"),
+                *read_chain(),
+                tool(
+                    "symbol_nav",
+                    action="call_hierarchy",
+                    symbol_name="run_report_query",
+                    file_path=DB,
+                    direction="incoming",
+                ),
+            ]
+        if turn == 1:
+            bogus = finding()
+            bogus["evidence_chain"][2]["code_snippet"] = "return nonexistent_repository_method()"
+            return [submit("candidate_finding", **bogus)]
+        if turn == 2:
+            error = json.loads(messages[-1]["content"])
+            assert error["error"] == "hard_gate_failed" and "Step 3" in error["errors"][0]
+            return [tool("read_code", file_path=SERVICE, start_line=11, end_line=14)]
+        if turn == 3:
+            return [
+                submit("candidate_finding", **finding()),
+                submit("candidate_finding", **finding(safe=True)),
+                tool(
+                    "blackboard_ops",
+                    action="record_function_summary",
+                    function_summary={
+                        "symbol_key": "QueryBuilder.fetch_by_id",
+                        "file_path": DB,
+                        "signature": "fetch_by_id(user_id)",
+                        "taint_propagation": "The driver binds the integer user ID.",
+                        "sanitizes": ["SQL arguments"],
+                    },
+                ),
+            ]
+        return [
+            submit(
+                "slice_complete",
+                slice_id=slice_id,
+                summary="Checked both SQL callers.",
+                triaged_signals=[
+                    {
+                        "signal_id": s["signal_id"],
+                        "triage_status": "confirmed",
+                        "linked_finding_id": "department",
+                    }
+                    for s in task["signals"]
+                ],
+            )
+        ]
+    if system == prompts.CRITIC_SYSTEM_PROMPT:
+        assert "nonexistent_repository_method" not in json.dumps(messages)
+        if turn == 0:
+            assert len(messages) == 2 and set(task["finding_ids"]) == {"safe-id", "department"}
+            return [
+                tool("blackboard_ops", action="read_digest"),
+                *read_chain(),
+                tool(
+                    "symbol_nav",
+                    action="call_hierarchy",
+                    symbol_name="list_by_department",
+                    file_path=SERVICE,
+                    direction="outgoing",
+                ),
+            ]
+        return [review("safe-id", "rejected_fp"), review("department", "accepted")]
+    assert system == prompts.VERIFIER_SYSTEM_PROMPT and task["finding_ids"] == ["department"]
+    if turn == 0:
+        return read_chain()
+    return [
+        submit(
+            "verification_record",
+            finding_id="department",
+            verification_tier="tier_c_static",
+            verification_status="confirmed",
+            remediation_guide="Bind department and retain the direction allowlist.",
+            fix_diff="@@ -19 +19 @@\n-            f\"WHERE department = '{department}' ORDER BY name {direction}\""
+            '\n+            f"WHERE department = ? ORDER BY name {direction}"'
+            "\n@@ -22 +22 @@\n-        cur.execute(sql)\n+        cur.execute(sql, (department,))",
+        )
+    ]
+
+
+async def test_golden_pipeline_and_eval_adapter(resources, monkeypatch):
+    states, events = [], []
+
+    async def sync(state):
+        states.append(state)
+
+    async def sink(event):
+        events.append(event)
+
+    service = ScriptedLLM(golden_script)
+    config = AuditPipelineConfig(project_root=FIXTURE)
+    result = await run_standalone_audit(
+        config, service, on_state_sync=sync, event_bus=TaskEventBus(config.task_id, sink=sink)
+    )
+    assert result.status == "completed", (result.error, result.warnings)
+    assert [s.phase for s in states] == [
+        "baseline",
+        "architect",
+        "hunting",
+        "critic",
+        "verification",
+        "reporting",
+    ]
+    assert result.repo_stats["indexed_files"] == 3 and len(result.slices) == 1
+    assert states[0].signals and {s.tool_name for s in states[0].signals} == {"bandit"}
+    assert all(s.triage_status == "pending" for s in states[0].signals)
+    assert any(cmd[0] == "bandit" for cmd in resources[0].commands) and resources[0].closed
+    assert states[1].blackboard_notes["defense_primitives"]["bind-id"] == DEFENSE
+    assert "QueryBuilder.fetch_by_id" in result.blackboard_notes["function_summaries"]
+    assert all(f.critic_verdict is None for f in states[2].findings)
+    assert result.coverage.model_dump() == dict(
+        slices_total=1,
+        slices_completed=1,
+        slices_skipped_budget=0,
+        signals_total=len(result.signals),
+        signals_triaged=len(result.signals),
+        findings_confirmed=1,
+        findings_rejected_fp=1,
+    )
+    by_id = {f.finding_id: f for f in result.findings}
+    assert set(by_id) == {"department", "safe-id"} and all(
+        f.hard_gate_passed for f in result.findings
+    )
+    assert (by_id["department"].critic_verdict, by_id["department"].verification_tier) == (
+        "accepted",
+        "tier_c_static",
+    )
+    assert (by_id["safe-id"].critic_verdict, by_id["safe-id"].verification_tier) == (
+        "rejected_fp",
+        "unverified",
+    )
+    assert events[-1].event_type == "task_complete" and result.security_score == 85
+    assert sum(e.event_type == "tool_result" and e.payload["is_error"] for e in events) == 1
+    root, *nodes = result.agent_nodes
+    assert root.depth == 0 and root.parent_agent_id is None
+    assert [n.role for n in nodes] == ["architect", "hunter", "critic", "verifier"]
+    assert all(
+        n.parent_agent_id == root.agent_id and n.depth == 1 and n.status == "completed"
+        for n in nodes
+    )
+    assert all(
+        n.iterations and n.tool_calls and n.checkpoint_state["agent_id"] == n.agent_id
+        for n in nodes
+    )
+    assert result.slices[0].assigned_agent_id == nodes[1].agent_id and nodes[1].findings_count == 2
+    calls = len(service.requests)
+    assert sum(n.tokens_used for n in nodes) == result.usage.total_tokens == calls * 16
+
+    async def measured(config, llm_service, *, on_state_sync):
+        assert config.use_sandbox and config.enable_verifier and config.project_root == FIXTURE
+        assert llm_service.config.provider == LLMProvider.OPENROUTER
+        assert (
+            llm_service.config.reasoning_effort == "high" and llm_service.config.max_tokens == 16384
+        )
+        await on_state_sync(result)
+        return result
+
+    monkeypatch.setenv("PIPELINE_EVAL_TEST_KEY", "local-only")
+    monkeypatch.setattr("app.services.audit_engine.pipeline.run_standalone_audit", measured)
+    usage = Usage()
+    rows = await runner.run_v2_case(
+        FIXTURE, RunConfig(api_key_env="PIPELINE_EVAL_TEST_KEY", reasoning_effort="high"), usage
+    )
+    assert {f.critic_verdict for f in rows} == {"accepted", "rejected_fp"}
+    (verified,) = [f for f in rows if f.is_verified]
+    assert verified.verification_tier == "tier_c_static" and verified.hard_gate_passed
+    assert [s["file_path"] for s in verified.evidence_chain] == [
+        s.file_path for s in by_id["department"].evidence_chain
+    ]
+    assert (
+        usage.tokens_prompt,
+        usage.tokens_completion,
+        usage.tokens_cached,
+        usage.tokens_total,
+    ) == (12 * calls, 4 * calls, 5 * calls, 16 * calls)
+    assert usage.cost_usd == pytest.approx(calls * 0.002)
+
+
+async def test_large_repository_caps_and_bounded_workers(tmp_path):
+    for i in range(500):
+        folder = tmp_path / f"module{i // 50}"
+        folder.mkdir(exist_ok=True)
+        (folder / f"route_{i}.py").write_text(
+            f"def route_{i}_handler(request):\n    return request\n"
+        )
+    with CodeIndex(tmp_path) as index:
+        index.build()
+        for profile, cap in (("quick", 4), ("standard", 12), ("deep", 30)):
+            slicer = RiskWeightedSlicer(profile)
+            slices = slicer.plan(index, [])
+            assert slices == slicer.plan(index, [])
+            assert len(slices) == 40 and len([s for s in slices if s.status == "pending"]) == cap
+            assert len([s for s in slices if s.status == "skipped_budget"]) == 40 - cap
+            files = [p for s in slices for p in s.target_files]
+            assert len(set(files)) == len(files) == 500 and all(
+                len(s.target_files) <= 15 for s in slices
+            )
+
+    active, peak = 0, 0
+    two_running = asyncio.Event()
+
+    async def script(system, task, turn, messages):
+        nonlocal active, peak
+        if system == prompts.ARCHITECT_SYSTEM_PROMPT:
+            return [plan()]
+        active += 1
+        try:
+            peak = max(peak, active)
+            if active == 2:
+                two_running.set()
+            await asyncio.wait_for(two_running.wait(), timeout=3)
+            return [
+                submit(
+                    "slice_complete", slice_id=task["slice"]["slice_id"], summary="Reviewed routes."
+                )
+            ]
+        finally:
+            active -= 1
+
+    result = await run_standalone_audit(
+        AuditPipelineConfig(
+            project_root=tmp_path, use_sandbox=False, audit_profile="quick", max_concurrency=2
+        ),
+        ScriptedLLM(script),
+    )
+    assert peak == 2 and active == 0
+    assert result.status == "completed" and result.coverage.slices_completed == 4
+    assert result.coverage.slices_skipped_budget == 36
+
+
+@pytest.mark.parametrize("mode", ["event", "task", "budget"])
+async def test_interruption_closes_all_resources(mode, resources):
+    entered, stop = asyncio.Event(), asyncio.Event()
+    states = []
+
+    async def sync(state):
+        states.append(state)
+
+    async def block(*args):
+        entered.set()
+        await asyncio.Future()
+
+    service = ScriptedLLM(block)
+    running = asyncio.create_task(
+        run_standalone_audit(
+            AuditPipelineConfig(project_root=FIXTURE, token_budget=1 if mode == "budget" else None),
+            service,
+            cancel_event=stop,
+            on_state_sync=sync,
+        )
+    )
+    if mode == "budget":
+        result = await running
+        assert result.status == "budget_exhausted" and not service.requests
+        assert result.slices and all(s.status == "skipped_budget" for s in result.slices)
+        assert result.usage.total_tokens == 0 and result.security_score is None
+    else:
+        await asyncio.wait_for(entered.wait(), 10)
+        if mode == "task":
+            running.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await running
+        else:
+            stop.set()
+            assert (await running).status == "cancelled"
+        assert states[-1].status == "cancelled" and states[-1].agent_nodes[-1].status == "cancelled"
+    assert states[-1].phase == "reporting" and all(b.closed for b in resources)
+
+
+async def test_custom_taint_and_bounded_variant_expansion(tmp_path, resources, monkeypatch):
+    (tmp_path / "main.py").write_text("def external_handler(value):\n    return value\n")
+    for i in range(35):
+        (tmp_path / f"item_{i}.py").write_text("def normalize(value):\n    return value\n")
+    seed = make_signal("joern", "custom_boundary", "main.py", 2, 2, "Review boundary", "medium")
+    built = TaintBackendResult(backend="joern", available=True, built=True)
+    custom = built.model_copy(deep=True)
+    custom.add_path(
+        [
+            {
+                "file_path": "main.py",
+                "line": 1,
+                "symbol": "external_handler",
+                "code": "def external_handler(value):",
+            },
+            {
+                "file_path": "main.py",
+                "line": 2,
+                "symbol": "external_handler",
+                "code": "return value",
+            },
+        ],
+        seed,
+    )
+    backend = AsyncMock()
+    backend.build.return_value = built
+    backend.run_taint_analysis.side_effect = [built, custom]
+    monkeypatch.setattr(
+        orchestrator, "create_taint_backend", lambda mode: backend if mode == "deep_joern" else None
+    )
+    # Image selection stays offline. Exercise the actual runner/tool/blackboard custom-rule handoff.
+    from app.services.audit_engine.sandbox import SandboxImageSelection, SandboxProfile
+    from app.services.audit_engine.sast import CustomRuleRunner
+
+    monkeypatch.setattr(
+        orchestrator.SandboxImageRouter,
+        "route",
+        lambda self, langs, mode: SandboxImageSelection(SandboxProfile.BASE),
+    )
+    matches = [
+        make_signal("ast_grep", "boundary", f"item_{i}.py", 2, 2, "Review similar helper", "medium")
+        for i in range(35)
+    ]
+    second_match = make_signal(
+        "ast_grep", "second-boundary", "item_0.py", 2, 2, "Second observation", "low"
+    )
+    custom_scan = AsyncMock(side_effect=[matches, [second_match]])
+    monkeypatch.setattr(CustomRuleRunner, "run_custom_rule", custom_scan)
+
+    async def script(system, task, turn, messages):
+        if system == prompts.ARCHITECT_SYSTEM_PROMPT:
+            return [plan(spec=SPEC)]
+        if task["slice"]["slice_type"] != "variant_expansion" and turn == 0:
+            assert task["slice"]["priority"] == "P0"
+            assert "main.py:1 external_handler" in task["signals"][0]["message"]
+            return [
+                tool(
+                    "run_custom_rule",
+                    engine="ast_grep",
+                    language="python",
+                    rule_name=rule_name,
+                    rule_content="normalize($VALUE)",
+                )
+                for rule_name in ("boundary", "second-boundary")
+            ]
+        if isinstance(task["signals"], dict) and turn == 0:
+            return [
+                tool("read_artifact", artifact_id=task["signals"]["artifact_id"], limit_lines=15)
+            ]
+        if isinstance(task["signals"], dict):
+            assert "signal_id" in messages[-1]["content"]
+        return [
+            submit("slice_complete", slice_id=task["slice"]["slice_id"], summary="Checked matches.")
+        ]
+
+    result = await run_standalone_audit(
+        AuditPipelineConfig(project_root=tmp_path, engine_mode="deep_joern"), ScriptedLLM(script)
+    )
+    assert result.status == "completed", (result.error, result.warnings)
+    backend.build.assert_awaited_once_with(resources[0], ["python"])
+    assert backend.run_taint_analysis.await_count == 2
+    spec = backend.run_taint_analysis.await_args.args[1]
+    assert spec.sources[0].method_pattern == "list_by_department"
+    assert spec.sinks[0].name == "run_report_query"
+    assert custom_scan.await_count == 2
+    variants = [s for s in result.slices if s.slice_type == "variant_expansion"]
+    assert [s.status for s in variants] == ["completed", "completed", "skipped_budget"]
+    assert len({p for s in variants for p in s.target_files}) == 35
+    assert result.coverage.signals_total == 37
+    (first_owner,) = [s for s in variants if "item_0.py" in s.target_files]
+    assert {matches[0].signal_id, second_match.signal_id}.issubset(first_owner.signal_ids)
+    for node in result.agent_nodes:
+        if node.depth == 2:
+            assert node.parent_agent_id == result.slices[0].assigned_agent_id
+    assert sum(n.depth == 2 for n in result.agent_nodes) == 2
+
+
+async def test_cancellation_after_slice_write_preserves_completion(resources, monkeypatch):
+    from app.services.audit_engine.tools.submissions import SubmitArtifactTool
+
+    cancel = asyncio.Event()
+    complete = SubmitArtifactTool._complete
+
+    async def interrupted(tool, payload):
+        await complete(tool, payload)
+        cancel.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(SubmitArtifactTool, "_complete", interrupted)
+    result = await run_standalone_audit(
+        AuditPipelineConfig(project_root=FIXTURE), ScriptedLLM(golden_script), cancel_event=cancel
+    )
+    assert result.status == "cancelled" and result.coverage.slices_completed == 1
+    assert result.slices[0].findings_count == len(result.findings) == 2
+
+
+async def test_partial_critic_review_preserves_unreviewed_finding(resources):
+    async def script(system, task, turn, messages):
+        if system == prompts.CRITIC_SYSTEM_PROMPT:
+            if turn == 0:
+                return [review("safe-id", "rejected_fp")]
+            raise TimeoutError("Critic deadline expired")
+        return await golden_script(system, task, turn, messages)
+
+    result = await run_standalone_audit(
+        AuditPipelineConfig(project_root=FIXTURE), ScriptedLLM(script)
+    )
+    assert result.status == "partial" and result.security_score is None
+    assert {f.finding_id: f.critic_verdict for f in result.findings} == {
+        "safe-id": "rejected_fp",
+        "department": None,
+    }
+    assert all(n.role != "verifier" for n in result.agent_nodes)
+    assert result.coverage.findings_confirmed == 0
+
+
+async def test_sandbox_start_failure_uses_index_only(resources, monkeypatch):
+    monkeypatch.setattr(
+        ScanSandbox, "start", AsyncMock(side_effect=DockerException("daemon offline"))
+    )
+
+    async def script(system, task, turn, messages):
+        if system == prompts.ARCHITECT_SYSTEM_PROMPT:
+            if turn == 0:
+                return [tool("code_search", query="QueryBuilder")]
+            assert "QueryBuilder" in messages[-1]["content"]
+            return [plan()]
+        return [
+            submit("slice_complete", slice_id=task["slice"]["slice_id"], summary="Reviewed source.")
+        ]
+
+    result = await run_standalone_audit(
+        AuditPipelineConfig(project_root=FIXTURE), ScriptedLLM(script)
+    )
+    assert result.status == "completed" and result.repo_stats["indexed_files"] == 3
+    assert result.coverage.slices_completed and any("daemon offline" in w for w in result.warnings)
+    assert resources[0].closed and not resources[0].commands
+
+
+async def test_existing_regression_test_evidence_is_observed(tmp_path, resources, monkeypatch):
+    shutil.copytree(FIXTURE, tmp_path, dirs_exist_ok=True)
+    test_path = "tests/test_department.py"
+    (tmp_path / "tests").mkdir()
+    (tmp_path / test_path).write_text(
+        "from db.query_builder import QueryBuilder\n\n"
+        "def test_empty_department():\n    assert QueryBuilder().run_report_query('sales', 'ASC') == []\n"
+    )
+    original_exec = ScanSandbox.exec
+
+    async def execute(self, cmd, **options):
+        if cmd[0] != "python3":
+            return await original_exec(self, cmd, **options)
+        assert cmd == [
+            "python3",
+            "-m",
+            "pytest",
+            "-q",
+            "--tb=short",
+            "--",
+            f"/workspace/{test_path}",
+        ]
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            *cmd[1:-1],
+            test_path,
+            cwd=self.root,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await proc.communicate()
+        return ExecResult(
+            exit_code=proc.returncode,
+            stdout=stdout.decode(),
+            stderr=stderr.decode(),
+            duration_ms=1,
+            timed_out=False,
+            truncated=False,
+        )
+
+    monkeypatch.setattr(ScanSandbox, "exec", execute)
+
+    async def script(system, task, turn, messages):
+        if system != prompts.VERIFIER_SYSTEM_PROMPT:
+            return await golden_script(system, task, turn, messages)
+        record = dict(
+            finding_id="department",
+            verification_tier="tier_b_script",
+            verification_status="inconclusive",
+            remediation_guide="Bind the department value.",
+        )
+        if turn == 0:
+            return [submit("verification_record", **record)]
+        if turn == 1:
+            assert json.loads(messages[-1]["content"])["error"] == "unsupported_tier"
+            return [
+                tool("read_code", file_path=test_path),
+                tool("sandbox_exec", test_path=test_path),
+            ]
+        assert "1 passed" in messages[-1]["content"]
+        return [submit("verification_record", **record)]
+
+    result = await run_standalone_audit(
+        AuditPipelineConfig(project_root=tmp_path), ScriptedLLM(script)
+    )
+    assert result.status == "completed", (result.error, result.warnings)
+    (observed,) = [f for f in result.findings if f.verification_tier == "tier_b_script"]
+    assert test_path in observed.poc_output and "1 passed" in observed.poc_output
+    assert (
+        observed.verification_status == "inconclusive" and result.coverage.findings_confirmed == 0
+    )
+
+
+async def test_transient_sibling_reservation_waits_without_double_billing():
+    entered, release = asyncio.Event(), asyncio.Event()
+    messages = [{"role": "user", "content": "Review source."}]
+
+    class Service(ScriptedLLM):
+        async def chat_completion_stream(self, messages, **options):
+            self.requests.append(options)
+            entered.set()
+            await release.wait()
+            yield {
+                "type": "done",
+                "content": "Done",
+                "usage": {"prompt_tokens": 3, "completion_tokens": 1},
+            }
+
+    service = Service(None)
+    prompt = TokenEstimator.estimate_messages_tokens(messages, service.config.model, None)
+    budget = AuditTokenBudget(prompt + 128)
+    gateway = AuditGateway(service, budget)
+
+    async def run(agent):
+        return [chunk async for chunk in gateway.stream(ModelRole.HUNTER, agent, messages)]
+
+    first = asyncio.create_task(run("a"))
+    await entered.wait()
+    second = asyncio.create_task(run("b"))
+    await asyncio.sleep(0)
+    assert not second.done() and len(service.requests) == 1
+    release.set()
+    await asyncio.gather(first, second)
+    assert len(service.requests) == 2 and budget.usage.total_tokens == 8
+    assert not budget.cost_known and budget.in_flight == 0

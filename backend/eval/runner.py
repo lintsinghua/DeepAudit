@@ -79,26 +79,35 @@ async def run_v1_case(root: Path, config: RunConfig, usage: Usage) -> list[Actua
 
 
 async def run_v2_case(root: Path, config: RunConfig, usage: Usage) -> list[ActualFinding]:
-    """M3 integration point for app.services.audit_engine.pipeline.run_standalone_audit.
+    """Load the v2 adapter only for a v2 scorecard. Keep benchmark labels outside the engine."""
+    module = "eval.v2"
+    if __name__ == "__main__":
+        # A standalone eval process has no web sessions. Keep the deployment's configured
+        # signing key when present, and satisfy the normal settings loader in a bare checkout.
+        from dotenv import dotenv_values
 
-    The standalone entry point accepts project_root, config, and verification_level.
-    It returns findings (including Critic rejections) and a usage mapping in scorecard units.
-    """
-    module = "app.services.audit_engine.pipeline"
+        if not os.environ.get("SECRET_KEY") and not dotenv_values(".env").get("SECRET_KEY"):
+            os.environ["SECRET_KEY"] = secrets.token_urlsafe(48)
+        os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
     try:
         pipeline = import_module(module)
     except ModuleNotFoundError as error:
-        if error.name not in {"app.services.audit_engine", module}:
+        if error.name != module:
             raise
-        raise NotImplementedError("v2 standalone audit is pending Milestone 3") from error
-    audit = getattr(pipeline, "run_standalone_audit", None)
-    if audit is None:
-        raise NotImplementedError("v2 standalone audit is pending Milestone 3")
-    result = await audit(
-        project_root=str(root), config=config.model_dump(), verification_level="static"
-    )
-    for field, value in Usage.model_validate(result["usage"]).model_dump().items():
-        setattr(usage, field, value)
+        raise NotImplementedError("This installation is missing the Milestone 3 v2 eval adapter") from error
+    measured = None
+    try:
+        result = await pipeline.run_standalone_audit(
+            project_root=str(root), config=config.model_dump(), verification_level="static"
+        )
+        measured = Usage.model_validate(result["usage"])
+    except (Exception, asyncio.CancelledError) as exc:
+        measured = getattr(exc, "eval_usage", None)
+        raise
+    finally:
+        if measured is not None:
+            for field in Usage.model_fields:
+                setattr(usage, field, getattr(measured, field))
     return [ActualFinding.model_validate(item) for item in result["findings"]]
 
 

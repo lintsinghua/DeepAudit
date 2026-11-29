@@ -1,0 +1,114 @@
+"""Public database-free entry point and phase snapshots for audit workers."""
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+from typing import Literal
+from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict, DirectoryPath, Field
+
+from app.services.llm import LLMService
+
+from .blackboard import AuditSlice, CandidateFinding, SastSignal
+from .runtime import TaskEventBus
+from .runtime.gateway import TokenTotals
+
+Phase = Literal["baseline", "architect", "hunting", "critic", "verification", "reporting"]
+AuditStatus = Literal[
+    "running", "completed", "partial", "failed", "cancelled", "budget_exhausted", "timed_out"
+]
+
+
+class AuditPipelineConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    project_root: DirectoryPath
+    task_id: str = Field(default_factory=lambda: str(uuid4()), min_length=1)
+    task_dir: Path | None = Field(
+        None, description="Optional task-owned directory for retained tool artifacts."
+    )
+    audit_profile: Literal["quick", "standard", "deep"] = "standard"
+    engine_mode: Literal["standard", "deep_joern", "deep_codeql"] = "standard"
+    use_sandbox: bool = True
+    enable_verifier: bool = True
+    verification_level: Literal["static", "sandbox"] = "sandbox"
+    max_concurrency: int = Field(4, ge=1)
+    token_budget: int | None = Field(None, ge=0)
+    timeout_seconds: float = Field(1800, gt=0, allow_inf_nan=False)
+    agent_timeout_seconds: float = Field(300, gt=0, allow_inf_nan=False)
+
+
+class AgentTreeNodeRecord(BaseModel):
+    agent_id: str
+    parent_agent_id: str | None = None
+    role: str
+    name: str
+    slice_id: str | None = None
+    depth: int = 0
+    status: str = "running"
+    iterations: int = 0
+    tool_calls: int = 0
+    tokens_used: int = 0
+    findings_count: int = 0
+    duration_ms: int = 0
+    result_summary: str = ""
+    checkpoint_state: dict = Field(default_factory=dict)
+
+
+class AuditCoverage(BaseModel):
+    slices_total: int = 0
+    slices_completed: int = 0
+    slices_skipped_budget: int = 0
+    signals_total: int = 0
+    signals_triaged: int = 0
+    findings_confirmed: int = 0
+    findings_rejected_fp: int = 0
+
+
+class AuditUsage(TokenTotals):
+    cost_usd: float | None = Field(None, ge=0)
+
+
+class AuditPipelineResult(BaseModel):
+    task_id: str
+    phase: Phase
+    status: AuditStatus
+    repo_stats: dict
+    blackboard_notes: dict
+    slices: list[AuditSlice]
+    signals: list[SastSignal]
+    findings: list[CandidateFinding]
+    agent_nodes: list[AgentTreeNodeRecord]
+    coverage: AuditCoverage
+    usage: AuditUsage
+    security_score: float | None = None
+    warnings: list[str]
+    error: str | None = None
+
+
+StateSync = Callable[[AuditPipelineResult], Awaitable[None]]
+
+
+async def run_standalone_audit(
+    config: AuditPipelineConfig,
+    llm_service: LLMService,
+    *,
+    event_bus: TaskEventBus | None = None,
+    cancel_event: asyncio.Event | None = None,
+    on_state_sync: StateSync | None = None,
+) -> AuditPipelineResult:
+    """Await on_state_sync(snapshot) at each phase boundary and after resource teardown.
+
+    Snapshots contain every candidate, including rejections and outstanding reviews. A set
+    cancel_event returns a cancelled result. Cancelling the calling task propagates after cleanup.
+    """
+    from .agents.orchestrator import AuditOrchestrator
+
+    return await AuditOrchestrator(
+        config,
+        llm_service,
+        event_bus=event_bus,
+        cancel_event=cancel_event,
+        on_state_sync=on_state_sync,
+    ).run()

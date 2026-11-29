@@ -1,0 +1,631 @@
+"""Six-phase, task-local coordination of the v2 source audit."""
+
+import asyncio
+import json
+from collections import defaultdict
+from collections.abc import Awaitable, Callable, Iterable
+from contextlib import AsyncExitStack
+from copy import deepcopy
+from dataclasses import asdict
+from itertools import chain, islice
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic
+from typing import Literal
+
+from docker.errors import DockerException
+
+from app.services.llm import LLMService
+from app.utils.async_utils import prepare_in_thread
+
+from ..blackboard import AuditBlackboard, AuditSlice, CustomTaintSpec, HardGateValidator, SastSignal
+from ..intelligence import CodeIndex, CodeIntelligenceService, LSPBridge
+from ..intelligence.backends import ProjectTaintSpec, TaintBackendResult, create_taint_backend
+from ..pipeline import (
+    AgentTreeNodeRecord,
+    AuditCoverage,
+    AuditPipelineConfig,
+    AuditPipelineResult,
+    Phase,
+    StateSync,
+)
+from ..runtime import (
+    AgentConfig,
+    AgentRunner,
+    ContextManager,
+    ModelRole,
+    RuntimeEvent,
+    TaskEventBus,
+)
+from ..sandbox import PersistentSandbox, SandboxImageRouter, SandboxSpec
+from ..sast import BaselineSastRunner, CustomRuleRunner
+from ..tools import AuditToolContext
+from .assignments import assignment_tools
+from .budget import AuditGateway, AuditTokenBudget
+from .prompts import (
+    ARCHITECT_SYSTEM_PROMPT,
+    CRITIC_SYSTEM_PROMPT,
+    HUNTER_SYSTEM_PROMPTS,
+    VERIFIER_SYSTEM_PROMPT,
+)
+from .slicer import RiskWeightedSlicer
+
+
+class TaskCompleteEvent(RuntimeEvent):
+    event_type: Literal["task_complete"] = "task_complete"
+
+
+def _build_index(root, database, *, cancel_check):
+    # Build and close on the writer thread. The event loop opens its own SQLite connection.
+    with CodeIndex(root, database) as writer:
+        writer._db.set_progress_handler(cancel_check, 1000)
+        return writer.build()
+
+
+class AuditOrchestrator:
+    def __init__(
+        self,
+        config: AuditPipelineConfig,
+        llm_service: LLMService,
+        *,
+        event_bus: TaskEventBus | None = None,
+        cancel_event: asyncio.Event | None = None,
+        on_state_sync: StateSync | None = None,
+    ):
+        self.config = config
+        self.root = config.project_root.resolve(strict=True)
+        self.bus = event_bus if event_bus is not None else TaskEventBus(config.task_id)
+        if self.bus.task_id != config.task_id:
+            raise ValueError("Event bus and pipeline must belong to the same task")
+        self.cancel = cancel_event if cancel_event is not None else asyncio.Event()
+        self.on_state_sync = on_state_sync
+        self.budget = AuditTokenBudget(config.token_budget)
+        self.gateway = AuditGateway(llm_service, self.budget)
+        self.slots = asyncio.Semaphore(config.max_concurrency)
+        self.slicer = RiskWeightedSlicer(config.audit_profile)
+        self.hard_gate = HardGateValidator(self.root)
+        self.root_node = AgentTreeNodeRecord(
+            agent_id="orchestrator", role="orchestrator", name="Audit orchestrator"
+        )
+        self.nodes = {self.root_node.agent_id: self.root_node}
+        self.phase: Phase = "baseline"
+        self.status = "running"
+        self.error: str | None = None
+        self.warnings: list[str] = []
+        self.repo_stats = {}
+        self.sandbox = None
+        self.custom_rules = None
+        self.taint_backend = None
+        self.taint_ready = False
+        self.p0_signals: set[str] = set()
+        self.budget_limited = False
+        self.partial = False
+        self.started = False
+
+    async def _event(self, kind, message, **payload):
+        await self.bus.publish(
+            RuntimeEvent(
+                task_id=self.config.task_id,
+                agent_id=self.root_node.agent_id,
+                agent_role="orchestrator",
+                phase=self.phase,
+                event_type=kind,
+                message=message,
+                payload=payload,
+            )
+        )
+
+    async def _warn(self, text):
+        self.warnings.append(text)
+        await self._event("warning", text)
+
+    async def _snapshot(self) -> AuditPipelineResult:
+        board = await self.board.to_snapshot()
+        slices = list(board.pop("slices").values())
+        signals = list(board.pop("signals").values())
+        findings = list(board.pop("findings").values())
+        coverage = AuditCoverage(
+            slices_total=len(slices),
+            slices_completed=sum(s["status"] == "completed" for s in slices),
+            slices_skipped_budget=sum(s["status"] == "skipped_budget" for s in slices),
+            signals_total=len(signals),
+            signals_triaged=sum(s["triage_status"] != "pending" for s in signals),
+            findings_confirmed=sum(f["verification_status"] == "confirmed" for f in findings),
+            findings_rejected_fp=sum(f["critic_verdict"] == "rejected_fp" for f in findings),
+        )
+        accepted = [f for f in findings if f["critic_verdict"] in {"accepted", "downgraded"}]
+        deductions = {"critical": 25, "high": 15, "medium": 8, "low": 3, "info": 1}
+        score = None
+        if self.status == "completed" and coverage.slices_completed:
+            score = max(0, 100 - sum(deductions.get(f["severity"].lower(), 3) for f in accepted))
+        self.root_node.findings_count = len(accepted)
+        self.root_node.checkpoint_state = {"phase": self.phase, "status": self.status}
+        if self.status != "running":
+            self.root_node.result_summary = self.error or (
+                f"{coverage.slices_completed}/{coverage.slices_total} slices completed, "
+                f"{len(accepted)} findings accepted, {coverage.findings_rejected_fp} rejected."
+            )
+        usage = self.budget.usage.model_dump()
+        if not self.budget.cost_known:
+            usage["cost_usd"] = None
+        return AuditPipelineResult(
+            task_id=self.config.task_id,
+            phase=self.phase,
+            status=self.status,
+            repo_stats=deepcopy(self.repo_stats),
+            blackboard_notes=board,
+            slices=slices,
+            signals=signals,
+            findings=findings,
+            coverage=coverage,
+            security_score=score,
+            usage=usage,
+            agent_nodes=[node.model_copy(deep=True) for node in self.nodes.values()],
+            warnings=self.warnings,
+            error=self.error,
+        )
+
+    async def _sync(self):
+        if self.on_state_sync:
+            await self.on_state_sync(await self._snapshot())
+
+    async def _baseline(self, stack: AsyncExitStack, scratch: Path):
+        database = scratch / "index.sqlite"
+        repo = await prepare_in_thread(_build_index, self.root, database)
+        self.repo_stats = asdict(repo)
+        self.index = stack.enter_context(CodeIndex(self.root, database))
+        languages = sorted(repo.languages, key=lambda lang: (-repo.languages[lang], lang))
+        if self.config.use_sandbox:
+            try:
+                selection = await asyncio.to_thread(
+                    SandboxImageRouter().route, languages, self.config.engine_mode
+                )
+                if selection.fallback_notice:
+                    await self._warn(selection.fallback_notice)
+                sandbox = PersistentSandbox(
+                    SandboxSpec(task_id=self.config.task_id, profile=selection.profile)
+                )
+                stack.push_async_callback(sandbox.close)
+                await sandbox.start(self.root)
+                self.sandbox = sandbox
+            except (DockerException, OSError, RuntimeError) as exc:
+                await self._warn(f"Sandbox unavailable. Continuing with the source index. {exc}")
+        lsp = LSPBridge(self.sandbox, primary_languages=languages if self.sandbox else [])
+        stack.push_async_callback(lsp.close)
+        self.intelligence = CodeIntelligenceService(self.index, self.sandbox, lsp=lsp)
+        if self.sandbox is None:
+            self.repo_stats["baseline_sast"] = {
+                "tools_executed": [],
+                "skipped_reason": "No task sandbox",
+            }
+            return
+        self.custom_rules = CustomRuleRunner(self.sandbox)
+        baseline = await BaselineSastRunner(self.sandbox).run(languages)
+        self.repo_stats["baseline_sast"] = {
+            "tools_executed": baseline.tools_executed,
+            "tools_skipped": baseline.tools_skipped,
+            "errors": baseline.errors,
+            "duration_ms": baseline.duration_ms,
+        }
+        for signal in baseline.signals:
+            await self.board.add_signal(signal)
+        for warning in baseline.errors:
+            await self._warn(warning)
+        self.taint_backend = create_taint_backend(self.config.engine_mode)
+        if self.taint_backend is not None:
+            build = await self.taint_backend.build(self.sandbox, languages)
+            self.taint_ready = build.available and build.built
+            for warning in [*build.warnings, *build.errors]:
+                await self._warn(warning)
+            if self.taint_ready:
+                await self._ingest_taint(await self.taint_backend.run_taint_analysis(self.sandbox))
+
+    async def _ingest_taint(self, result: TaintBackendResult, *, custom=False):
+        for warning in [*result.warnings, *result.errors]:
+            await self._warn(warning)
+        paths = defaultdict(set)
+        for flow in result.flows:
+            locations = " -> ".join(
+                f"{s['file_path']}:{s['line']} {s['symbol']}" for s in flow.steps
+            )
+            paths[flow.rule_id, flow.sink_file, flow.sink_line].add(locations)
+        known = (await self.board.to_snapshot())["signals"]
+        for signal in result.signals:
+            evidence = paths[signal.rule_id, signal.file_path, signal.line_start]
+            prior = known.get(signal.signal_id)
+            previous = prior["message"].splitlines() if prior else []
+            if custom and evidence.difference(previous):
+                self.p0_signals.add(signal.signal_id)
+            if previous or evidence:
+                lines = dict.fromkeys([*previous, *signal.message.splitlines(), *sorted(evidence)])
+                signal = signal.model_copy(update={"message": "\n".join(lines)})
+            await self.board.add_signal(signal)
+
+    async def _agent(
+        self,
+        role: ModelRole,
+        name,
+        system_prompt,
+        task,
+        *,
+        parent="orchestrator",
+        slice_: AuditSlice | None = None,
+        finding_ids=(),
+        iterations=22,
+    ):
+        if self.budget_limited or self.cancel.is_set():
+            return
+        agent_id = f"{role.value}-{len(self.nodes)}"
+        node = AgentTreeNodeRecord(
+            agent_id=agent_id,
+            role=role.value,
+            name=name,
+            parent_agent_id=parent,
+            depth=self.nodes[parent].depth + 1,
+            slice_id=slice_.slice_id if slice_ else None,
+        )
+        self.nodes[agent_id] = node
+        ctx = AuditToolContext(
+            task_id=self.config.task_id,
+            agent_id=agent_id,
+            role=role.value,
+            project_root=self.root,
+            intelligence=self.intelligence,
+            blackboard=self.board,
+            hard_gate=self.hard_gate,
+            sandbox=self.sandbox,
+            custom_rule_runner=self.custom_rules,
+            taint_backend=self.taint_backend,
+            taint_backend_ready=self.taint_ready,
+            event_bus=self.bus,
+        )
+        context = ContextManager(system_prompt, json.dumps(task, ensure_ascii=False))
+        tools = assignment_tools(
+            ctx, slice_, list(finding_ids), self.config.verification_level == "sandbox", context
+        )
+        runner = AgentRunner(
+            AgentConfig(
+                agent_id=agent_id,
+                task_id=self.config.task_id,
+                role=role,
+                name=name,
+                system_prompt=system_prompt,
+                max_iterations=iterations,
+                timeout_seconds=self.config.agent_timeout_seconds,
+            ),
+            self.gateway,
+            self.bus,
+            tools,
+            context=context,
+            cancel_event=self.cancel,
+            phase=self.phase,
+        )
+        started = monotonic()
+        try:
+            if slice_:
+                slice_.status, slice_.assigned_agent_id = "running", agent_id
+                await self.board.add_slice(slice_)
+                await self._event("slice_update", name, **slice_.model_dump())
+            result = await runner.run()
+            node.status = result.status
+            node.result_summary = result.error or result.final_text
+            artifacts = result.submitted_artifacts
+            required = {
+                "architect": "architecture_plan",
+                "hunter": "slice_complete",
+                "critic": "critic_review",
+                "verifier": "verification_record",
+            }[role.value]
+            submitted = [a for a in artifacts if a["artifact_type"] == required]
+            if node.status == "completed" and len(submitted) < (len(finding_ids) or 1):
+                node.status, node.result_summary = (
+                    "failed",
+                    f"Missing required {required} submission",
+                )
+            if submitted:
+                node.result_summary = submitted[-1].get("summary", node.result_summary)
+            if node.status == "budget_exhausted":
+                self.budget_limited = True
+            elif node.status not in {"completed", "cancelled"}:
+                self.partial = True
+                await self._warn(f"{name}: {node.result_summary or node.status}")
+        except asyncio.CancelledError:
+            node.status, node.result_summary = "cancelled", "Interrupted"
+            raise
+        except Exception as exc:
+            node.status, node.result_summary = "failed", str(exc)
+            raise
+        finally:
+            node.duration_ms = round((monotonic() - started) * 1000)
+            node.checkpoint_state = runner.checkpoint
+            state = node.checkpoint_state["state"]
+            node.iterations, node.tool_calls = state["iterations"], state["tool_calls"]
+            node.tokens_used = self.gateway.budget.usage_for(agent_id).total_tokens
+            artifacts = state["submitted_artifacts"]
+            node.findings_count = len({a["finding_id"] for a in artifacts if "finding_id" in a})
+            if slice_:
+                completed = next(
+                    (a for a in artifacts if a["artifact_type"] == "slice_complete"), None
+                )
+                if completed is None:
+                    # Cancellation can land after the board write but before AgentRunner journals
+                    # the tool result. Preserve committed work and its real finding count.
+                    snapshot = await self.board.to_snapshot()
+                    stored = snapshot["slices"][slice_.slice_id]
+                    if stored["status"] == "completed":
+                        completed = stored
+                    slice_.findings_count = sum(
+                        f["slice_id"] == slice_.slice_id for f in snapshot["findings"].values()
+                    )
+                if completed is not None:
+                    slice_.status, slice_.findings_count = "completed", completed["findings_count"]
+                else:
+                    slice_.status = {
+                        "budget_exhausted": "skipped_budget",
+                        "cancelled": "pending",
+                    }.get(node.status, "failed")
+                slice_.duration_ms = node.duration_ms
+                await self.board.add_slice(slice_)
+                await self._event("slice_update", name, **slice_.model_dump())
+
+    async def _architect(self):
+        await self._agent(
+            ModelRole.ARCHITECT,
+            "Architect",
+            ARCHITECT_SYSTEM_PROMPT,
+            {
+                "task": "Map this repository's external inputs and defenses, then propose review slices.",
+                "languages": self.repo_stats["languages"],
+                "audit_profile": self.config.audit_profile,
+                "sandbox_available": self.sandbox is not None,
+            },
+            iterations=14,
+        )
+        snapshot = await self.board.to_snapshot()
+        custom = CustomTaintSpec.model_validate(snapshot["taint_spec"])
+        if self.taint_ready and (custom.sources or custom.sinks or custom.sanitizers):
+            try:
+                spec = ProjectTaintSpec.model_validate(custom)
+            except ValueError as exc:
+                await self._warn(f"Unusable custom taint specification: {exc}")
+            else:
+                await self._ingest_taint(
+                    await self.taint_backend.run_taint_analysis(self.sandbox, spec), custom=True
+                )
+                snapshot = await self.board.to_snapshot()
+        self.slices = self.slicer.plan(
+            self.index,
+            (SastSignal.model_validate(s) for s in snapshot["signals"].values()),
+            (AuditSlice.model_validate(s) for s in snapshot["slices"].values()),
+            p0_signals=self.p0_signals,
+        )
+        if self.budget_limited:
+            for item in self.slices:
+                item.status = "skipped_budget"
+        # Replace the proposal set atomically between phases. Merged/renamed proposals must
+        # not survive as phantom pending work. Artifact handles remain in the same task directory.
+        snapshot["slices"] = {s.slice_id: s.model_dump() for s in self.slices}
+        self.board = await AuditBlackboard.from_snapshot(snapshot, self.task_dir)
+
+    async def _pool(self, items: Iterable, work: Callable[..., Awaitable[None]]):
+        queue = iter(items)
+
+        async def bounded(first):
+            async with self.slots:
+                for item in chain((first,), queue):
+                    if self.cancel.is_set() or self.budget_limited:
+                        return
+                    await work(item)
+
+        async with asyncio.TaskGroup() as group:
+            for item in islice(queue, self.config.max_concurrency):
+                group.create_task(bounded(item))
+
+    async def _packet(self, items):
+        """Keep large assignments accessible through the existing paginated artifact tool."""
+        saved = await self.board.artifacts.store_output(
+            json.dumps(items, ensure_ascii=False, indent=2)
+        )
+        if saved.artifact_id:
+            return {
+                "artifact_id": saved.artifact_id,
+                "total_lines": saved.total_lines,
+                "preview": saved.preview,
+            }
+        return items
+
+    async def _hunters(self):
+        snapshot = await self.board.to_snapshot()
+
+        async def hunt(item):
+            parent, slice_ = item
+            digest = await self.board.render_prompt_digest(relevant_files=slice_.target_files)
+            signals = [snapshot["signals"][s] for s in slice_.signal_ids]
+            await self._agent(
+                ModelRole.HUNTER,
+                slice_.title,
+                HUNTER_SYSTEM_PROMPTS[slice_.slice_type],
+                {
+                    "blackboard_digest": digest,
+                    "slice": slice_.model_dump(
+                        include={
+                            "slice_id",
+                            "slice_type",
+                            "title",
+                            "priority",
+                            "target_files",
+                        }
+                    ),
+                    "entry_points": await self._packet(slice_.entry_points),
+                    "signals": await self._packet(signals),
+                },
+                parent=parent,
+                slice_=slice_,
+            )
+
+        await self._pool((("orchestrator", s) for s in self.slices if s.status == "pending"), hunt)
+        snapshot = await self.board.to_snapshot()
+        variants = self.slicer.variants(snapshot, self.slices)
+        for _, item in variants:
+            await self.board.add_slice(item)
+        await self._pool(((p, s) for p, s in variants if s.status == "pending"), hunt)
+
+    async def _review(self, *, verify: bool):
+        if verify and not self.config.enable_verifier:
+            return
+        snapshot = await self.board.to_snapshot()
+        findings = sorted(
+            (f for f in snapshot["findings"].values() if f["hard_gate_passed"]),
+            key=lambda f: f["finding_id"],
+        )
+        if verify:
+            findings = [f for f in findings if f["critic_verdict"] in {"accepted", "downgraded"}]
+        size = 1 if verify else 3
+        by_file = defaultdict(list)
+        for finding in findings:
+            by_file[finding["file_path"]].append(finding)
+
+        async def review(batch):
+            ids = [f["finding_id"] for f in batch]
+            files = {step["file_path"] for f in batch for step in f["evidence_chain"]}
+            digest = await self.board.render_prompt_digest(relevant_files=files)
+            task = {
+                "finding_ids": ids,
+                "blackboard_digest": digest,
+                "findings": await self._packet(batch),
+            }
+            if verify:
+                await self._agent(
+                    ModelRole.VERIFIER,
+                    "Verify " + ids[0],
+                    VERIFIER_SYSTEM_PROMPT,
+                    task,
+                    finding_ids=ids,
+                    iterations=12,
+                )
+            else:
+                task["related_candidates"] = await self._packet(
+                    [
+                        {
+                            "finding_id": f["finding_id"],
+                            "file_path": f["file_path"],
+                            "symbol_name": f["symbol_name"],
+                        }
+                        for path in sorted(files)
+                        for f in by_file[path]
+                        if f["finding_id"] not in ids
+                    ]
+                )
+                await self._agent(
+                    ModelRole.CRITIC,
+                    "Review " + ", ".join(ids),
+                    CRITIC_SYSTEM_PROMPT,
+                    task,
+                    finding_ids=ids,
+                    iterations=15,
+                )
+
+        await self._pool((findings[i : i + size] for i in range(0, len(findings), size)), review)
+
+    async def _phases(self, stack, scratch):
+        for phase in ("baseline", "architect", "hunting", "critic", "verification"):
+            if self.cancel.is_set():
+                self.status = "cancelled"
+                return
+            self.phase = phase
+            await self._event("progress", phase)
+            if phase == "baseline":
+                await self._baseline(stack, scratch)
+            elif phase == "architect":
+                await self._architect()
+            elif phase == "hunting":
+                await self._hunters()
+            else:
+                await self._review(verify=phase == "verification")
+            await self._sync()
+        self.status = (
+            "budget_exhausted"
+            if self.budget_limited
+            else "partial"
+            if self.partial
+            else "completed"
+        )
+
+    async def _drive(self, stack, scratch):
+        if self.cancel.is_set():
+            self.status = "cancelled"
+            return
+        work = asyncio.create_task(self._phases(stack, scratch))
+        stop = asyncio.create_task(self.cancel.wait())
+        try:
+            done, _ = await asyncio.wait(
+                (work, stop),
+                timeout=self.config.timeout_seconds,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if work in done:
+                work.result()
+            if self.cancel.is_set():
+                self.status = "cancelled"
+            elif not done:
+                self.status, self.error = "timed_out", "Task time limit exceeded"
+        finally:
+            work.cancel()
+            stop.cancel()
+            await asyncio.gather(work, stop, return_exceptions=True)
+
+    async def run(self) -> AuditPipelineResult:
+        if self.started:
+            raise RuntimeError("An audit orchestrator owns a single task run")
+        self.started = True
+        started = monotonic()
+        with TemporaryDirectory(prefix="deepaudit-pipeline-") as temp:
+            scratch = Path(temp)
+            self.task_dir = self.config.task_dir or scratch
+            self.board = AuditBlackboard(self.config.task_id, self.task_dir)
+            resources = AsyncExitStack()
+            try:
+                try:
+                    await self._drive(resources, scratch)
+                finally:
+                    cleanup = asyncio.create_task(resources.aclose())
+                    try:
+                        await asyncio.shield(cleanup)
+                    finally:
+                        await cleanup
+            except asyncio.CancelledError:
+                self.status = "cancelled"
+                raise
+            except Exception as exc:
+                self.status, self.error = "failed", str(exc) or type(exc).__name__
+                await self._event("error", self.error)
+            finally:
+                if self.budget_limited:
+                    snapshot = await self.board.to_snapshot()
+                    for item in snapshot["slices"].values():
+                        if item["status"] == "pending":
+                            await self.board.add_slice(
+                                AuditSlice.model_validate({**item, "status": "skipped_budget"})
+                            )
+                self.phase = "reporting"
+                self.root_node.status = self.status
+                self.root_node.duration_ms = round((monotonic() - started) * 1000)
+                result = await self._snapshot()
+                if self.on_state_sync:
+                    await self.on_state_sync(result.model_copy(deep=True))
+                await self.bus.publish(
+                    TaskCompleteEvent(
+                        task_id=self.config.task_id,
+                        agent_id=self.root_node.agent_id,
+                        agent_role="orchestrator",
+                        phase=self.phase,
+                        message=self.root_node.result_summary,
+                        payload={
+                            "status": self.status,
+                            "coverage": result.coverage.model_dump(),
+                            "usage": result.usage.model_dump(),
+                            "security_score": result.security_score,
+                        },
+                    )
+                )
+        return result
