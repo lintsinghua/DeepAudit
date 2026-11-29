@@ -1,0 +1,29 @@
+# syntax=docker/dockerfile:1
+ARG BASE_IMAGE=deepaudit/sandbox-base:latest
+FROM ${BASE_IMAGE}
+ARG TARGETARCH
+USER root
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends clangd cppcheck flawfinder \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+# The standalone upstream Linux binaries use glibc from the base image.
+RUN <<'SH'
+set -eu
+case "$TARGETARCH" in
+    amd64) arch=x86_64; sha=99748126069cc1360e2729e45ae7b563a2b885def41c0d600de8e5977a7adf13 ;;
+    arm64) arch=aarch64; sha=cf7e9c2cd34540da92473d47f0866c9515425da01116e7aaca988c9b19408285 ;;
+    *) echo "Unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;;
+esac
+curl -fsSL --retry 3 "https://github.com/rust-lang/rust-analyzer/releases/download/2026-11-23/rust-analyzer-${arch}-unknown-linux-gnu.gz" -o /tmp/rust-analyzer.gz
+echo "$sha  /tmp/rust-analyzer.gz" | sha256sum -c -
+gzip -dc /tmp/rust-analyzer.gz > /usr/local/bin/rust-analyzer
+chmod 0755 /usr/local/bin/rust-analyzer
+rm /tmp/rust-analyzer.gz
+SH
+
+USER sandbox
+WORKDIR /workspace
+CMD ["sleep", "infinity"]

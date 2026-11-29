@@ -1,0 +1,69 @@
+# syntax=docker/dockerfile:1
+ARG BASE_IMAGE=deepaudit/sandbox-base:latest
+
+# Share the 2 GB upstream ZIP across targets and resume interrupted downloads.
+FROM --platform=$BUILDPLATFORM alpine:3.23 AS joern-release
+RUN apk add --no-cache aria2 ca-certificates
+RUN --mount=type=cache,id=deepaudit-joern-v4.0.583,target=/downloads,sharing=locked \
+    aria2c --dir=/downloads --out=joern-cli.zip --continue=true --auto-file-renaming=false \
+        --split=8 --max-connection-per-server=8 --max-tries=5 --retry-wait=3 \
+        --show-console-readout=false --summary-interval=60 \
+        --checksum=sha-256=74e072163b7f1fc1a371a265ca6f1a94a54507eb20bb831babb288d40f4d278e \
+        https://github.com/joernio/joern/releases/download/v4.0.583/joern-cli.zip \
+    && mv /downloads/joern-cli.zip /joern-cli.zip
+
+FROM ${BASE_IMAGE}
+ARG TARGETARCH
+USER root
+
+# Joern v4.0.583 specifies JDK 21. Azul provides a headless OpenJDK 21 for Bookworm.
+RUN <<'SH'
+set -eu
+curl -fsSL --retry 3 https://repos.azul.com/azul-repo.key -o /etc/apt/keyrings/azul.asc
+echo 'deb [signed-by=/etc/apt/keyrings/azul.asc] https://repos.azul.com/zulu/deb stable main' > /etc/apt/sources.list.d/zulu.list
+apt-get update
+# Log4j resolves the container's hostname even with Docker's network disabled.
+apt-get install -y --no-install-recommends zulu21-ca-jdk-headless libnss-myhostname unzip
+apt-get clean
+rm -rf /var/lib/apt/lists/*
+SH
+
+# Keep each frontend's native parser for this platform and share identical JARs.
+RUN --mount=from=joern-release,source=/joern-cli.zip,target=/tmp/joern-cli.zip <<'SH'
+set -eu
+case "$TARGETARCH" in
+    amd64) other_linux='*-linux-arm*' ;;
+    arm64) other_linux='*-linux' ;;
+    *) echo "Unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;;
+esac
+unzip -q /tmp/joern-cli.zip -d /opt/joern -x '*/bin/astgen/*-mac*' '*/bin/astgen/*.exe' "*/bin/astgen/$other_linux"
+hardlink --ignore-time --respect-name --include '\.jar$' /opt/joern/joern-cli
+SH
+ENV PATH="/opt/joern/joern-cli:${PATH}"
+
+# GitHub's CodeQL CLI terms cover qualifying open-source analysis and academic
+# research. Commercial/private use outside those terms requires a GitHub license.
+# https://github.com/github/codeql-cli-binaries/blob/main/LICENSE.md
+ARG INSTALL_CODEQL=false
+RUN <<'SH'
+set -eu
+case "$INSTALL_CODEQL" in
+    false) exit 0 ;;
+    true) ;;
+    *) echo "INSTALL_CODEQL must be true or false" >&2; exit 1 ;;
+esac
+case "$TARGETARCH" in
+    amd64) platform=linux64; sha=89824352b54c92eaff54dfcd27cfada6cb579a4c09d6668eba01a32d5a63745d ;;
+    arm64) platform=linux-arm64; sha=b582b902bf31528a2dcb35b6dbdad58287cefb0f02f33dcc0ccdfd1b3f80a581 ;;
+    *) echo "Unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;;
+esac
+curl -fsSL --retry 3 "https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.6/codeql-bundle-${platform}.tar.gz" -o /tmp/codeql.tar.gz
+echo "$sha  /tmp/codeql.tar.gz" | sha256sum -c -
+tar -xzf /tmp/codeql.tar.gz --no-same-owner -C /opt
+rm /tmp/codeql.tar.gz
+ln -s /opt/codeql/codeql /usr/local/bin/codeql
+SH
+
+USER sandbox
+WORKDIR /workspace
+CMD ["sleep", "infinity"]

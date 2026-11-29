@@ -1,0 +1,56 @@
+# syntax=docker/dockerfile:1
+ARG BASE_IMAGE=deepaudit/sandbox-base:latest
+ARG GO_VERSION=1.27.4
+
+# 1.43 is the last JDT LS release that runs on Java 17.
+FROM scratch AS jdtls-release
+ADD --checksum=sha256:e3a33ff888aaf1d998ec0b6e0f1ecb8eeac53eef88dde22204c3cd3379e5fb98 https://download.eclipse.org/jdtls/milestones/1.43.0/jdt-language-server-1.43.0-202412191447.tar.gz /jdtls.tar.gz
+
+# Compile on the builder's CPU, including when targeting the other architecture.
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-bookworm AS go-tools
+ARG TARGETARCH
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build <<'SH'
+set -eu
+export GOOS=linux GOARCH="$TARGETARCH" CGO_ENABLED=0 GOTOOLCHAIN=local
+gosec_version=v2.30.0
+go install -trimpath -ldflags='-s -w' golang.org/x/tools/gopls@v0.24.0
+go install -trimpath -ldflags="-s -w -X main.Version=$gosec_version" "github.com/securego/gosec/v2/cmd/gosec@$gosec_version"
+bin=/go/bin
+if [ "$TARGETARCH" != "$(go env GOHOSTARCH)" ]; then bin="$bin/linux_$TARGETARCH"; fi
+mkdir /out
+install -m 0755 "$bin/gopls" "$bin/gosec" /out/
+SH
+
+FROM ${BASE_IMAGE}
+ARG TARGETARCH
+ARG GO_VERSION
+USER root
+ENV PATH="/usr/local/go/bin:${PATH}"
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends openjdk-17-jdk-headless \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN <<'SH'
+set -eu
+case "$TARGETARCH" in
+    amd64) sha=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840 ;;
+    arm64) sha=3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92 ;;
+    *) echo "Unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;;
+esac
+curl -fsSL --retry 3 "https://go.dev/dl/go${GO_VERSION}.linux-${TARGETARCH}.tar.gz" -o /tmp/go.tar.gz
+echo "$sha  /tmp/go.tar.gz" | sha256sum -c -
+tar -xzf /tmp/go.tar.gz --no-same-owner --exclude=go/test --exclude=go/doc -C /usr/local
+rm /tmp/go.tar.gz
+SH
+
+RUN --mount=from=jdtls-release,source=/jdtls.tar.gz,target=/tmp/jdtls.tar.gz \
+    mkdir /opt/jdtls \
+    && tar -xzf /tmp/jdtls.tar.gz --no-same-owner --exclude='config_mac*' --exclude='config_win*' -C /opt/jdtls \
+    && ln -s /opt/jdtls/bin/jdtls /usr/local/bin/jdtls
+COPY --from=go-tools /out/ /usr/local/bin/
+
+USER sandbox
+WORKDIR /workspace
+CMD ["sleep", "infinity"]
