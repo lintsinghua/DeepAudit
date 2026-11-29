@@ -54,6 +54,35 @@ _ALIASES = {
         "cwe_79",
     ),
     "jwt": ("weak_auth", "improper_authentication", "jwt_verification", "cwe_347", "cwe_287"),
+    "weak_crypto": (
+        "crypto",
+        "weak_encryption",
+        "broken_crypto",
+        "insecure_crypto",
+        "weak_cipher",
+        "cwe_327",
+    ),
+    "weak_hash": ("hash", "weak_hashing", "insecure_hash", "broken_hash", "cwe_328"),
+    "ldap_injection": ("ldapi", "ldap", "cwe_90"),
+    "insecure_cookie": (
+        "securecookie",
+        "cookie_without_secure_flag",
+        "sensitive_cookie_without_secure",
+        "insecure_cookie_flag",
+        "cwe_614",
+    ),
+    "trust_boundary_violation": ("trustbound", "trust_boundary", "cwe_501"),
+    "weak_randomness": (
+        "weakrand",
+        "weak_random",
+        "insecure_random",
+        "predictable_random",
+        "cwe_330",
+    ),
+    "xpath_injection": ("xpathi", "xpath", "cwe_643"),
+    "code_injection": ("codeinj", "eval_injection", "arbitrary_code_execution", "cwe_94"),
+    "open_redirect": ("redirect", "unvalidated_redirect", "url_redirect", "cwe_601"),
+    "xxe": ("xml_external_entity", "xml_injection", "cwe_611"),
 }
 _CATEGORY = {alias: key for key, aliases in _ALIASES.items() for alias in (key, *aliases)}
 _LINE_TOLERANCE = 25

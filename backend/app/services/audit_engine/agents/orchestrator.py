@@ -513,7 +513,13 @@ class AuditOrchestrator:
                         {
                             "finding_id": f["finding_id"],
                             "file_path": f["file_path"],
+                            "line_start": f.get("line_start"),
+                            "line_end": f.get("line_end"),
                             "symbol_name": f["symbol_name"],
+                            "cwe_id": f.get("cwe_id"),
+                            "vulnerability_type": f.get("vulnerability_type"),
+                            "title": f.get("title"),
+                            "critic_verdict": f.get("critic_verdict"),
                         }
                         for path in sorted(files)
                         for f in by_file[path]

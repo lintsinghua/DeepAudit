@@ -440,3 +440,30 @@ def test_hard_gate_distinguishes_operators_comments_and_string_contents(
         }
     )
     assert not HardGateValidator(tmp_path).validate(finding)[0]
+
+
+def test_hard_gate_accepts_inline_php_snippets_with_string_literals(tmp_path):
+    php_code = (
+        "<?php\n"
+        "$profile = $controller->loadProfile($_COOKIE['user_profile'] ?? '');\n"
+    )
+    (tmp_path / "index.php").write_text(php_code)
+    step = EvidenceStep(
+        step=1,
+        role="source",
+        file_path="index.php",
+        line_start=2,
+        line_end=2,
+        code_snippet="$profile = $controller->loadProfile($_COOKIE['user_profile'] ?? '');",
+        explanation="Cookie source without <?php prefix.",
+    )
+    finding = candidate().model_copy(
+        update={
+            "file_path": "index.php",
+            "line_start": 2,
+            "line_end": 2,
+            "evidence_chain": [step],
+        }
+    )
+    passed, errors, _ = HardGateValidator(tmp_path).validate(finding)
+    assert passed, errors

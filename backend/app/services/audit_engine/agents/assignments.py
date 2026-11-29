@@ -5,6 +5,8 @@ import re
 from pathlib import PurePosixPath
 from typing import Literal
 
+from pydantic import Field
+
 from ..blackboard import AuditSlice
 from ..intelligence._detection import TEST_PATH
 from ..intelligence.search import workspace_path
@@ -14,7 +16,6 @@ from ..tools import AuditToolContext, build_tools_for_role
 from ..tools._base import NonEmpty, ToolArgs
 from ..tools.blackboard import BlackboardArgs, BlackboardOpsTool, ReadArtifactArgs, ReadArtifactTool
 from ..tools.sandbox import SandboxExecArgs, SandboxExecTool
-from ..tools.source import CodeSearchArgs
 from ..tools.submissions import (
     CriticReview,
     FindingInput,
@@ -22,11 +23,51 @@ from ..tools.submissions import (
     Submission,
     SubmitArtifactTool,
     VerificationRecord,
+    VerifierSubmission,
 )
 
 
-class _IndexSearch(CodeSearchArgs):
+class _IndexSearch(ToolArgs):
+    """Schema for sandbox-free FTS code search (never advertises rg-only options)."""
+
     mode: Literal["fts"] = "fts"
+    query: NonEmpty
+    language: str | None = Field(None, description="Filter the full-text symbol index by language.")
+    max_results: int = Field(50, ge=0)
+
+
+class _StaticVerificationPayload(ToolArgs):
+    finding_id: NonEmpty
+    verification_tier: Literal["tier_c_static"] = "tier_c_static"
+    verification_status: Literal["confirmed", "inconclusive"]
+    remediation_guide: str = Field(
+        "", description="Specific remediation guidance (required when verification_status is confirmed)."
+    )
+    fix_diff: str = Field(
+        "", description="Minimal unified fix diff against the cited source (required when verification_status is confirmed)."
+    )
+
+
+class _SandboxVerificationPayload(ToolArgs):
+    finding_id: NonEmpty
+    verification_tier: Literal["tier_b_script", "tier_c_static"]
+    verification_status: Literal["confirmed", "inconclusive"]
+    remediation_guide: str = Field(
+        "", description="Specific remediation guidance (required when verification_status is confirmed)."
+    )
+    fix_diff: str = Field(
+        "", description="Minimal unified fix diff against the cited source (required when verification_status is confirmed)."
+    )
+
+
+class _StaticVerifierSubmission(ToolArgs):
+    artifact_type: Literal["verification_record"]
+    payload: _StaticVerificationPayload
+
+
+class _SandboxVerifierSubmission(ToolArgs):
+    artifact_type: Literal["verification_record"]
+    payload: _SandboxVerificationPayload
 
 
 class _ArtifactArgs(ReadArtifactArgs, ArtifactPage):
@@ -108,8 +149,51 @@ class _AssignedSubmission(SubmitArtifactTool):
         self.slice = slice_
         self.remaining = set(finding_ids)
         self.regression = regression
+        if ctx.role == "verifier":
+            self.args_model = (
+                _SandboxVerifierSubmission if regression is not None else _StaticVerifierSubmission
+            )
+
+    def to_openai_schema(self) -> dict:
+        schema = super().to_openai_schema()
+        if self.ctx.role == "verifier":
+            defs = schema.get("function", {}).get("parameters", {}).get("$defs", {})
+            for payload_schema in defs.values():
+                if isinstance(payload_schema, dict) and "properties" in payload_schema:
+                    payload_schema["required"] = [
+                        "finding_id",
+                        "verification_tier",
+                        "verification_status",
+                        "remediation_guide",
+                        "fix_diff",
+                    ]
+                    for opt in ("remediation_guide", "fix_diff"):
+                        if opt in payload_schema["properties"]:
+                            payload_schema["properties"][opt].pop("default", None)
+        return schema
 
     async def execute(self, args: Submission) -> ToolExecutionResult:
+        if isinstance(args, (_StaticVerifierSubmission, _SandboxVerifierSubmission)):
+            # Convert exact role schema into canonical VerifierSubmission for parent persistence
+            args = VerifierSubmission(
+                artifact_type="verification_record",
+                payload=VerificationRecord(
+                    finding_id=args.payload.finding_id,
+                    verification_tier=args.payload.verification_tier,
+                    verification_status=args.payload.verification_status,
+                    remediation_guide=args.payload.remediation_guide or None,
+                    fix_diff=args.payload.fix_diff or None,
+                ),
+            )
+            orig_model = self.args_model
+            self.args_model = VerifierSubmission
+            try:
+                return await self._execute_canonical(args)
+            finally:
+                self.args_model = orig_model
+        return await self._execute_canonical(args)
+
+    async def _execute_canonical(self, args: Submission) -> ToolExecutionResult:
         payload = args.payload
         if isinstance(payload, (FindingInput, SliceComplete)):
             if payload.slice_id is not None and payload.slice_id != self.slice.slice_id:

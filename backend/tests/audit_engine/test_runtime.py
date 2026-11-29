@@ -431,3 +431,24 @@ async def test_require_terminal_tool_nudges_intermediate_text_turns():
     assert result.iterations == 2
     assert result.submitted_artifacts == [{"ok": True}]
     submit.execute.assert_awaited_once()
+
+
+async def test_tool_repairs_malformed_json_and_warns_on_second_repeat():
+    exec_fn = AsyncMock(return_value=ToolExecutionResult(content="ok"))
+    tool = Tool("lookup", exec_fn)
+    # Trailing comma malformed JSON should auto-repair cleanly instead of failing
+    repaired = await tool.run('{"value": 7,}')
+    assert not repaired.is_error and repaired.content == "ok"
+    exec_fn.assert_awaited_once_with(Args(value=7))
+
+    # On repeat #2, AgentRunner injects a corrective warning so the model can change course
+    exec_fn.reset_mock()
+    service = ScriptedService(
+        turn(call("a", "lookup", '{"value": 1}')),
+        turn(call("b", "lookup", '{"value": 1}')),
+        turn(text="changed course"),
+    )
+    res = await AgentRunner(config(stall_limit=3), LLMGateway(service), TaskEventBus("t"), [tool]).run("task")
+    assert res.status == "completed"
+    second_tool_msg = service.requests[2][0][-1]["content"]
+    assert "SYSTEM WARNING: Identical tool call repeated (2/3)" in second_tool_msg

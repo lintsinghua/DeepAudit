@@ -5,6 +5,7 @@ from pathlib import Path
 
 from pygments.lexer import Lexer
 from pygments.lexers import get_lexer_for_filename
+from pygments.lexers.php import PhpLexer
 from pygments.lexers.special import TextLexer
 from pygments.token import Comment, String
 from pygments.util import ClassNotFound
@@ -45,6 +46,8 @@ class _Source:
         text = path.read_text(encoding="utf-8-sig")
         try:
             lexer = get_lexer_for_filename(path.name)
+            if isinstance(lexer, PhpLexer):
+                lexer = PhpLexer(startinline=True)
         except ClassNotFound:
             lexer = TextLexer()
         lines = text.removesuffix("\n").split("\n") if text else []

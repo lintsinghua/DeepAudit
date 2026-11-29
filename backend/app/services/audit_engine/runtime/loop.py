@@ -336,6 +336,12 @@ class AgentRunner:
         content = result.content
         if artifact is not None or note is not None:
             content = json.dumps({"result": content, "artifact": artifact, "note": note}, ensure_ascii=False)
+        if state.repeats >= 2 and len(state.pending) == 1 and not result.terminal:
+            content = (
+                f"{content}\n\n[SYSTEM WARNING: Identical tool call repeated ({state.repeats}/"
+                f"{self.config.stall_limit}). Repeating the same arguments again will abort this agent. "
+                "Change your arguments, fix any validation error above, or call submit_artifact.]"
+            )
         await self.context.append_tool_result(name, call["id"], content,
                                               preserve=not self._read_only(call) or artifact is not None or note is not None)
         state.tool_calls += 1
