@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Optional, List, TYPE_CHECKING
 from sqlalchemy import (
     Column, String, Integer, Float, Text, Boolean, 
-    DateTime, ForeignKey, Enum as SQLEnum, JSON
+    DateTime, ForeignKey, Enum as SQLEnum, JSON, UniqueConstraint
 )
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
@@ -41,8 +41,38 @@ class AgentTaskPhase:
     INDEXING = "indexing"
     RECONNAISSANCE = "reconnaissance"
     ANALYSIS = "analysis"
+    BASELINE = "baseline"
+    ARCHITECT = "architect"
+    HUNTING = "hunting"
+    CRITIC = "critic"
     VERIFICATION = "verification"
     REPORTING = "reporting"
+
+
+class EngineMode:
+    STANDARD = "standard"
+    DEEP_JOERN = "deep_joern"
+    DEEP_CODEQL = "deep_codeql"
+
+
+class AuditProfile:
+    QUICK = "quick"
+    STANDARD = "standard"
+    DEEP = "deep"
+
+
+class VerificationTier:
+    TIER_A_POC = "tier_a_poc"
+    TIER_B_SCRIPT = "tier_b_script"
+    TIER_C_STATIC = "tier_c_static"
+    LEGACY_VERIFIED = "legacy_verified"
+    UNVERIFIED = "unverified"
+
+
+class CriticVerdict:
+    ACCEPTED = "accepted"
+    DOWNGRADED = "downgraded"
+    REJECTED_FP = "rejected_fp"
 
 
 class AgentTask(Base):
@@ -79,6 +109,13 @@ class AgentTask(Base):
     max_iterations = Column(Integer, default=50)  # 最大迭代次数
     token_budget = Column(Integer, default=100000)  # Token 预算
     timeout_seconds = Column(Integer, default=1800)  # 超时时间（秒）
+
+    engine_version = Column(String(16), nullable=False, default="v2", server_default="v1", index=True)
+    engine_mode = Column(String(32), nullable=False, default=EngineMode.STANDARD, server_default="standard")
+    audit_profile = Column(String(32), nullable=False, default=AuditProfile.STANDARD, server_default="standard")
+    max_concurrency = Column(Integer, nullable=False, default=4, server_default="4")
+    repo_stats = Column(JSON, nullable=True)
+    attack_surface_summary = Column(JSON, nullable=True)
     
     # 状态
     status = Column(String(20), default=AgentTaskStatus.PENDING)
@@ -92,16 +129,25 @@ class AgentTask(Base):
     analyzed_files = Column(Integer, default=0)  # 实际扫描过的文件数
     files_with_findings = Column(Integer, default=0)  # 有漏洞发现的文件数
     total_chunks = Column(Integer, default=0)  # 代码块总数
+    slices_total = Column(Integer, default=0, server_default="0")
+    slices_completed = Column(Integer, default=0, server_default="0")
+    signals_total = Column(Integer, default=0, server_default="0")
+    signals_triaged = Column(Integer, default=0, server_default="0")
     
     # Agent 统计
     total_iterations = Column(Integer, default=0)  # Agent 迭代次数
     tool_calls_count = Column(Integer, default=0)  # 工具调用次数
     tokens_used = Column(Integer, default=0)  # 已使用 Token 数
+    tokens_prompt = Column(Integer, default=0, server_default="0")
+    tokens_completion = Column(Integer, default=0, server_default="0")
+    tokens_cached = Column(Integer, default=0, server_default="0")
+    estimated_cost_usd = Column(Float, nullable=True)
     
     # 发现统计
     findings_count = Column(Integer, default=0)  # 发现总数
     verified_count = Column(Integer, default=0)  # 已验证数
     false_positive_count = Column(Integer, default=0)  # 误报数
+    findings_rejected_fp = Column(Integer, default=0, server_default="0")
     
     # 严重程度统计
     critical_count = Column(Integer, default=0)
@@ -129,6 +175,10 @@ class AgentTask(Base):
     project = relationship("Project", back_populates="agent_tasks")
     events = relationship("AgentEvent", back_populates="task", cascade="all, delete-orphan", order_by="AgentEvent.created_at")
     findings = relationship("AgentFinding", back_populates="task", cascade="all, delete-orphan")
+    slices = relationship("AuditSlice", back_populates="task", cascade="all, delete-orphan")
+    sast_signals = relationship("AuditSastSignal", back_populates="task", cascade="all, delete-orphan")
+    blackboard_notes = relationship("AuditBlackboardNote", back_populates="task", cascade="all, delete-orphan")
+    tree_nodes = relationship("AgentTreeNode", back_populates="task", cascade="all, delete-orphan")
     
     def __repr__(self):
         return f"<AgentTask {self.id} - {self.status}>"
@@ -141,33 +191,35 @@ class AgentTask(Base):
         if self.status in [AgentTaskStatus.FAILED, AgentTaskStatus.CANCELLED]:
             return 0.0
         
-        phase_weights = {
-            AgentTaskPhase.PLANNING: 5,
-            AgentTaskPhase.INDEXING: 15,
-            AgentTaskPhase.RECONNAISSANCE: 10,
-            AgentTaskPhase.ANALYSIS: 50,
-            AgentTaskPhase.VERIFICATION: 15,
-            AgentTaskPhase.REPORTING: 5,
+        phase_ranges = {
+            AgentTaskPhase.PLANNING: (0, 5),
+            AgentTaskPhase.INDEXING: (5, 20),
+            AgentTaskPhase.RECONNAISSANCE: (20, 30),
+            AgentTaskPhase.ANALYSIS: (30, 80),
+            AgentTaskPhase.BASELINE: (0, 10),
+            AgentTaskPhase.ARCHITECT: (10, 20),
+            AgentTaskPhase.HUNTING: (20, 70),
+            AgentTaskPhase.CRITIC: (70, 80),
+            AgentTaskPhase.VERIFICATION: (80, 95),
+            AgentTaskPhase.REPORTING: (95, 100),
         }
-        
-        completed_weight = 0
-        current_found = False
-        
-        for phase, weight in phase_weights.items():
-            if phase == self.current_phase:
-                current_found = True
-                # 估算当前阶段进度
-                if phase == AgentTaskPhase.INDEXING and self.total_files > 0:
-                    completed_weight += weight * (self.indexed_files / self.total_files)
-                elif phase == AgentTaskPhase.ANALYSIS and self.total_files > 0:
-                    completed_weight += weight * (self.analyzed_files / self.total_files)
-                else:
-                    completed_weight += weight * 0.5
-                break
-            elif not current_found:
-                completed_weight += weight
-        
-        return min(completed_weight, 99.0)
+        phase = self.current_phase
+        if phase not in phase_ranges:
+            # Stage-less v1 tasks historically reported 99% until completion.
+            return 0.0 if self.engine_version == "v2" else 99.0
+
+        fraction = 0.5
+        if phase == AgentTaskPhase.HUNTING:
+            total = self.slices_total or 0
+            completed = max(0, self.slices_completed or 0)
+            fraction = min(completed, total) / total if total > 0 else 0.0
+        elif phase == AgentTaskPhase.INDEXING and (self.total_files or 0) > 0:
+            fraction = (self.indexed_files or 0) / self.total_files
+        elif phase == AgentTaskPhase.ANALYSIS and (self.total_files or 0) > 0:
+            fraction = (self.analyzed_files or 0) / self.total_files
+
+        start, end = phase_ranges[phase]
+        return min(99.0, start + (end - start) * fraction)
 
 
 class AgentEventType:
@@ -246,6 +298,8 @@ class AgentEvent(Base):
     
     # 元数据
     event_metadata = Column(JSON, nullable=True)
+    agent_id = Column(String(64), nullable=True, index=True)
+    payload = Column(JSON, nullable=True)
     
     # 序号（用于排序）
     sequence = Column(Integer, default=0, index=True)
@@ -273,6 +327,8 @@ class AgentEvent(Base):
             "finding_id": self.finding_id,
             "tokens_used": self.tokens_used,
             "metadata": self.event_metadata,
+            "agent_id": self.agent_id,
+            "payload": self.payload,
             "sequence": self.sequence,
             "timestamp": self.created_at.isoformat() if self.created_at else None,
         }
@@ -359,6 +415,22 @@ class AgentFinding(Base):
     verification_method = Column(Text, nullable=True)
     verification_result = Column(JSON, nullable=True)
     verified_at = Column(DateTime(timezone=True), nullable=True)
+
+    cwe_id = Column(String(32), nullable=True, index=True)
+    original_severity = Column(String(20), nullable=True)
+    evidence_chain = Column(JSON, nullable=True)
+    hard_gate_passed = Column(Boolean, nullable=True)
+    critic_verdict = Column(String(32), nullable=True, index=True)
+    critic_confidence = Column(Float, nullable=True)
+    critic_reasoning = Column(Text, nullable=True)
+    counter_evidence = Column(JSON, nullable=True)
+    attack_preconditions = Column(Text, nullable=True)
+    verification_tier = Column(
+        String(32), nullable=False, default=VerificationTier.UNVERIFIED, server_default="unverified", index=True,
+    )
+    poc_output = Column(Text, nullable=True)
+    slice_id = Column(String(36), ForeignKey("audit_slices.id", ondelete="SET NULL"), nullable=True, index=True)
+    signal_id = Column(String(36), ForeignKey("audit_sast_signals.id", ondelete="SET NULL"), nullable=True, index=True)
     
     # PoC
     has_poc = Column(Boolean, default=False)
@@ -403,6 +475,8 @@ class AgentFinding(Base):
     
     # 关联关系
     task = relationship("AgentTask", back_populates="findings")
+    slice = relationship("AuditSlice")
+    signal = relationship("AuditSastSignal")
     
     def __repr__(self):
         return f"<AgentFinding {self.vulnerability_type} - {self.severity} - {self.file_path}>"
@@ -441,6 +515,19 @@ class AgentFinding(Base):
             "fix_code": self.fix_code,
             "ai_explanation": self.ai_explanation,
             "ai_confidence": self.ai_confidence,
+            "cwe_id": self.cwe_id,
+            "original_severity": self.original_severity,
+            "evidence_chain": self.evidence_chain,
+            "hard_gate_passed": self.hard_gate_passed,
+            "critic_verdict": self.critic_verdict,
+            "critic_confidence": self.critic_confidence,
+            "critic_reasoning": self.critic_reasoning,
+            "counter_evidence": self.counter_evidence,
+            "attack_preconditions": self.attack_preconditions,
+            "verification_tier": self.verification_tier,
+            "poc_output": self.poc_output,
+            "slice_id": self.slice_id,
+            "signal_id": self.signal_id,
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }
 
@@ -520,14 +607,18 @@ class AgentTreeNode(Base):
     - 分析执行流程
     """
     __tablename__ = "agent_tree_nodes"
+    __table_args__ = (UniqueConstraint("task_id", "agent_id", name="uq_agent_tree_nodes_task_agent"),)
     
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     task_id = Column(String(36), ForeignKey("agent_tasks.id", ondelete="CASCADE"), nullable=False, index=True)
     
     # Agent 信息
-    agent_id = Column(String(50), nullable=False, unique=True, index=True)
+    agent_id = Column(String(50), nullable=False, index=True)
     agent_name = Column(String(255), nullable=False)
     agent_type = Column(String(50), nullable=False)
+    role = Column(String(50), nullable=True)
+    slice_id = Column(String(36), ForeignKey("audit_slices.id", ondelete="SET NULL"), nullable=True, index=True)
+    checkpoint_state = Column(JSON, nullable=True)
     
     # 树结构
     parent_agent_id = Column(String(50), nullable=True, index=True)
@@ -554,6 +645,9 @@ class AgentTreeNode(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     started_at = Column(DateTime(timezone=True), nullable=True)
     finished_at = Column(DateTime(timezone=True), nullable=True)
+
+    task = relationship("AgentTask", back_populates="tree_nodes")
+    slice = relationship("AuditSlice")
     
     def __repr__(self):
         return f"<AgentTreeNode {self.agent_name} ({self.agent_id})>"
@@ -580,4 +674,68 @@ class AgentTreeNode(Base):
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "started_at": self.started_at.isoformat() if self.started_at else None,
             "finished_at": self.finished_at.isoformat() if self.finished_at else None,
+            "role": self.role,
+            "slice_id": self.slice_id,
+            "checkpoint_state": self.checkpoint_state,
         }
+
+
+class AuditSlice(Base):
+    __tablename__ = "audit_slices"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    task_id = Column(String(36), ForeignKey("agent_tasks.id", ondelete="CASCADE"), nullable=False, index=True)
+    slice_key = Column(String(255), nullable=False)
+    slice_type = Column(String(32), nullable=False)
+    title = Column(String(500), nullable=False)
+    priority = Column(String(2), nullable=False, default="P1", server_default="P1")
+    target_files = Column(JSON, nullable=False, default=list, server_default="[]")
+    entry_points = Column(JSON, nullable=False, default=list, server_default="[]")
+    signal_ids = Column(JSON, nullable=False, default=list, server_default="[]")
+    status = Column(String(32), nullable=False, default="pending", server_default="pending")
+    assigned_agent_id = Column(String(64), nullable=True)
+    findings_count = Column(Integer, nullable=False, default=0, server_default="0")
+    duration_ms = Column(Integer, nullable=False, default=0, server_default="0")
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    started_at = Column(DateTime(timezone=True), nullable=True)
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+
+    task = relationship("AgentTask", back_populates="slices")
+
+
+class AuditSastSignal(Base):
+    __tablename__ = "audit_sast_signals"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    task_id = Column(String(36), ForeignKey("agent_tasks.id", ondelete="CASCADE"), nullable=False, index=True)
+    tool_name = Column(String(100), nullable=False)
+    rule_id = Column(String(255), nullable=False)
+    cwe_id = Column(String(32), nullable=True)
+    severity = Column(String(20), nullable=False)
+    file_path = Column(String(500), nullable=False)
+    line_start = Column(Integer, nullable=True)
+    line_end = Column(Integer, nullable=True)
+    message = Column(Text, nullable=False)
+    snippet = Column(Text, nullable=True)
+    cluster_key = Column(String(500), nullable=True)
+    triage_status = Column(String(32), nullable=False, default="pending", server_default="pending")
+    linked_finding_id = Column(String(36), nullable=True)
+    raw_metadata = Column(JSON, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    task = relationship("AgentTask", back_populates="sast_signals")
+
+
+class AuditBlackboardNote(Base):
+    __tablename__ = "audit_blackboard_notes"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    task_id = Column(String(36), ForeignKey("agent_tasks.id", ondelete="CASCADE"), nullable=False, index=True)
+    note_type = Column(String(50), nullable=False)
+    note_key = Column(String(500), nullable=False)
+    payload = Column(JSON, nullable=False)
+    author_agent_id = Column(String(64), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    task = relationship("AgentTask", back_populates="blackboard_notes")
