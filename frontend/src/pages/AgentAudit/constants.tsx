@@ -8,7 +8,7 @@
 import React from "react";
 import {
   Brain, Wrench, Target, Bug, Zap, Terminal,
-  AlertTriangle, Shield,
+  AlertTriangle, CircleAlert, Layers3, ClipboardList, MessageSquare, Shield,
   CheckCircle2, XCircle, Clock, Loader2, Square,
   Cpu, Scan, FileSearch, ShieldCheck
 } from "lucide-react";
@@ -33,56 +33,20 @@ export const ACTION_VERBS = [
 
 // ============ Log Type Configurations (Enhanced colors) ============
 
-export const LOG_TYPE_CONFIG: Record<string, {
-  icon: React.ReactNode;
-  borderColor: string;
-  bgColor: string;
-}> = {
-  thinking: {
-    icon: React.createElement(Brain, { className: "w-4 h-4 text-violet-600 dark:text-violet-400" }),
-    borderColor: "border-l-violet-500",
-    bgColor: "bg-violet-500/10"
-  },
-  tool: {
-    icon: React.createElement(Wrench, { className: "w-4 h-4 text-amber-600 dark:text-amber-400" }),
-    borderColor: "border-l-amber-500",
-    bgColor: "bg-amber-500/10"
-  },
-  phase: {
-    icon: React.createElement(Target, { className: "w-4 h-4 text-teal-600 dark:text-teal-400" }),
-    borderColor: "border-l-teal-500",
-    bgColor: "bg-teal-500/10"
-  },
-  finding: {
-    icon: React.createElement(Bug, { className: "w-4 h-4 text-rose-600 dark:text-rose-400" }),
-    borderColor: "border-l-rose-500",
-    bgColor: "bg-rose-500/10"
-  },
-  dispatch: {
-    icon: React.createElement(Zap, { className: "w-4 h-4 text-sky-600 dark:text-sky-400" }),
-    borderColor: "border-l-sky-500",
-    bgColor: "bg-sky-500/10"
-  },
-  info: {
-    icon: React.createElement(Terminal, { className: "w-4 h-4 text-muted-foreground" }),
-    borderColor: "border-l-muted-foreground",
-    bgColor: "bg-muted/10"
-  },
-  error: {
-    icon: React.createElement(AlertTriangle, { className: "w-4 h-4 text-red-600 dark:text-red-400" }),
-    borderColor: "border-l-red-500",
-    bgColor: "bg-red-500/15"
-  },
-  user: {
-    icon: React.createElement(Shield, { className: "w-4 h-4 text-indigo-600 dark:text-indigo-400" }),
-    borderColor: "border-l-indigo-500",
-    bgColor: "bg-indigo-500/10"
-  },
-  progress: {
-    icon: React.createElement(Loader2, { className: "w-4 h-4 text-cyan-600 dark:text-cyan-400 animate-spin" }),
-    borderColor: "border-l-cyan-500",
-    bgColor: "bg-cyan-500/10"
-  },
+export const LOG_TYPE_CONFIG = {
+  THINK:  { icon: Brain,         card: "border-violet-500/25 border-l-violet-500 bg-violet-500/5 text-violet-700 dark:text-violet-300" },
+  OUTPUT: { icon: MessageSquare, card: "border-violet-500/25 border-l-violet-500 bg-violet-500/5 text-violet-700 dark:text-violet-300" },
+  TOOL:   { icon: Wrench,        card: "border-amber-500/25 border-l-amber-500 bg-amber-500/5 text-amber-700 dark:text-amber-300" },
+  PHASE:  { icon: Target,        card: "border-teal-500/25 border-l-teal-500 bg-teal-500/5 text-teal-700 dark:text-teal-300" },
+  AGENT:  { icon: Zap,           card: "border-sky-500/25 border-l-sky-500 bg-sky-500/5 text-sky-700 dark:text-sky-300" },
+  VULN:   { icon: Bug,           card: "border-rose-500/35 border-l-rose-500 bg-rose-500/10 text-rose-700 dark:text-rose-300" },
+  CRITIC: { icon: Shield,        card: "border-cyan-500/30 border-l-cyan-500 bg-cyan-500/5 text-cyan-700 dark:text-cyan-300" },
+  VERIFY: { icon: ShieldCheck,   card: "border-emerald-500/30 border-l-emerald-500 bg-emerald-500/5 text-emerald-700 dark:text-emerald-300" },
+  SLICE:  { icon: Layers3,       card: "border-indigo-500/25 border-l-indigo-500 bg-indigo-500/5 text-indigo-700 dark:text-indigo-300" },
+  BOARD:  { icon: ClipboardList, card: "border-teal-500/25 border-l-teal-500 bg-teal-500/5 text-teal-700 dark:text-teal-300" },
+  INFO:   { icon: Terminal,      card: "border-border border-l-muted-foreground bg-card text-muted-foreground" },
+  WARN:   { icon: AlertTriangle, card: "border-amber-500/30 border-l-amber-500 bg-amber-500/10 text-amber-700 dark:text-amber-300" },
+  ERROR:  { icon: CircleAlert,   card: "border-red-500/35 border-l-red-500 bg-red-500/10 text-red-700 dark:text-red-300" },
 };
 
 // ============ Agent Status Configurations ============

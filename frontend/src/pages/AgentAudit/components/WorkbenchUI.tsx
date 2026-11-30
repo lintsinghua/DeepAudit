@@ -33,8 +33,8 @@ export function ResourceView<T>({ resource, label, children }: {
   </>;
 }
 
-export function FilterSelect({ children, ...props }: SelectHTMLAttributes<HTMLSelectElement>) {
-  return <select {...props} className="h-9 max-w-full rounded-md border border-input bg-background px-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">{children}</select>;
+export function FilterSelect({ children, className, ...props }: SelectHTMLAttributes<HTMLSelectElement>) {
+  return <select {...props} className={cn("h-9 max-w-full rounded-md border border-input bg-background px-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary", className)}>{children}</select>;
 }
 
 export function RecordFields({ record }: { record: Record<string, unknown> }) {

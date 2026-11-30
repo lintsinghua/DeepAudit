@@ -70,6 +70,11 @@ const renderTask = () => render(<MemoryRouter initialEntries={["/agent-audit/tas
   <Routes><Route path="/agent-audit/:taskId" element={<AgentAuditPage />} /></Routes>
 </MemoryRouter>);
 
+function recorded(sequence: number, message: string, fields: Partial<api.AgentEvent> = {}): api.AgentEvent {
+  return { id: String(sequence), task_id: "task", event_type: "info", phase: null, sequence, message,
+    tool_name: null, tool_duration_ms: null, finding_id: null, timestamp: "2026-01-01T00:00:00Z", ...fields };
+}
+
 describe("workbench route", () => {
   beforeEach(() => {
     vi.resetAllMocks();
@@ -86,14 +91,18 @@ describe("workbench route", () => {
     vi.mocked(api.getAgentBlackboard).mockResolvedValue([]);
   });
 
-  it("renders historical findings, tree and events read-only without querying v2 collections", async () => {
-    vi.mocked(api.getAgentTask).mockResolvedValue(task({ engine_version: "v1" }));
+  it.each(["completed", "running"])("renders historical %s findings, tree and events read-only without querying v2 collections", async status => {
+    vi.mocked(api.getAgentTask).mockResolvedValue(task({ engine_version: "v1", status }));
     vi.mocked(api.getAgentEvents).mockResolvedValue([{
       id: "history", task_id: "task", event_type: "phase_start", phase: null, sequence: 1, message: "历史执行事件",
       metadata: { agent_name: "Review Agent" }, tool_name: null, tool_duration_ms: null, finding_id: null, timestamp: "2026-01-01T00:00:00Z",
-    }]);
+    }, recorded(2, "其他 Agent 的记录", { agent_id: "two" })]);
     renderTask();
     expect(await screen.findByText("历史 v1 记录 (只读)")).toBeVisible();
+    expect(screen.getByRole("tab", { name: "实时执行流" })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByText("历史回放")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "停止任务" })).toBeNull();
+    await userEvent.click(screen.getByRole("tab", { name: "漏洞与证据链" }));
     expect(await screen.findByText("校验缺失")).toBeVisible();
     expect(screen.queryByRole("button", { name: "确认漏洞" })).toBeNull();
     expect(screen.queryByRole("tab", { name: "审计切片" })).toBeNull();
@@ -107,6 +116,17 @@ describe("workbench route", () => {
     expect(screen.getByRole("tab", { name: "实时执行流" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByLabelText("按 Agent 筛选")).toHaveValue("one");
     expect(screen.getByText("历史执行事件")).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Agent 详情" })).toBeVisible();
+    expect(screen.queryByText("其他 Agent 的记录")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "返回" }));
+    expect(screen.getByRole("heading", { name: "Agent 执行树" })).toBeVisible();
+    expect(screen.getByLabelText("按 Agent 筛选")).toHaveValue("");
+    expect(screen.getByText("其他 Agent 的记录")).toBeVisible();
+    await userEvent.selectOptions(screen.getByLabelText("按 Agent 筛选"), "two");
+    expect(screen.getByRole("heading", { name: "Agent 详情" })).toBeVisible();
+    expect(screen.queryByText("历史执行事件")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "清除筛选" }));
+    expect(screen.getByLabelText("按 Agent 筛选")).toHaveValue("");
   });
 
   it("loads rejected findings, shows measured coverage, and persists a human disposition", async () => {
@@ -114,6 +134,8 @@ describe("workbench route", () => {
     const rejected = finding({ id: "fp", title: "已检查的信号", critic_verdict: "rejected_fp", critic_confidence: 0, critic_reasoning: "已有校验", counter_evidence: [{ check: "validator" }] });
     vi.mocked(api.getAgentFindings).mockResolvedValue([confirmed, rejected]);
     renderTask();
+    expect(await screen.findByRole("tab", { name: "实时执行流" })).toHaveAttribute("aria-selected", "true");
+    await userEvent.click(screen.getByRole("tab", { name: "漏洞与证据链" }));
     expect(await screen.findByText("校验缺失")).toBeVisible();
     expect(api.getAgentFindings).toHaveBeenCalledWith("task", { include_rejected: true, skip: 0, limit: 200 });
     expect(screen.getByRole("meter", { name: "切片覆盖率" })).toHaveAttribute("aria-valuenow", "75");
@@ -148,11 +170,24 @@ describe("workbench route", () => {
       cluster_key: "input", triage_status: "confirmed", linked_finding_id: "finding",
     }]);
     renderTask();
+    await userEvent.click(await screen.findByRole("tab", { name: "审计切片" }));
+    expect(screen.getByText("其余 1 个超出档位/预算配额的切片").closest("details")).toHaveAttribute("open");
+    await userEvent.click(screen.getByRole("tab", { name: "Agent 执行树" }));
     await userEvent.click(await screen.findByRole("button", { name: "校验模块" }));
     expect(screen.getByText("src/input.ts")).toBeVisible();
     expect(screen.getByText("预算不足，已跳过")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Agent one" }));
+    expect(screen.getByRole("heading", { name: "Agent 详情" })).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: /分配切片.*校验模块/ }));
+    expect(screen.getByLabelText("按 Agent 筛选")).toHaveValue("");
+    expect(screen.getByText("src/input.ts")).toBeVisible();
     await userEvent.click(screen.getByRole("tab", { name: "攻击面与安全黑板" }));
     expect(screen.getByText("1 条关联信号")).toBeVisible();
+    await userEvent.click(screen.getByText("1 条关联信号"));
+    await userEvent.click(screen.getByRole("button", { name: /src\/input.ts:1-2.*输入范围/ }));
+    expect(screen.getByRole("tab", { name: "SAST 信号消化池" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("button", { name: "查看关联发现" })).toBeVisible();
+    await userEvent.click(screen.getByRole("tab", { name: "攻击面与安全黑板" }));
     await userEvent.click(screen.getByRole("tab", { name: "SAST 信号消化池" }));
     fireEvent.change(screen.getByLabelText("信号工具"), { target: { value: "bandit" } });
     expect(screen.getByText("当前筛选下没有信号")).toBeVisible();
@@ -162,13 +197,90 @@ describe("workbench route", () => {
     expect(screen.getByText("校验缺失")).toBeVisible();
   });
 
+  it("renders atomic calls in arrival order and opens the evidence matching a runtime candidate ID", async () => {
+    const rejected = finding({ id: "database-id", candidate_id: "candidate", critic_verdict: "rejected_fp", title: "有边界检查", critic_reasoning: "先前已检查" });
+    vi.mocked(api.getAgentFindings).mockResolvedValue([finding(), rejected]);
+    vi.mocked(api.getAgentEvents).mockResolvedValue([
+      recorded(1, "", { event_type: "tool_batch_start", agent_id: "one", payload: { count: 2 } }),
+      recorded(2, "", { event_type: "tool_call", agent_id: "one", tool_name: "read", payload: { arguments: { path: "a.ts" }, call_id: "a" } }),
+      recorded(3, "已记录", { event_type: "thinking", agent_id: "two", payload: { channel: "reasoning" } }),
+      recorded(4, "", { event_type: "tool_call", agent_id: "one", tool_name: "list", payload: { call_id: "b" } }),
+      recorded(5, "", { event_type: "tool_result", agent_id: "one", tool_name: "read", payload: { call_id: "a", duration_ms: 0, output: "file content" } }),
+      recorded(6, "🔎 复核结果", { event_type: "finding_rejected_fp", payload: { artifact: { finding_id: "candidate", verdict: "rejected_fp", reasoning: "边界已验证" } } }),
+      recorded(7, "submit_artifact", { event_type: "finding_new", finding_id: "finding" }),
+    ]);
+    renderTask();
+    expect(await screen.findByText("复核结果")).toBeVisible();
+    const entries = within(screen.getByLabelText("执行流记录")).getAllByRole("listitem");
+    const tags = ["TOOL", "THINK", "TOOL", "CRITIC", "VULN"];
+    expect(entries).toHaveLength(tags.length);
+    tags.forEach((tag, i) => expect(within(entries[i]).getByText(tag)).toBeVisible());
+    expect(within(entries[1]).getByText("已记录")).toBeVisible();
+    expect(within(entries[0]).getByText("Done")).toBeVisible();
+    expect(within(entries[0]).getByText("0 ms")).toBeVisible();
+    await userEvent.click(within(entries[0]).getByRole("button", { name: "展开 read" }));
+    expect(within(entries[0]).getByText("file content")).toBeVisible();
+    expect(within(entries[0]).getByText("Input")).toBeVisible();
+    expect(within(entries[2]).getByText("Running")).toBeVisible();
+    expect(within(entries[4]).getByText("校验缺失")).toBeVisible();
+    expect(within(entries[4]).getByText("high")).toBeVisible();
+    await userEvent.click(within(entries[3]).getByRole("button", { name: "展开 复核结果" }));
+    expect(within(entries[3]).getByText("边界已验证")).toBeVisible();
+    await userEvent.click(within(entries[3]).getByRole("button", { name: "查看证据链" }));
+    expect(screen.getByRole("tab", { name: "漏洞与证据链" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("button", { name: /Critic 已拦截误报/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("先前已检查")).toBeVisible();
+  });
+
+  it("groups budget-skipped slices and reveals the linked slice even inside that group", async () => {
+    const base: api.AuditSlice = { id: "slice", task_id: "task", slice_key: "other", slice_type: "module", title: "跳过模块", priority: "P0",
+      target_files: ["other.ts"], entry_points: [], signal_ids: [], status: "skipped_budget", assigned_agent_id: "one", findings_count: 0, duration_ms: null };
+    vi.mocked(api.getAgentSlices).mockResolvedValue([base, { ...base, id: "done", status: "completed", title: "已完成的模块" },
+      { ...base, id: "live", status: "running", title: "执行中的模块", priority: "P1" }]);
+    renderTask();
+    await userEvent.click(await screen.findByRole("tab", { name: "审计切片" }));
+    const skipped = screen.getByText("其余 1 个超出档位/预算配额的切片").closest("details");
+    expect(skipped).not.toHaveAttribute("open");
+    expect(screen.getByText("执行中的模块").compareDocumentPosition(screen.getByText("已完成的模块")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await userEvent.click(screen.getByRole("tab", { name: "Agent 执行树" }));
+    await userEvent.click(screen.getByRole("button", { name: "跳过模块" }));
+    const selectedSlice = screen.getByText("跳过模块").closest("details")!;
+    expect(selectedSlice.parentElement?.closest("details")).toHaveAttribute("open");
+    expect(within(selectedSlice).getByText("other.ts")).toBeVisible();
+  });
+
+  it("shows live text and replaces it with its durable result while auto-scroll is paused", async () => {
+    vi.mocked(api.getAgentTask).mockResolvedValue(task({ status: "running", completed_at: null, current_phase: "hunting" }));
+    let finish!: () => void;
+    const finalTurn = new Promise<void>(resolve => { finish = resolve; });
+    vi.mocked(api.streamAgentEvents).mockImplementation(async function* (_id, _after, _signal, onOpen) {
+      onOpen?.();
+      yield recorded(1, "正在检查", { event_type: "thinking_delta", agent_id: "one" });
+      await finalTurn;
+      yield recorded(2, "已检查边界", { event_type: "thinking", agent_id: "one", payload: { channel: "thinking" } });
+      yield { sequence: 3, event_type: "task_end", status: "completed" };
+    });
+    renderTask();
+    expect(await screen.findByText("实时连接")).toBeVisible();
+    expect(await screen.findByText("正在检查")).toBeVisible();
+    expect(screen.getByLabelText("正在输出")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "自动滚动" }));
+    await userEvent.click(screen.getByRole("button", { name: "筛选 Agent Review Agent" }));
+    expect(screen.getByLabelText("按 Agent 筛选")).toHaveValue("one");
+    vi.mocked(api.getAgentTask).mockResolvedValue(task());
+    finish();
+    expect(await screen.findByText("已检查边界")).toBeVisible();
+    expect(screen.queryByLabelText("正在输出")).toBeNull();
+    expect(screen.queryByText("正在检查")).toBeNull();
+    expect(screen.getAllByText("OUTPUT")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "自动滚动" })).toHaveAttribute("aria-pressed", "false");
+    await userEvent.click(screen.getByRole("button", { name: "按严重度查看漏洞与证据链" }));
+    expect(screen.getByText("校验缺失")).toBeVisible();
+  });
+
   it("recovers missing sequences from history, resumes at the cursor, and applies the final snapshot", async () => {
     vi.mocked(api.getAgentTask).mockResolvedValueOnce(task({ status: "running", current_phase: "hunting", completed_at: null }))
       .mockResolvedValue(task());
-    function recorded(sequence: number, message: string): api.AgentEvent {
-      return { id: String(sequence), task_id: "task", event_type: "info", phase: null, sequence, message,
-        tool_name: null, tool_duration_ms: null, finding_id: null, timestamp: "2026-01-01T00:00:00Z" };
-    }
     vi.mocked(api.getAgentEvents).mockResolvedValueOnce([recorded(1, "历史开始")])
       .mockResolvedValueOnce([recorded(2, "补回中间记录"), recorded(3, "实时记录")]).mockResolvedValue([]);
     vi.mocked(api.streamAgentEvents).mockImplementation(async function* (_id, _after, _signal, onOpen) {
@@ -177,11 +289,12 @@ describe("workbench route", () => {
       yield { sequence: 4, type: "task_end", status: "completed" };
     });
     renderTask();
-    await userEvent.click(await screen.findByRole("tab", { name: "实时执行流" }));
+    expect(await screen.findByRole("tab", { name: "实时执行流" })).toHaveAttribute("aria-selected", "true");
     expect(await screen.findByText("补回中间记录")).toBeVisible();
     expect(screen.getAllByText("实时记录")).toHaveLength(1);
     expect(api.getAgentEvents).toHaveBeenCalledWith("task", { after_sequence: 1, limit: 500 });
     expect(api.streamAgentEvents).toHaveBeenCalledWith("task", 1, expect.any(AbortSignal), expect.any(Function));
     expect(await screen.findByText("历史回放")).toBeVisible();
+    expect(await screen.findByText("COMPLETED")).toBeVisible();
   });
 });

@@ -70,7 +70,7 @@ const STATUS_CONFIG: Record<string, {
 };
 
 export const StatusBadge = memo(function StatusBadge({ status, size = "default" }: StatusBadgeProps) {
-  const config = STATUS_CONFIG[status] || STATUS_CONFIG.pending;
+  const config = STATUS_CONFIG[status] || { ...STATUS_CONFIG.pending, label: status.toUpperCase() };
   const isSmall = size === "sm";
 
   return (
@@ -81,7 +81,7 @@ export const StatusBadge = memo(function StatusBadge({ status, size = "default" 
         ${config.bg}
         ${config.text}
         ${config.glow || ''}
-        ${isSmall ? 'px-2 py-1 text-sm' : 'px-2.5 py-1.5 text-sm'}
+        ${isSmall ? 'shrink-0 px-1.5 py-0.5 text-[11px]' : 'px-2.5 py-1.5 text-sm'}
       `}
     >
       {isSmall ? config.iconSm : config.icon}

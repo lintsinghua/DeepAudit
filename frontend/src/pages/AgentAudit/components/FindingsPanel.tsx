@@ -1,8 +1,9 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, FileCode2, GitPullRequest, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { updateAgentFinding, type AgentFinding, type EvidenceStep } from "@/shared/api/agentTasks";
 import { cn } from "@/shared/utils/utils";
+import { formatTitle } from "../utils";
 import { Empty, EvidenceCode, FilterSelect, RecordFields, Severity, Tag } from "./WorkbenchUI";
 import { findingGroup, groupLabels, locationLabel, orderedEvidence, severityLabels, statusLabels, tierLabel, verdictLabel, type FindingGroup } from "../workbench";
 
@@ -98,7 +99,9 @@ function VerificationCard({ finding, legacy, refresh }: { finding: AgentFinding;
 export function FindingsPanel({ findings, legacy, focusId, refresh }: {
   findings: AgentFinding[]; legacy: boolean; focusId: string | null; refresh: () => void;
 }) {
-  const focused = findings.find(item => item.id === focusId);
+  const focused = focusId ? findings.find(item => item.id === focusId || item.candidate_id === focusId) : undefined;
+  const linked = useRef<HTMLElement>(null);
+  useEffect(() => { linked.current?.scrollIntoView?.({ block: "nearest" }); }, [focused?.id]);
   const [chosenGroup, setGroup] = useState<FindingGroup | null>(null);
   const [severity, setSeverity] = useState("");
   const [openId, setOpenId] = useState<string | null>();
@@ -112,9 +115,13 @@ export function FindingsPanel({ findings, legacy, focusId, refresh }: {
   const available: FindingGroup[] = legacy ? ["confirmed", "review"] : ["confirmed", "review", "rejected"];
   const group = chosenGroup ?? (focused && findingGroup(focused, legacy)) ?? available.find(key => groups[key].length) ?? "confirmed";
   const items = groups[group];
-  const expanded = openId === undefined ? (items.find(item => item.id === focusId) ?? items[0])?.id : openId;
+  const initial = focusId && !focused && !chosenGroup ? undefined : items.find(item => item.id === focused?.id) ?? items[0];
+  const expanded = openId === undefined ? initial?.id : openId;
 
   return <div className="space-y-4">
+    {focusId && !focused && <div role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
+      关联发现尚未载入<button type="button" onClick={refresh} className="rounded px-1 text-primary hover:underline">刷新发现</button>
+    </div>}
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div aria-label="发现分组" role="group" className="flex flex-wrap gap-1.5">
         {available.map(key => <button key={key} type="button" aria-pressed={group === key}
@@ -132,11 +139,11 @@ export function FindingsPanel({ findings, legacy, focusId, refresh }: {
     <div className="space-y-2">
       {items.map(item => {
         const open = expanded === item.id;
-        return <article key={item.id} className={cn("min-w-0 overflow-hidden rounded-lg border border-border bg-card", open && "border-primary/35")}>
+        return <article key={item.id} ref={item.id === focused?.id ? linked : undefined} className={cn("min-w-0 overflow-hidden rounded-lg border border-border bg-card", open && "border-primary/35")}>
           <button type="button" aria-expanded={open} aria-controls={`finding-${item.id}`} className="flex w-full items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-muted/40 focus-visible:-outline-offset-2"
             onClick={() => setOpenId(open ? null : item.id)}>
             <div className="min-w-0 flex-1 space-y-1.5">
-              <div className="flex flex-wrap items-center gap-2"><Severity value={item.severity} /><strong className="break-words text-sm">{item.title}</strong></div>
+              <div className="flex flex-wrap items-center gap-2"><Severity value={item.severity} /><strong className="break-words text-sm">{formatTitle(item.title) || "漏洞发现"}</strong></div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                 {item.cwe_id && <span>{item.cwe_id}</span>}
                 <span className="break-all font-mono">{locationLabel(item.file_path, item.line_start, item.line_end)}</span>

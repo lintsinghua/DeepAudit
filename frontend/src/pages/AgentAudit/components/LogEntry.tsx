@@ -1,260 +1,97 @@
-/**
- * Log Entry Component
- * Terminal-style log entry with enhanced visual design
- * Professional log formatting with improved readability
- */
-
-import { memo } from "react";
-import {
-  ChevronDown, ChevronUp, Loader2,
-  CheckCircle2, Wifi, XOctagon, AlertTriangle,
-  Play, Zap
-} from "lucide-react";
-import { Badge } from "@/components/ui/badge";
+import { memo, useId, useState } from "react";
+import { ArrowDownRight, ArrowRight, Bot, CheckCircle2, ChevronDown, Loader2, ShieldCheck, XCircle, Zap } from "lucide-react";
+import { cn } from "@/shared/utils/utils";
 import { LOG_TYPE_CONFIG, SEVERITY_COLORS } from "../constants";
+import { traceLabels } from "../trace";
 import type { LogEntryProps } from "../types";
+import { formatTitle } from "../utils";
 
-// Log type labels for display with enhanced styling
-const LOG_TYPE_LABELS: Record<string, string> = {
-  thinking: 'THINK',
-  tool: 'TOOL',
-  phase: 'PHASE',
-  finding: 'VULN',
-  dispatch: 'AGENT',
-  info: 'INFO',
-  error: 'ERROR',
-  user: 'USER',
-  progress: 'PROG',
+const eventTags: Record<string, keyof typeof LOG_TYPE_CONFIG> = {
+  phase_start: "PHASE", phase_complete: "PHASE", agent_start: "AGENT", agent_complete: "AGENT",
+  dispatch: "AGENT", dispatch_complete: "AGENT", node_start: "AGENT", node_end: "AGENT", node_complete: "AGENT",
+  finding: "VULN", finding_new: "VULN", finding_rejected_fp: "CRITIC", finding_update: "CRITIC",
+  finding_false_positive: "CRITIC", finding_verified: "VERIFY", slice_update: "SLICE", slice_complete: "SLICE",
+  architecture_plan: "BOARD", note_recorded: "BOARD", warning: "WARN", error: "ERROR", agent_error: "ERROR", task_error: "ERROR",
 };
 
-// Helper to format title (remove emojis and clean up)
-function formatTitle(title: string): string {
-  // Remove common emojis
-  let cleaned = title
-    .replace(/[\u{1F300}-\u{1F9FF}]/gu, '')
-    .replace(/[\u{2600}-\u{26FF}]/gu, '')
-    .replace(/[\u{2700}-\u{27BF}]/gu, '')
-    .replace(/[\u{FE00}-\u{FE0F}]/gu, '')
-    .replace(/[\u{1F000}-\u{1F02F}]/gu, '')
-    .replace(/[✅🔗🛑✕⚠️❌⚡🔄🔍💡📁📄🐛🛡️]/g, '')
-    .trim();
+const toolStates = {
+  running: { label: "Running", icon: Loader2, color: "border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300" },
+  completed: { label: "Done", icon: CheckCircle2, color: "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" },
+  failed: { label: "Failed", icon: XCircle, color: "border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300" },
+};
 
-  // Remove leading punctuation/symbols
-  cleaned = cleaned.replace(/^[:\-–—•·]\s*/, '');
+const timeFormat = new Intl.DateTimeFormat("zh-CN", { hourCycle: "h23", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
-  return cleaned || title;
-}
-
-// Get status icon for info/system messages
-function getStatusIcon(title: string) {
-  const lowerTitle = title.toLowerCase();
-
-  if (lowerTitle.includes('connect') || lowerTitle.includes('stream')) {
-    return <Wifi className="w-3 h-3 text-green-400" />;
-  }
-  if (lowerTitle.includes('complete') || lowerTitle.includes('success') || lowerTitle.includes('done')) {
-    return <CheckCircle2 className="w-3 h-3 text-green-400" />;
-  }
-  if (lowerTitle.includes('cancel') || lowerTitle.includes('stop') || lowerTitle.includes('abort')) {
-    return <XOctagon className="w-3 h-3 text-yellow-400" />;
-  }
-  if (lowerTitle.includes('error') || lowerTitle.includes('fail')) {
-    return <AlertTriangle className="w-3 h-3 text-red-400" />;
-  }
-  if (lowerTitle.includes('start') || lowerTitle.includes('begin') || lowerTitle.includes('init')) {
-    return <Play className="w-3 h-3 text-cyan-400" />;
-  }
-  return null;
-}
-
-export const LogEntry = memo(function LogEntry({ item, isExpanded, onToggle }: LogEntryProps) {
-  const config = LOG_TYPE_CONFIG[item.type] || LOG_TYPE_CONFIG.info;
-  const isThinking = item.type === 'thinking';
-  const isTool = item.type === 'tool';
-  const isFinding = item.type === 'finding';
-  const isError = item.type === 'error';
-  const isInfo = item.type === 'info';
-  const isProgress = item.type === 'progress';
-  const isDispatch = item.type === 'dispatch';
-  const showContent = isThinking || isExpanded;
-  const isCollapsible = !isThinking && item.content;
-
-  const formattedTitle = formatTitle(item.title);
-  const statusIcon = isInfo ? getStatusIcon(formattedTitle) : null;
-
-  return (
-    <div
-      className={`
-        group relative transition-all duration-300 ease-out
-        ${isCollapsible ? 'cursor-pointer' : ''}
-      `}
-      onClick={isCollapsible ? onToggle : undefined}
-    >
-      {/* Main card */}
-      <div className={`
-        relative rounded-lg border-l-3 overflow-hidden
-        ${config.borderColor}
-        ${isExpanded ? 'bg-slate-100 dark:bg-card/80' : 'bg-slate-50 dark:bg-card/40'}
-        ${isCollapsible ? 'hover:bg-slate-100 dark:hover:bg-card/60' : ''}
-        ${isFinding ? 'border border-rose-500/30 dark:border-rose-500/20 !bg-rose-50 dark:!bg-rose-950/20' : 'border border-slate-200 dark:border-transparent'}
-        ${isError ? 'border border-red-500/30 dark:border-red-500/20 !bg-red-50 dark:!bg-red-950/20' : ''}
-        ${isDispatch ? 'border-sky-500/30 dark:border-sky-500/20 !bg-sky-50 dark:!bg-sky-950/20' : ''}
-        ${isThinking ? '!bg-violet-50 dark:!bg-violet-950/20 border-violet-500/30 dark:border-violet-500/20' : ''}
-        ${isTool ? '!bg-amber-50 dark:!bg-amber-950/20 border-amber-500/30 dark:border-amber-500/20' : ''}
-      `}>
-
-        {/* Content */}
-        <div className="relative px-4 py-3">
-          {/* Header row */}
-          <div className="flex items-center gap-2.5">
-            {/* Type icon */}
-            <div className="flex-shrink-0">
-              {config.icon}
-            </div>
-
-            {/* Type label */}
-            <span className={`
-              text-xs font-mono font-bold uppercase tracking-wider px-2 py-1 rounded-md border
-              ${isThinking ? 'bg-violet-500/20 text-violet-600 dark:text-violet-300 border-violet-500/30' : ''}
-              ${isTool ? 'bg-amber-500/20 text-amber-600 dark:text-amber-300 border-amber-500/30' : ''}
-              ${isFinding ? 'bg-rose-500/20 text-rose-600 dark:text-rose-300 border-rose-500/30' : ''}
-              ${isError ? 'bg-red-500/20 text-red-600 dark:text-red-300 border-red-500/30' : ''}
-              ${isInfo ? 'bg-muted/80 text-foreground border-border/50' : ''}
-              ${isProgress ? 'bg-cyan-500/20 text-cyan-600 dark:text-cyan-300 border-cyan-500/30' : ''}
-              ${isDispatch ? 'bg-sky-500/20 text-sky-600 dark:text-sky-300 border-sky-500/30' : ''}
-              ${item.type === 'phase' ? 'bg-teal-500/20 text-teal-600 dark:text-teal-300 border-teal-500/30' : ''}
-              ${item.type === 'user' ? 'bg-indigo-500/20 text-indigo-600 dark:text-indigo-300 border-indigo-500/30' : ''}
-              flex-shrink-0
-            `}>
-              {LOG_TYPE_LABELS[item.type] || 'LOG'}
-            </span>
-
-            {/* Timestamp */}
-            <span className="text-xs text-muted-foreground font-mono flex-shrink-0 tabular-nums">
-              {item.time}
-            </span>
-
-            {/* Separator */}
-            <Zap className="w-3 h-3 text-muted-foreground/50 flex-shrink-0" />
-
-            {/* Status icon for info messages */}
-            {statusIcon && <span className="flex-shrink-0">{statusIcon}</span>}
-
-            {/* Title - for non-thinking types */}
-            {!isThinking && (
-              <span className="text-sm text-foreground font-medium truncate flex-1">
-                {formattedTitle}
-              </span>
-            )}
-
-            {/* Streaming cursor */}
-            {item.isStreaming && (
-              <span className="w-2 h-5 bg-violet-500 rounded-sm flex-shrink-0" />
-            )}
-
-            {/* Tool status */}
-            {item.tool?.status === 'running' && (
-              <div className="flex items-center gap-2 flex-shrink-0 bg-amber-500/15 px-2.5 py-1 rounded-md border border-amber-500/30">
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600 dark:text-amber-400" />
-                <span className="text-xs text-amber-600 dark:text-amber-400 font-mono uppercase font-semibold">Running</span>
-              </div>
-            )}
-
-            {item.tool?.status === 'completed' && (
-              <div className="flex items-center gap-1.5 flex-shrink-0 px-2 py-1 rounded-md bg-emerald-500/10 border border-emerald-500/30">
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-500" />
-                <span className="text-xs text-emerald-600 dark:text-emerald-500 font-mono uppercase">Done</span>
-              </div>
-            )}
-
-            {/* Agent badge */}
-            {item.agentName && (
-              <Badge
-                variant="outline"
-                className="h-6 px-2.5 text-xs uppercase tracking-wider border-primary/40 text-primary bg-primary/10 flex-shrink-0 font-semibold"
-              >
-                {item.agentName}
-              </Badge>
-            )}
-
-            {/* Right side info */}
-            <div className="flex items-center gap-2.5 flex-shrink-0 ml-auto">
-              {/* Duration badge */}
-              {item.tool?.duration !== undefined && (
-                <span className="text-xs text-muted-foreground font-mono bg-muted px-2 py-1 rounded-md border border-border tabular-nums">
-                  {item.tool.duration}ms
-                </span>
-              )}
-
-              {/* Severity badge */}
-              {item.severity && (
-                <Badge
-                  className={`
-                    text-xs uppercase tracking-wider font-bold px-2 py-0.5 rounded-md
-                    ${SEVERITY_COLORS[item.severity] || SEVERITY_COLORS.info}
-                  `}
-                >
-                  {item.severity}
-                </Badge>
-              )}
-
-              {/* Expand indicator */}
-              {isCollapsible && (
-                <div className={`
-                  w-6 h-6 flex items-center justify-center rounded-md
-                  ${isExpanded ? 'bg-primary/20 border border-primary/30' : 'bg-muted border border-border'}
-                `}>
-                  {isExpanded ? (
-                    <ChevronUp className="w-4 h-4 text-primary" />
-                  ) : (
-                    <ChevronDown className="w-4 h-4 text-muted-foreground" />
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Thinking content - always visible */}
-          {isThinking && item.content && (
-            <div className="mt-3 relative">
-              <div className="absolute left-0 top-0 bottom-0 w-0.5 bg-violet-500/50 rounded-full" />
-              <div className="pl-4 text-sm text-foreground/90 whitespace-pre-wrap break-words">
-                {item.content}
-              </div>
-            </div>
-          )}
-
-          {/* Collapsible content */}
-          {!isThinking && showContent && item.content && (
-            <div className="mt-3 overflow-hidden">
-              <div className="bg-card rounded-lg border border-border overflow-hidden">
-                {/* Mini header */}
-                <div className="flex items-center justify-between px-3 py-2 border-b border-border bg-muted/50">
-                  <div className="flex items-center gap-2">
-                    <div className="w-1.5 h-1.5 rounded-full bg-muted-foreground/50" />
-                    <span className="text-xs text-muted-foreground font-mono uppercase">
-                      {isTool ? 'Output' : 'Details'}
-                    </span>
-                  </div>
-                  {item.tool?.status === 'completed' && (
-                    <div className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20">
-                      <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-500" />
-                      <span className="text-xs text-emerald-600 dark:text-emerald-500 font-mono">Complete</span>
-                    </div>
-                  )}
-                </div>
-                {/* Content */}
-                <pre className="p-4 text-sm font-mono text-foreground/85 max-h-64 overflow-y-auto custom-scrollbar whitespace-pre-wrap break-words">
-                  {item.content}
-                </pre>
-              </div>
-            </div>
-          )}
-        </div>
+export const LogEntry = memo(function LogEntry({ row, call, agentId, agentName, finding, onAgent, onFinding }: LogEntryProps) {
+  const [open, setOpen] = useState(false);
+  const detailId = useId();
+  const event = row.kind === "event" ? row : undefined;
+  const thought = row.kind === "reasoning" ? row : undefined;
+  const eventType = row.eventType === "artifact_submitted" && event?.artifactType ? event.artifactType : row.eventType;
+  const tag = call ? "TOOL" : thought ? (thought.channel === "thinking" ? "OUTPUT" : "THINK") : eventTags[eventType] ?? "INFO";
+  const { icon: Icon, card } = LOG_TYPE_CONFIG[tag];
+  const label = traceLabels[eventType] ?? traceLabels[row.eventType] ?? formatTitle(eventType);
+  const title = call ? formatTitle(call.name) || "工具调用" : thought ? (tag === "THINK" ? "推理记录" : "Agent 输出")
+    : formatTitle(event?.text === "submit_artifact" ? "" : event?.text ?? "") || (tag === "VULN" && formatTitle(finding?.title ?? "")) || label;
+  const timestamp = call?.started ?? row.timestamp;
+  const time = timestamp ? Date.parse(timestamp) : NaN;
+  const toolState = call && toolStates[call.status];
+  const tier = event?.verificationTier?.replace(/^tier_([abc])_.+$/, (_, letter: string) => `Tier ${letter.toUpperCase()}`);
+  const status = event?.verdict || [event?.verificationStatus, tier].filter(Boolean).join(" / ");
+  const StatusIcon = event?.verdict === "rejected_fp" ? XCircle : event?.verdict === "downgraded" ? ArrowDownRight : ShieldCheck;
+  const expandable = !!(call || event?.detail || event?.findingId);
+  const severity = (event?.severity ?? (tag === "VULN" ? finding?.original_severity || finding?.severity : undefined))?.toLowerCase();
+  const findingId = event?.findingId;
+  return <li className={cn("rounded-lg border border-l-[3px] transition-colors", card)}>
+    <div className="overflow-x-auto custom-scrollbar">
+      <div className="audit-log-header relative flex items-center gap-2 px-3 py-2.5 font-mono text-[11px]">
+        <Icon aria-hidden="true" className="size-4 shrink-0" />
+        <span className="audit-log-tag shrink-0 rounded border px-1.5 py-0.5 font-bold tracking-wider">{tag}</span>
+        <time dateTime={timestamp} className="shrink-0 tabular-nums text-muted-foreground">{Number.isFinite(time) ? timeFormat.format(time) : "—"}</time>
+        <Zap aria-hidden="true" className="size-3 shrink-0 text-muted-foreground/50" />
+        <span className="audit-log-title min-w-0 flex-1 truncate text-xs font-medium text-foreground" title={title}>
+          {title}{call?.input && <span className="ml-2 font-normal text-muted-foreground">{formatTitle(call.input.replace(/\s+/g, " ")).slice(0, 120)}</span>}
+        </span>
+        {toolState && <span title={toolState.label} className={cn("inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 uppercase", toolState.color)}>
+          <toolState.icon className={cn("size-3", call?.status === "running" && "motion-safe:animate-spin")} /><span className="audit-tool-state">{toolState.label}</span>
+        </span>}
+        {status && <span title={status} className="audit-log-status audit-log-tag max-w-32 shrink-0 truncate rounded border px-1.5 py-0.5 uppercase">
+          <StatusIcon className="audit-status-icon hidden size-3" /><span className="audit-status-text">{formatTitle(status)}</span>
+        </span>}
+        {agentId && <button type="button" onClick={() => onAgent(agentId)} title={agentName} aria-label={`筛选 Agent ${agentName}`}
+          className="audit-agent-badge relative z-10 max-w-[8rem] shrink-0 truncate rounded border border-primary/35 bg-primary/10 px-1.5 py-0.5 font-semibold text-primary hover:bg-primary/20">
+          <Bot className="audit-agent-icon hidden size-3" /><span className="audit-agent-name">{agentName}</span>
+        </button>}
+        {call?.duration != null && <span className="shrink-0 rounded border border-border bg-card px-1.5 py-0.5 tabular-nums text-muted-foreground">{call.duration} ms</span>}
+        {severity && <span className={cn("shrink-0 rounded px-1.5 py-0.5 font-semibold uppercase", SEVERITY_COLORS[severity] ?? SEVERITY_COLORS.info)}>{formatTitle(severity)}</span>}
+        {findingId && <button type="button" aria-label="查看证据链" title="查看证据链" onClick={() => onFinding(findingId)}
+          className="relative z-10 inline-flex shrink-0 items-center gap-1 rounded border border-border bg-card px-1.5 py-0.5 text-primary hover:border-primary">
+          <span className="audit-evidence-label">查看证据链</span><ArrowRight className="size-3" />
+        </button>}
+        {expandable && <button type="button" aria-label={`${open ? "收起" : "展开"} ${title}`} aria-expanded={open} aria-controls={detailId}
+          onClick={() => setOpen(!open)} className="grid size-6 shrink-0 place-items-center rounded border border-border bg-card text-muted-foreground after:absolute after:inset-0 hover:text-primary">
+          <ChevronDown className={cn("size-3.5 transition-transform", open && "rotate-180")} />
+        </button>}
       </div>
-
     </div>
-  );
+    {thought && <div className="relative mx-3 mb-3">
+      <span aria-hidden="true" className="absolute inset-y-0 left-0 w-0.5 rounded-full bg-violet-500/60" />
+      <p className="whitespace-pre-wrap break-words pl-3.5 text-sm leading-relaxed text-foreground">{thought.text}
+        {thought.streaming && <span aria-label="正在输出" className="audit-cursor ml-1 inline-block h-4 w-1.5 rounded-sm bg-violet-500 align-middle" />}
+      </p>
+    </div>}
+    {open && expandable && <div id={detailId} className="mx-3 mb-3 overflow-hidden rounded-md border border-border bg-card text-foreground motion-safe:animate-in motion-safe:fade-in-0">
+      <div className="break-words border-b border-border bg-muted/50 px-3 py-1 font-mono text-[11px] tracking-wider text-muted-foreground">{call ? "Input / Output" : title}</div>
+      {call ? <dl className="space-y-2 p-3 font-mono text-xs">
+        <dt className="text-muted-foreground">Input</dt><dd><pre className="audit-terminal">{call.input || "—"}</pre></dd>
+        <dt className="text-muted-foreground">Output</dt><dd><pre className="audit-terminal">{call.output || "—"}</pre></dd>
+      </dl> : event?.reasoning ? <div className="space-y-2 p-3">
+        <p className="whitespace-pre-wrap break-words text-sm">{event.reasoning}</p>
+        <details><summary className="w-fit cursor-pointer rounded font-mono text-[11px] text-muted-foreground">事件数据</summary>
+          <pre className="audit-terminal mt-1 text-xs">{event.detail}</pre></details>
+      </div> : <pre className="audit-terminal p-3 text-xs">{event?.detail || title}</pre>}
+    </div>}
+  </li>;
 });
 
 export default LogEntry;

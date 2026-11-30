@@ -14,6 +14,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { formatTitle } from "../utils";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -793,7 +794,7 @@ export const ReportExportDialog = memo(function ReportExportDialog({
     const mediumCount = task.medium_count || 0;
     const lowCount = task.low_count || 0;
     const verifiedCount = task.verified_count || 0;
-    const taskName = task.name || `Task ${task.id.slice(0, 8)}`;
+    const taskName = formatTitle(task.name || "") || `Task ${task.id.slice(0, 8)}`;
     const generateDate = new Date().toLocaleString('zh-CN', {
       year: 'numeric',
       month: '2-digit',
@@ -1434,7 +1435,6 @@ export const ReportExportDialog = memo(function ReportExportDialog({
           <div class="footer-brand-icon">D</div>
           DeepAudit
         </div>
-        <span>·</span>
         <span>${generateDate}</span>
       </div>
     </div>
@@ -1584,7 +1584,7 @@ export const ReportExportDialog = memo(function ReportExportDialog({
                   </DialogTitle>
                   <p className="text-xs text-muted-foreground mt-1 font-mono flex items-center gap-2">
                     <Clock className="w-3 h-3" />
-                    {task.name || `Task ${task.id.slice(0, 8)}`}
+                    {formatTitle(task.name || "") || `Task ${task.id.slice(0, 8)}`}
                   </p>
                 </div>
               </div>

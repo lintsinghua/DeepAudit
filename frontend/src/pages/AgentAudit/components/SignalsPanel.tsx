@@ -1,18 +1,26 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { AuditSastSignal } from "@/shared/api/agentTasks";
 import { Button } from "@/components/ui/button";
 import { Empty, EvidenceCode, FilterSelect, Severity, Tag } from "./WorkbenchUI";
 import { locationLabel, statusLabels } from "../workbench";
+import { formatTitle } from "../utils";
 
 const tools = ["semgrep", "bandit", "gitleaks", "osv-scanner", "joern", "codeql", "custom_rule"];
 const triageStatuses = ["confirmed", "false_positive", "duplicate", "pending"];
 
-function SignalRow({ item, onFinding }: { item: AuditSastSignal; onFinding: (id: string) => void }) {
+function SignalRow({ item, focused, onFinding }: { item: AuditSastSignal; focused: boolean; onFinding: (id: string) => void }) {
   const findingId = item.linked_finding_id;
-  return <details className="rounded-lg border border-border bg-card p-3.5">
+  const linked = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    if (focused && linked.current) {
+      linked.current.open = true;
+      linked.current.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [focused]);
+  return <details ref={linked} className="rounded-lg border border-border bg-card p-3.5">
       <summary className="cursor-pointer rounded">
         <span className="inline-flex flex-wrap items-center gap-2 align-middle"><Severity value={item.severity} /><strong className="break-all font-mono text-sm">{item.rule_id}</strong><Tag>{statusLabels[item.triage_status] ?? item.triage_status}</Tag></span>
-        <span className="mt-2 block break-words text-sm">{item.message}</span>
+        <span className="mt-2 block break-words text-sm">{formatTitle(item.message)}</span>
         <code className="block break-all text-xs leading-6 text-muted-foreground">{locationLabel(item.file_path, item.line_start, item.line_end)}</code>
       </summary>
       <div className="mt-2 space-y-2 border-t border-border pt-2">
@@ -24,10 +32,10 @@ function SignalRow({ item, onFinding }: { item: AuditSastSignal; onFinding: (id:
     </details>;
 }
 
-export function SignalsPanel({ signals, onFinding }: { signals: AuditSastSignal[]; onFinding: (id: string) => void }) {
-  const [tool, setTool] = useState("");
+export function SignalsPanel({ signals, focusId, onFinding }: { signals: AuditSastSignal[]; focusId: string | null; onFinding: (id: string) => void }) {
+  const [tool, setTool] = useState(() => signals.find(s => s.id === focusId)?.tool_name ?? "");
   const [status, setStatus] = useState("");
-  const [limit, setLimit] = useState(50);
+  const [limit, setLimit] = useState(() => Math.max(50, signals.filter(s => s.tool_name === tool).findIndex(s => s.id === focusId) + 1));
   const filtered = useMemo(() => signals.filter(item => (!tool || tool === item.tool_name) && (!status || status === item.triage_status)), [signals, tool, status]);
   const grouped = useMemo(() => {
     const groups = new Map<string, AuditSastSignal[]>();
@@ -53,7 +61,7 @@ export function SignalsPanel({ signals, onFinding }: { signals: AuditSastSignal[
     {!filtered.length && <Empty>{signals.length ? "当前筛选下没有信号" : "暂无 SAST 信号"}</Empty>}
     {Array.from(grouped, ([name, items]) => <section key={name} className="space-y-2">
       <h3 className="font-mono text-sm font-semibold">{name}</h3>
-      {items.map(item => <SignalRow key={item.id} item={item} onFinding={onFinding} />)}
+      {items.map(item => <SignalRow key={item.id} item={item} focused={item.id === focusId} onFinding={onFinding} />)}
     </section>)}
     {filtered.length > limit && <Button variant="outline" size="sm" onClick={() => setLimit(limit + 50)}>显示更多信号</Button>}
   </section>;

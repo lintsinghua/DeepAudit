@@ -123,6 +123,37 @@ async def test_parallel_reads_bound_wall_time_and_preserve_write_order():
     assert (result.tokens_prompt, result.tokens_cached, result.tokens_completion, result.cost_usd) == (24, 12, 6, 0.02)
 
 
+async def test_runner_emits_final_thoughts_and_paired_tool_previews():
+    async def lookup(args):
+        await asyncio.sleep(0.01)
+        return ToolExecutionResult(content=f"value={args.value}")
+
+    service = ScriptedService([
+        {"type": "reasoning", "content": "Read"},
+        {"type": "token", "content": "Checking"},
+        {**turn(call("read-1"), text="Checking the value."), "reasoning_content": "Read the value."},
+    ], turn(text="Checked."))
+    sink = AsyncMock()
+    runner = AgentRunner(config(), LLMGateway(service), TaskEventBus("t", sink=sink), [Tool("lookup", lookup)])
+    result = await runner.run("Read the value")
+    assert result.status == "completed"
+    events = [invocation.args[0] for invocation in sink.await_args_list]
+    thoughts = [event for event in events if event.event_type == "thinking"]
+    assert [(event.payload["channel"], event.message, event.payload["content"]) for event in thoughts] == [
+        ("reasoning", "Read the value.", "Read the value."),
+        ("thinking", "Checking the value.", "Checking the value."),
+        ("thinking", "Checked.", "Checked."),
+    ]
+    started, = [event for event in events if event.event_type == "tool_call"]
+    finished, = [event for event in events if event.event_type == "tool_result"]
+    assert thoughts[1].sequence < started.sequence < finished.sequence < thoughts[2].sequence
+    assert started.payload["call_id"] == finished.payload["call_id"] == "read-1"
+    assert started.payload["tool_name"] == finished.payload["tool_name"] == "lookup"
+    assert started.payload["arguments"] == {"value": 1}
+    assert finished.payload["output"] == "value=1" and finished.payload["is_error"] is False
+    assert isinstance(finished.payload["duration_ms"], int) and finished.payload["duration_ms"] > 0
+
+
 @pytest.mark.parametrize("bad_args", ['{"value":-1}', '{"value":', '["not an object"]'])
 async def test_invalid_arguments_can_be_corrected_on_the_next_turn(bad_args):
     execute = AsyncMock(return_value=ToolExecutionResult(content="ok"))

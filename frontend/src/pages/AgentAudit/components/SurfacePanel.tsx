@@ -1,7 +1,8 @@
 import { useMemo } from "react";
-import { Braces, FileSearch, Fingerprint, Network, ShieldCheck } from "lucide-react";
+import { ArrowRight, Braces, FileSearch, Fingerprint, Network, ShieldCheck } from "lucide-react";
 import type { AgentTask, AuditBlackboardNote, AuditSastSignal } from "@/shared/api/agentTasks";
 import { locationLabel } from "../workbench";
+import { formatTitle } from "../utils";
 import { Empty, RecordFields, Tag } from "./WorkbenchUI";
 
 const categories = [
@@ -30,7 +31,7 @@ function Entrypoints({ notes, extracted }: { notes: AuditBlackboardNote[]; extra
           const path = payload.file_path ?? payload.path;
           const location = locationLabel(typeof path === "string" ? path : null, typeof payload.line_start === "number" ? payload.line_start : null);
           return <tr key={i} className="align-top"><td className="p-2.5">
-            <details><summary className="cursor-pointer break-all rounded font-mono text-xs">{title}</summary><RecordFields record={payload} /></details>
+            <details><summary className="cursor-pointer break-all rounded font-mono text-xs">{formatTitle(title)}</summary><RecordFields record={payload} /></details>
           </td><td className="break-all p-2.5 font-mono text-xs">{location || "—"}</td><td className="break-all p-2.5 text-xs text-muted-foreground">{agent || "—"}</td></tr>;
         })}</tbody>
       </table>
@@ -38,7 +39,9 @@ function Entrypoints({ notes, extracted }: { notes: AuditBlackboardNote[]; extra
   </section>;
 }
 
-export function SurfacePanel({ task, notes, signals }: { task: AgentTask; notes: AuditBlackboardNote[]; signals: AuditSastSignal[] | null }) {
+export function SurfacePanel({ task, notes, signals, onSignal }: {
+  task: AgentTask; notes: AuditBlackboardNote[]; signals: AuditSastSignal[] | null; onSignal: (id: string) => void;
+}) {
   const summary = { ...task.attack_surface_summary };
   const extracted = summary.entrypoints ?? summary.entry_points;
   if (Array.isArray(extracted)) {
@@ -75,13 +78,15 @@ export function SurfacePanel({ task, notes, signals }: { task: AgentTask; notes:
           const hits = key === "custom_rule" && signals ? hitsByRule.get(ruleId) ?? [] : null;
           return <details key={note.id} className="rounded-lg border border-border bg-card p-3">
             <summary className="cursor-pointer rounded text-sm">
-              <strong className="break-all font-medium">{note.note_key}</strong>
+              <strong className="break-all font-medium">{formatTitle(note.note_key)}</strong>
               {hits && <span className="ml-2 text-xs text-muted-foreground">{hits.length} 条关联信号</span>}
               {note.author_agent_id && <span className="ml-2 break-all text-xs text-muted-foreground">{note.author_agent_id}</span>}
             </summary>
             <RecordFields record={note.payload} />
             {!!hits?.length && <ul className="space-y-1 border-t border-border pt-2 text-xs">{hits.map(hit =>
-              <li key={hit.id} className="break-all"><code>{locationLabel(hit.file_path, hit.line_start, hit.line_end)}</code> {hit.message}</li>)}</ul>}
+              <li key={hit.id}><button type="button" onClick={() => onSignal(hit.id)} className="rounded py-1 text-left text-primary hover:underline">
+                <code className="break-all">{locationLabel(hit.file_path, hit.line_start, hit.line_end)}</code> {formatTitle(hit.message)} <ArrowRight className="inline size-3" />
+              </button></li>)}</ul>}
           </details>;
         })}
       </section>;

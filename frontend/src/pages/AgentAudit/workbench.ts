@@ -13,6 +13,10 @@ export function percent(numerator: number, denominator: number): number | null {
   return denominator > 0 ? Math.min(100, Math.max(0, Math.round(100 * numerator / denominator))) : null;
 }
 
+export function auditTokens(task: AgentTask) {
+  return (isV2Task(task) && task.tokens_prompt + task.tokens_completion) || task.tokens_used || 0;
+}
+
 export function locationLabel(path: string | null, start?: number | null, end?: number | null) {
   if (!path) return "";
   if (!start) return path;

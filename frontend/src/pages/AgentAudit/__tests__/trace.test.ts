@@ -2,6 +2,57 @@ import { describe, expect, it } from "vitest";
 import { emptyTrace, reduceTrace, type TraceEvent } from "../trace";
 
 describe("audit trace journal", () => {
+  it("finalizes each live channel in place and closes only that agent's streams at an event boundary", () => {
+    const live = reduceTrace(emptyTrace(), [
+      { agent_id: "a", type: "reasoning_delta", message: "partial" },
+      { agent_id: "a", type: "thinking_delta", message: "out" },
+      { agent_id: "a", type: "thinking_token", token: "put" },
+      { agent_id: "b", type: "thinking_delta", message: "other" },
+    ]);
+    expect(live.rows).toMatchObject([
+      { channel: "reasoning", text: "partial", streaming: true }, { channel: "thinking", text: "output", streaming: true },
+      { channel: "thinking", streaming: true },
+    ]);
+    const final = reduceTrace(live, [
+      { agent_id: "a", event_type: "thinking", payload: { channel: "reasoning", content: "Final reasoning" } },
+      { agent_id: "a", event_type: "thinking", payload: { channel: "thinking" }, message: "Final output" },
+    ]);
+    expect(final.rows).toMatchObject([
+      { key: live.rows[0].key, channel: "reasoning", text: "Final reasoning", streaming: false },
+      { key: live.rows[1].key, channel: "thinking", text: "Final output", streaming: false },
+      { agent: "b", streaming: true },
+    ]);
+    expect([...final.reasoning.keys()]).toEqual([JSON.stringify(["b", "thinking"])]);
+    const interrupted = reduceTrace(live, [{ agent_id: "a", event_type: "tool_call", tool_name: "read" }]);
+    expect(interrupted.rows).toMatchObject([{ streaming: false }, { streaming: false }, { streaming: true }, { kind: "tools" }]);
+    expect(interrupted.reasoning.size).toBe(1);
+  });
+
+  it("replays persisted thoughts without requiring live deltas", () => {
+    const events = [
+      { sequence: 2, event_type: "thinking", agent_id: "a", metadata: { channel: "reasoning", content: "Review" } },
+      { sequence: 4, event_type: "thinking", agent_id: "a", message: "Summary" },
+    ];
+    const history = reduceTrace(emptyTrace(), events);
+    expect(reduceTrace(history, events).rows).toMatchObject([
+      { kind: "reasoning", text: "Review", channel: "reasoning", streaming: false },
+      { kind: "reasoning", text: "Summary", channel: "thinking", streaming: false },
+    ]);
+    expect(history.reasoning.size).toBe(0);
+  });
+
+  it("reads finding metadata from the event, payload and nested artifact", () => {
+    const { rows } = reduceTrace(emptyTrace(), [
+      { event_type: "finding_new", severity: "high", finding_id: "f1" },
+      { event_type: "finding_update", payload: { finding_id: "f2", artifact: { verdict: "downgraded", reasoning: "Reviewed bounds" } } },
+      { event_type: "finding_verified", payload: { artifact: { finding_id: "f3", verification_tier: "tier_c_static", verification_status: "confirmed" } } },
+    ]);
+    expect(rows).toMatchObject([
+      { severity: "high", findingId: "f1" }, { findingId: "f2", verdict: "downgraded", reasoning: "Reviewed bounds", detail: expect.stringContaining("finding_id") },
+      { findingId: "f3", verificationTier: "tier_c_static", verificationStatus: "confirmed" },
+    ]);
+  });
+
   it("assembles interleaved reasoning per agent and per channel across history and live frames", () => {
     const history = reduceTrace(emptyTrace(), [
       { sequence: 1, event_type: "reasoning_delta", agent_id: "a", payload: { content: "check " } },

@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useParams } from "react-router-dom";
-import { Fingerprint, ListFilter, Route, ShieldCheck } from "lucide-react";
+import { AlertTriangle, Fingerprint, ListFilter, ShieldCheck, Terminal } from "lucide-react";
 import { toast } from "sonner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cancelAgentTask } from "@/shared/api/agentTasks";
@@ -11,7 +11,7 @@ import { Header } from "./components/Header";
 import { StatsPanel } from "./components/StatsPanel";
 import { FindingsPanel } from "./components/FindingsPanel";
 import { AuditSidebar } from "./components/AuditSidebar";
-import { LiveTrace } from "./components/LiveTrace";
+import { LiveTrace, TraceToolbar, useTraceView } from "./components/LiveTrace";
 import { SurfacePanel } from "./components/SurfacePanel";
 import { SignalsPanel } from "./components/SignalsPanel";
 import { ResourceView } from "./components/WorkbenchUI";
@@ -21,17 +21,36 @@ import "./workbench.css";
 
 function Workbench({ taskId, onNew }: { taskId: string; onNew: () => void }) {
   const audit = useAgentAuditState(taskId);
-  const [tab, setTab] = useState("findings");
+  const [tab, setTab] = useState("trace");
+  const [sideTab, setSideTab] = useState("tree");
+  const [autoScroll, setAutoScroll] = useState(true);
+  const [signalId, setSignalId] = useState<string | null>(null);
   const [agent, setAgent] = useState("");
   const [focusId, setFocusId] = useState<string | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [cancelling, setCancelling] = useState(false);
-  const selectAgent = (id: string) => { setAgent(id); setTab("trace"); };
-  const selectFinding = (id: string) => {
-    if (audit.findings.data && !audit.findings.data.some(item => item.id === id)) { toast.error("关联发现尚未载入"); audit.findings.refresh(); }
-    setFocusId(id);
+  const view = useTraceView(audit.trace.rows, audit.treeNodes, agent);
+  const selectAgent = useCallback((id: string) => {
+    setAgent(id);
+    setSideTab("tree");
+    if (id) setTab("trace");
+  }, []);
+  const selectSideTab = (key: string) => { setAgent(""); setSideTab(key); };
+  const selectSignal = (id: string) => { setSignalId(id); setTab("signals"); };
+  const { data: findings, refresh: refreshFindings } = audit.findings;
+  const findingsById = useMemo(() => {
+    const byId = new Map(findings?.map(finding => [finding.id, finding]));
+    for (const finding of findings ?? []) {
+      if (finding.candidate_id) byId.set(finding.candidate_id, finding);
+    }
+    return byId;
+  }, [findings]);
+  const selectFinding = useCallback((id: string) => {
+    const finding = findingsById.get(id);
+    if (!finding) refreshFindings();
+    setFocusId(finding?.id ?? id);
     setTab("findings");
-  };
+  }, [findingsById, refreshFindings]);
   async function cancel() {
     if (!audit.v2 || cancelling) return;
     setCancelling(true);
@@ -42,46 +61,60 @@ function Workbench({ taskId, onNew }: { taskId: string; onNew: () => void }) {
     } catch { toast.error("停止任务失败"); }
     finally { setCancelling(false); }
   }
-  const panels = [
-    { key: "findings", label: "漏洞与证据链", icon: ShieldCheck },
-    ...(audit.v2 ? [{ key: "surface", label: "攻击面与安全黑板", icon: Fingerprint }, { key: "signals", label: "SAST 信号消化池", icon: ListFilter }] : []),
-    { key: "trace", label: "实时执行流", icon: Route },
-  ];
-  return <div className="audit-workbench min-h-screen bg-background px-3 pb-8 pt-14 text-foreground md:px-5 md:pt-6 xl:px-8">
-    <div className="mx-auto max-w-[104rem] space-y-5">
-      <ResourceView resource={audit.task} label="审计任务">{task => <>
+  const content = "custom-scrollbar min-h-0 min-w-0 overflow-y-auto p-4 lg:p-5";
+  return <div className="audit-workbench flex min-h-screen min-w-0 flex-col bg-background text-foreground lg:h-dvh lg:min-h-0 lg:overflow-hidden">
+    <ResourceView resource={audit.task} label="审计任务">{task => {
+      const panels = [
+        { key: "trace", label: "实时执行流", icon: Terminal },
+        { key: "findings", label: "漏洞与证据链", icon: ShieldCheck, count: audit.findings.data?.filter(f => !audit.v2 || f.critic_verdict !== "rejected_fp").length ?? task.findings_count },
+        ...(audit.v2 ? [{ key: "surface", label: "攻击面与安全黑板", icon: Fingerprint },
+          { key: "signals", label: "SAST 信号消化池", icon: ListFilter, count: audit.signals.data?.length ?? task.signals_total }] : []),
+      ];
+      return <>
         <Header task={task} isRunning={audit.running} isCancelling={cancelling} onCancel={cancel} onExport={() => setExportOpen(true)} onNewAudit={onNew} />
-        {task.error_message && <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm">{task.error_message}</p>}
-        <StatsPanel task={task} findings={audit.findings.data} />
-        <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[13.5rem_minmax(0,1fr)] 2xl:grid-cols-[17rem_minmax(0,1fr)]">
-          <AuditSidebar audit={audit} agent={agent} onAgent={selectAgent} />
-          <Tabs value={tab} onValueChange={setTab} className="min-w-0 gap-0 rounded-xl border border-border bg-card">
-            <div className="overflow-x-auto border-b border-border px-3">
-              <TabsList aria-label="审计工作区" className="h-auto min-w-max gap-1 rounded-none border-0 bg-transparent p-0">
-                {panels.map(({ key, label, icon: Icon }) => <TabsTrigger key={key} value={key} className="h-12 rounded-none border-0 border-b-2 border-transparent px-2 text-sm font-medium normal-case tracking-normal data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none">
-                  <Icon className="size-4" />{label}
-                </TabsTrigger>)}
-              </TabsList>
+        {task.error_message && <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-destructive/30 bg-destructive/5 px-4 py-1.5 text-xs text-destructive">
+          <AlertTriangle className="size-3.5 shrink-0" /><span className="max-h-20 overflow-auto break-words">{task.error_message}</span>
+        </div>}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:flex-row lg:overflow-hidden">
+          <Tabs value={tab} onValueChange={key => { setTab(key); setFocusId(null); setSignalId(null); }}
+            className="audit-main min-h-0 min-w-0 flex-1 gap-0 border-border lg:overflow-hidden lg:border-r">
+            <div className="audit-toolbar flex shrink-0 items-center justify-between gap-x-2 border-b border-border bg-card px-4">
+              <div className="audit-tab-strip custom-scrollbar min-w-0 overflow-x-auto py-1">
+                <TabsList aria-label="审计工作区" className="h-auto min-w-max gap-0.5 rounded-lg bg-background p-0.5">
+                  {panels.map(({ key, label, icon: Icon, count }) => <TabsTrigger key={key} value={key} aria-label={label}
+                    className="h-7 flex-none gap-1 rounded-md px-1.5 py-0 text-[11px] tracking-normal data-[state=active]:bg-primary/10 data-[state=active]:text-primary">
+                    <Icon className="audit-tab-icon size-3.5" />{label}
+                    {count != null && <span className={key === "findings" ? "rounded bg-rose-500/15 px-1 text-rose-700 dark:text-rose-300" : "rounded bg-muted px-1 text-muted-foreground"}>{count}</span>}
+                  </TabsTrigger>)}
+                </TabsList>
+              </div>
+              <TraceToolbar connection={audit.trace.connection} view={view} active={tab === "trace"} agent={agent} onAgent={selectAgent}
+                autoScroll={autoScroll} onAutoScroll={() => setAutoScroll(!autoScroll)} />
             </div>
-            <TabsContent value="findings" className="min-w-0 p-3 md:p-4">
+            <TabsContent value="trace" className="min-h-0 min-w-0 data-[state=active]:flex data-[state=active]:flex-col">
+              <LiveTrace key={agent} trace={audit.trace} view={view} findingsById={findingsById} task={task} running={audit.running} agent={agent} onAgent={selectAgent}
+                onFinding={selectFinding} autoScroll={autoScroll} onPause={() => setAutoScroll(false)} />
+            </TabsContent>
+            <TabsContent value="findings" className={content}>
               <ResourceView resource={audit.findings} label="漏洞发现">{findings => <FindingsPanel key={focusId} findings={findings} legacy={!audit.v2} focusId={focusId} refresh={audit.findings.refresh} />}</ResourceView>
             </TabsContent>
             {audit.v2 && <>
-              <TabsContent value="surface" className="min-w-0 p-3 md:p-4">
-                <ResourceView resource={audit.blackboard} label="安全黑板">{notes => <SurfacePanel task={task} notes={notes} signals={audit.signals.data} />}</ResourceView>
+              <TabsContent value="surface" className={content}>
+                <ResourceView resource={audit.blackboard} label="安全黑板">{notes => <SurfacePanel task={task} notes={notes} signals={audit.signals.data} onSignal={selectSignal} />}</ResourceView>
               </TabsContent>
-              <TabsContent value="signals" className="min-w-0 p-3 md:p-4">
-                <ResourceView resource={audit.signals} label="SAST 信号">{signals => <SignalsPanel signals={signals} onFinding={selectFinding} />}</ResourceView>
+              <TabsContent value="signals" className={content}>
+                <ResourceView resource={audit.signals} label="SAST 信号">{signals => <SignalsPanel key={signalId} signals={signals} focusId={signalId} onFinding={selectFinding} />}</ResourceView>
               </TabsContent>
             </>}
-            <TabsContent value="trace" className="min-w-0 p-3 md:p-4">
-              <LiveTrace trace={audit.trace} tree={audit.treeNodes} agent={agent} setAgent={setAgent} />
-            </TabsContent>
           </Tabs>
+          <aside aria-label="审计导航" className="flex min-h-0 w-full shrink-0 flex-col border-t border-border bg-background lg:w-[320px] lg:border-t-0 xl:w-[360px]">
+            <AuditSidebar audit={audit} agent={agent} onAgent={selectAgent} tab={sideTab} onTab={selectSideTab} />
+            <StatsPanel task={task} findings={audit.findings.data} onFindings={() => { setFocusId(null); setTab("findings"); }} />
+          </aside>
         </div>
         {exportOpen && <ReportExportDialog open={exportOpen} onOpenChange={setExportOpen} task={task} findings={audit.findings.data ?? []} />}
-      </>}</ResourceView>
-    </div>
+      </>;
+    }}</ResourceView>
   </div>;
 }
 

@@ -3,7 +3,8 @@
  * Type definitions for the Agent Audit page
  */
 
-import type { AgentTask, AgentFinding, AgentTreeNode, AgentTreeResponse } from "@/shared/api/agentTasks";
+import type { AgentTask, AgentFinding, AgentTreeNode, AgentTreeResponse, AuditSlice } from "@/shared/api/agentTasks";
+import type { TraceCall, TraceRow } from "./trace";
 
 // ============ Log Types ============
 
@@ -51,15 +52,20 @@ export interface AgentTreeNodeItemProps {
 }
 
 export interface LogEntryProps {
-  item: LogItem;
-  isExpanded: boolean;
-  onToggle: () => void;
+  row: TraceRow;
+  call?: TraceCall;
+  finding?: AgentFinding;
+  agentId: string;
+  agentName: string;
+  onAgent: (id: string) => void;
+  onFinding: (id: string) => void;
 }
 
 export interface AgentDetailPanelProps {
   agentId: string;
-  treeNodes: AgentTreeNode[];
-  onClose: () => void;
+  node: AgentTreeNode | null;
+  slice?: AuditSlice;
+  onSlice?: (id: string) => void;
 }
 
 export interface StatsPanelProps {

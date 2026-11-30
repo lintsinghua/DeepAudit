@@ -4,6 +4,7 @@ import { truncateOutput } from "./utils";
 export type TraceEvent = Partial<AgentEvent>;
 export interface TraceCall {
   id?: string;
+  order?: number;
   name: string;
   status: "running" | "completed" | "failed";
   started?: string;
@@ -17,16 +18,21 @@ interface TraceEntry {
   agent: string;
   timestamp?: string;
   eventType: string;
+  order?: number;
 }
+type Channel = "reasoning" | "thinking";
 export type TraceRow = TraceEntry & (
-  | { kind: "reasoning"; text: string }
+  | { kind: "reasoning"; text: string; streaming?: boolean; channel?: Channel }
   | { kind: "tools"; calls: TraceCall[]; count?: number }
-  | { kind: "event"; text: string; detail: string }
+  | { kind: "event"; text: string; detail: string; severity?: string; findingId?: string;
+      verdict?: string; verificationTier?: string; verificationStatus?: string; artifactType?: string; reasoning?: string }
 );
 
 export interface TraceState {
   rows: TraceRow[];
   sequence: number;
+  // Local arrival order also works for unnumbered v1 events and interleaved tool batches.
+  order?: number;
   // Indices are stable because trace rows are append-only.
   reasoning: Map<string, number>;
   batches: Map<string, number>;
@@ -46,13 +52,15 @@ function preview(value: unknown) {
 }
 
 const reasoningEvents = new Set(["reasoning_delta", "thinking_delta", "thinking_start", "thinking_token", "thinking_end"]);
-const legacyThoughts = new Set(["thinking", "llm_thought", "llm_decision", "llm_start", "llm_complete", "llm_action", "llm_observation"]);
+const legacyThoughts = new Set(["llm_thought", "llm_decision", "llm_start", "llm_complete", "llm_action", "llm_observation"]);
 const toolEvents = new Set(["tool_batch_start", "tool_call", "tool_call_start", "tool_result", "tool_call_end", "tool_call_error", "tool_error"]);
 export const traceLabels: Record<string, string> = {
   slice_update: "切片更新", note_recorded: "黑板已记录", finding: "新发现", finding_new: "新发现",
   finding_verified: "发现已验证", finding_rejected_fp: "Critic 拦截误报", finding_false_positive: "标记为误报",
   agent_start: "Agent 已启动", agent_complete: "Agent 已完成", task_start: "任务已启动", task_complete: "任务已完成",
   task_error: "任务失败", task_end: "任务结束", task_cancel: "任务已取消", phase_start: "阶段开始", phase_complete: "阶段完成",
+  finding_update: "Critic 审查更新", artifact_submitted: "已提交审计产物", architecture_plan: "架构规划",
+  slice_complete: "切片已完成", warning: "警告", error: "错误", agent_error: "Agent 执行失败",
 };
 
 function addToolEvent(state: TraceState, base: TraceEntry, event: TraceEvent) {
@@ -89,6 +97,7 @@ function addToolEvent(state: TraceState, base: TraceEntry, event: TraceEvent) {
   const elapsed = previous?.started && event.timestamp ? Date.parse(event.timestamp) - Date.parse(previous.started) : NaN;
   const call: TraceCall = {
     id: callId || undefined,
+    order: previous?.order ?? base.order,
     name: previous?.name ?? name,
     status: starting ? "running" : eventType.includes("error") || data.is_error === true ? "failed" : "completed",
     started: previous?.started ?? event.timestamp,
@@ -108,10 +117,18 @@ function addToolEvent(state: TraceState, base: TraceEntry, event: TraceEvent) {
   }
 }
 
+function closeStream(state: TraceState, key: string) {
+  const index = state.reasoning.get(key);
+  if (index === undefined) return;
+  const row = state.rows[index];
+  if (row.kind === "reasoning") state.rows[index] = { ...row, streaming: false };
+  state.reasoning.delete(key);
+}
+
 /** History pages and live frames take the same path. The API orders persisted events by sequence. */
 export function reduceTrace(previous: TraceState, events: readonly TraceEvent[]): TraceState {
-  const state: TraceState = {
-    rows: [...previous.rows], sequence: previous.sequence, reasoning: new Map(previous.reasoning),
+  const state = {
+    rows: [...previous.rows], sequence: previous.sequence, order: previous.order ?? previous.rows.length, reasoning: new Map(previous.reasoning),
     batches: new Map(previous.batches), pending: new Map(previous.pending),
   };
   for (const event of events) {
@@ -124,35 +141,48 @@ export function reduceTrace(previous: TraceState, events: readonly TraceEvent[])
     const agent = stringValue(event.agent_id, data.agent_id, event.agent_name, data.agent_name, data.agent);
     const base = {
       key: event.id || (event.sequence ? `seq-${event.sequence}` : `row-${state.rows.length}`),
-      agent, timestamp: event.timestamp, eventType,
+      agent, timestamp: event.timestamp, eventType, order: state.order++,
     };
-    if (reasoningEvents.has(eventType)) {
-      const channel = eventType === "reasoning_delta" ? "reasoning" : "thinking";
+    if (reasoningEvents.has(eventType) || eventType === "thinking") {
+      const channel = eventType === "reasoning_delta" || (eventType === "thinking" && data.channel === "reasoning") ? "reasoning" : "thinking";
       const channelKey = JSON.stringify([agent, channel]);
-      const index = eventType === "thinking_start" ? undefined : state.reasoning.get(channelKey);
+      if (eventType === "thinking_start") closeStream(state, channelKey);
+      const index = state.reasoning.get(channelKey);
       const oldRow = index === undefined ? undefined : state.rows[index];
-      const accumulated = stringValue(event.accumulated, data.accumulated);
+      const streaming = eventType !== "thinking" && eventType !== "thinking_end";
+      const accumulated = eventType === "thinking"
+        ? stringValue(data.content, event.message, data.thought, event.accumulated)
+        : stringValue(event.accumulated, data.accumulated);
       const delta = stringValue(event.token, data.delta, data.token, data.content, event.message);
       const text = accumulated || (oldRow?.kind === "reasoning" ? oldRow.text : "") + delta;
       if (oldRow?.kind === "reasoning" && index !== undefined) {
-        state.rows[index] = { ...oldRow, text };
+        state.rows[index] = { ...oldRow, text, streaming, channel };
       } else {
-        state.reasoning.set(channelKey, state.rows.length);
-        state.rows.push({ ...base, kind: "reasoning", text });
+        if (streaming) state.reasoning.set(channelKey, state.rows.length);
+        state.rows.push({ ...base, kind: "reasoning", text, streaming, channel });
       }
-      if (eventType === "thinking_end") state.reasoning.delete(channelKey);
+      if (!streaming) state.reasoning.delete(channelKey);
       continue;
     }
-    state.reasoning.delete(JSON.stringify([agent, "reasoning"]));
-    state.reasoning.delete(JSON.stringify([agent, "thinking"]));
+    closeStream(state, JSON.stringify([agent, "reasoning"]));
+    closeStream(state, JSON.stringify([agent, "thinking"]));
     if (toolEvents.has(eventType)) {
       addToolEvent(state, base, event);
     } else if (legacyThoughts.has(eventType)) {
-      state.rows.push({ ...base, kind: "reasoning", text: stringValue(event.message, data.thought) });
+      state.rows.push({ ...base, kind: "reasoning", text: stringValue(event.message, data.thought), streaming: false });
     } else {
+      const artifact: Record<string, unknown> = data.artifact && typeof data.artifact === "object" && !Array.isArray(data.artifact)
+        ? data.artifact as Record<string, unknown> : {};
       state.rows.push({
-        ...base, kind: "event", text: stringValue(event.message, data.title, data.status, event.status),
+        ...base, kind: "event", text: stringValue(event.message, data.title, artifact.title, data.status, event.status),
         detail: preview(Object.keys(data).length ? data : event.finding_id),
+        reasoning: stringValue(data.reasoning, data.critic_reasoning, artifact.reasoning, artifact.critic_reasoning) || undefined,
+        severity: stringValue(event.severity, data.severity, artifact.severity, artifact.calibrated_severity) || undefined,
+        findingId: stringValue(data.finding_id, artifact.finding_id, event.finding_id) || undefined,
+        verdict: stringValue(event.verdict, data.verdict, artifact.verdict, data.critic_verdict, artifact.critic_verdict) || undefined,
+        verificationTier: stringValue(event.verification_tier, data.verification_tier, artifact.verification_tier) || undefined,
+        verificationStatus: stringValue(event.verification_status, data.verification_status, artifact.verification_status) || undefined,
+        artifactType: stringValue(data.artifact_type, artifact.artifact_type) || undefined,
       });
     }
   }

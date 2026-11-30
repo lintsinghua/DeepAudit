@@ -224,6 +224,8 @@ class SubmitArtifactTool(AuditTool[Submission]):
             "candidate_finding",
             {
                 "finding_id": stored.finding_id,
+                "title": stored.title,
+                "severity": stored.severity,
                 "slice_id": stored.slice_id,
                 "hard_gate_passed": stored.hard_gate_passed,
             },

@@ -168,7 +168,7 @@ export function useAgentAuditState(taskId: string) {
   const task = useResource(useCallback(() => getAgentTask(taskId), [taskId]), true);
   const ready = !!task.data;
   const v2 = !!task.data && isV2Task(task.data);
-  const running = isTaskRunning(task.data?.status);
+  const running = v2 && isTaskRunning(task.data?.status);
   const findings = useResource(useCallback((signal: AbortSignal) => readPages(
     (skip, limit) => getAgentFindings(taskId, { ...(v2 && { include_rejected: true }), skip, limit }), signal,
   ), [taskId, v2]), ready);
@@ -183,14 +183,16 @@ export function useAgentAuditState(taskId: string) {
   const refreshSlices = slices.refresh, refreshSignals = signals.refresh, refreshNotes = blackboard.refresh;
 
   const onChanges = useCallback((types: Set<string>) => {
-    const end = [...types].some(type => terminalEvents.has(type));
+    // The worker synchronizes the board, findings and tree before entering the next phase.
+    const snapshot = types.has("phase_start") || [...types].some(type => terminalEvents.has(type));
     const finding = [...types].some(type => type.startsWith("finding"));
-    if (end || finding) refreshFindings();
-    if (end || types.has("slice_update") || finding) refreshSlices();
-    if (end || types.has("signal_update") || types.has("slice_update") || finding) refreshSignals();
-    if (end || types.has("note_recorded")) refreshNotes();
-    if (end || finding || types.has("slice_update") || types.has("phase_start")) refreshTask();
-    if (end || [...types].some(type => /^(agent_|node_|dispatch)/.test(type))) refreshTree();
+    if (snapshot || finding) refreshFindings();
+    const slicesChanged = types.has("slice_update") || types.has("slice_complete");
+    if (snapshot || slicesChanged || finding) refreshSlices();
+    if (snapshot || types.has("signal_update") || slicesChanged || finding) refreshSignals();
+    if (snapshot || types.has("note_recorded")) refreshNotes();
+    if (snapshot || finding || slicesChanged) refreshTask();
+    if (snapshot || [...types].some(type => /^(agent_|node_|dispatch)/.test(type))) refreshTree();
   }, [refreshTask, refreshTree, refreshFindings, refreshSlices, refreshSignals, refreshNotes]);
 
   const trace = useTrace(taskId, !ready ? "loading" : running ? "live" : "history", onChanges);

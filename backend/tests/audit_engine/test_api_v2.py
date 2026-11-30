@@ -32,6 +32,7 @@ from app.services.audit_engine.blackboard import AuditSlice, CandidateFinding, E
 from app.services.audit_engine.persistence import (
     _task_buses,
     persist_runtime_event,
+    runtime_event_to_sse_dict,
     sync_pipeline_state,
 )
 from app.services.audit_engine.pipeline import (
@@ -371,6 +372,7 @@ async def test_sync_pipeline_state_workbench_endpoints_and_reports(api_env):
     active_findings = (await client.get(f"/api/v1/agent-tasks/{task_id}/findings")).json()
     assert len(active_findings) == 1
     finding_id = active_findings[0]["id"]
+    assert active_findings[0]["candidate_id"] == "cand-1"
     assert active_findings[0]["cwe_id"] == "CWE-89"
     assert len(active_findings[0]["evidence_chain"]) == 2
     assert active_findings[0]["verification_tier"] == "tier_c_static"
@@ -446,6 +448,28 @@ async def test_sync_pipeline_state_workbench_endpoints_and_reports(api_env):
             sys.modules.pop("app.services.report_generator", None)
 
 
+@pytest.mark.parametrize(("artifact", "event_type", "message_parts"), [
+    ({"artifact_type": "candidate_finding", "title": "Check input range", "severity": "high"},
+     "finding_new", ["Check input range"]),
+    ({"artifact_type": "critic_review", "verdict": "rejected_fp", "reasoning": "Range already checked"},
+     "finding_rejected_fp", ["REJECTED_FP", "candidate-7"]),
+    ({"artifact_type": "critic_review", "verdict": "downgraded"},
+     "finding_update", ["DOWNGRADED", "candidate-7"]),
+    ({"artifact_type": "verification_record", "verification_tier": "tier_c_static", "verification_status": "confirmed"},
+     "finding_verified", ["CONFIRMED", "tier_c_static", "candidate-7"]),
+])
+def test_nested_artifact_finding_frames(artifact, event_type, message_parts):
+    artifact = {**artifact, "finding_id": "candidate-7"}
+    frame = runtime_event_to_sse_dict(RuntimeEvent(
+        task_id="task", agent_id="agent", agent_role="critic", phase="critic",
+        event_type="artifact_submitted", message="submit_artifact", payload={"artifact": artifact},
+    ))
+    assert frame["type"] == frame["event_type"] == event_type
+    assert frame["finding_id"] == artifact["finding_id"]
+    assert frame["payload"]["artifact"] == artifact
+    assert all(part in frame["message"] for part in message_parts)
+
+
 async def test_sse_replay_and_live_stream_and_events_list(api_env):
     client = api_env["client"]
     session_factory = api_env["session_factory"]
@@ -483,6 +507,16 @@ async def test_sse_replay_and_live_stream_and_events_list(api_env):
         # Verify paginated replay
         ev_list = (await client.get(f"/api/v1/agent-tasks/{task_id}/events/list")).json()
         assert len(ev_list) == 1 and ev_list[0]["event_type"] == "phase_start"
+
+        for channel in ("reasoning", "thinking"):
+            await bus.publish(RuntimeEvent(
+                task_id=task_id, agent_id="hunter-1", agent_role="hunter", phase="hunting",
+                event_type="thinking", message=f"Final {channel}", payload={"channel": channel, "content": f"Final {channel}"},
+            ))
+        replay = (await client.get(f"/api/v1/agent-tasks/{task_id}/events/list", params={"after_sequence": 1})).json()
+        assert [(e["event_type"], e["payload"]["channel"], e["message"]) for e in replay] == [
+            ("thinking", "reasoning", "Final reasoning"), ("thinking", "thinking", "Final thinking"),
+        ]
 
         # 2. Stream live events and finish with terminal task_complete
         async def publish_later():

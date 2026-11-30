@@ -139,6 +139,7 @@ export interface AgentTask {
 
 export interface AgentFinding {
   id: string;
+  candidate_id?: string | null;
   task_id: string;
   vulnerability_type: string;
   severity: string;
@@ -198,6 +199,10 @@ export interface AgentEvent {
   tool_output?: unknown;
   tool_duration_ms: number | null;
   finding_id: string | null;
+  severity?: string | null;
+  verdict?: string | null;
+  verification_tier?: string | null;
+  verification_status?: string | null;
   tokens_used?: number;
   metadata?: Record<string, unknown> | null;
   sequence: number;

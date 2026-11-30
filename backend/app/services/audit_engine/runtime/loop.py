@@ -67,6 +67,33 @@ class _RunState(BaseModel):
     duration_ms: int = 0
 
 
+def _preview_tool_args(raw: object) -> object:
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return None
+        try:
+            parsed = json.loads(text)
+            rendered = json.dumps(parsed, ensure_ascii=False)
+            if len(rendered) <= 2000:
+                return parsed
+            return rendered[:2000] + " ... (truncated)"
+        except ValueError:
+            return text[:2000] + (" ... (truncated)" if len(text) > 2000 else "")
+    rendered = json.dumps(raw, ensure_ascii=False, default=str)
+    return raw if len(rendered) <= 2000 else rendered[:2000] + " ... (truncated)"
+
+
+def _preview_tool_output(text: str | None, limit: int = 2000) -> str:
+    if not text:
+        return ""
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f"\n... ({len(text) - limit} chars truncated)"
+
+
 class AgentRunner:
     def __init__(self, config: AgentConfig, gateway: LLMGateway, event_bus: TaskEventBus,
                  tools: Iterable[BaseAuditTool] = (), *, context: ContextManager | None = None,
@@ -264,6 +291,22 @@ class AgentRunner:
                         raise RuntimeError(chunk.get("user_message") or chunk.get("error") or "Model request failed")
                     elif kind == "done":
                         self._accept_turn(chunk)
+                        reasoning_text = (chunk.get("reasoning_content") or "").strip()
+                        output_text = (chunk.get("content") or "").strip()
+                        if reasoning_text:
+                            await self._emit(
+                                "thinking",
+                                _preview_tool_output(reasoning_text, 6000),
+                                channel="reasoning",
+                                content=_preview_tool_output(reasoning_text, 6000),
+                            )
+                        if output_text:
+                            await self._emit(
+                                "thinking",
+                                _preview_tool_output(output_text, 6000),
+                                channel="thinking",
+                                content=_preview_tool_output(output_text, 6000),
+                            )
             await self._save()
 
     def _accept_turn(self, chunk: dict) -> None:
@@ -312,13 +355,18 @@ class AgentRunner:
         state.final_text = text
         self.context.messages.append(message)
 
-    async def _execute(self, call: dict) -> ToolExecutionResult:
+    async def _execute(self, call: dict) -> tuple[ToolExecutionResult, int]:
         fn = call["function"]
         tool = self._tools.get(fn["name"])
+        started = monotonic()
         if tool is None:
-            return ToolExecutionResult.failure("unknown_tool", "Choose a declared tool.", tool=fn["name"])
+            return (
+                ToolExecutionResult.failure("unknown_tool", "Choose a declared tool.", tool=fn["name"]),
+                0,
+            )
         async with self._semaphore:
-            return await tool.run(fn.get("arguments", "{}"))
+            result = await tool.run(fn.get("arguments", "{}"))
+        return result, round((monotonic() - started) * 1000)
 
     async def _dispatch(self, cancel: asyncio.Event) -> None:
         state = self._state
@@ -330,7 +378,14 @@ class AgentRunner:
             reads = list(takewhile(self._read_only, state.pending))
             group = reads or state.pending[:1]
             for call in group:
-                await self._emit("tool_call", call["function"]["name"], call_id=call["id"])
+                fn = call["function"]
+                await self._emit(
+                    "tool_call",
+                    fn["name"],
+                    call_id=call["id"],
+                    tool_name=fn["name"],
+                    arguments=_preview_tool_args(fn.get("arguments")),
+                )
             if cancel.is_set():
                 return
             if not reads:
@@ -341,10 +396,10 @@ class AgentRunner:
                     state.in_flight_write = None
                     return
             results = await asyncio.gather(*(self._execute(call) for call in group))
-            for call, result in zip(group, results):
-                await self._record(call, result)
+            for call, (result, duration_ms) in zip(group, results):
+                await self._record(call, result, duration_ms=duration_ms)
 
-    async def _record(self, call: dict, result: ToolExecutionResult) -> None:
+    async def _record(self, call: dict, result: ToolExecutionResult, *, duration_ms: int = 0) -> None:
         state = self._state
         name = call["function"]["name"]
         if state.in_flight_write and result.outcome_unknown:
@@ -371,9 +426,34 @@ class AgentRunner:
             state.terminal = True
             state.final_text = result.content
         await self._save()
-        await self._emit("tool_result", name, call_id=call["id"], is_error=result.is_error)
+        await self._emit(
+            "tool_result",
+            name,
+            call_id=call["id"],
+            tool_name=name,
+            is_error=result.is_error,
+            duration_ms=duration_ms,
+            output=_preview_tool_output(result.content, 2000),
+        )
         if artifact is not None:
-            await self._emit("artifact_submitted", name, artifact=artifact)
+            extra = {
+                k: artifact.get(k)
+                for k in (
+                    "artifact_type",
+                    "finding_id",
+                    "title",
+                    "severity",
+                    "cwe_id",
+                    "file_path",
+                    "line_start",
+                    "verdict",
+                    "verification_tier",
+                    "verification_status",
+                    "reasoning",
+                )
+                if artifact.get(k) is not None
+            }
+            await self._emit("artifact_submitted", name, artifact=artifact, **extra)
         if note is not None:
             await self._emit("note_recorded", name, note=note)
 

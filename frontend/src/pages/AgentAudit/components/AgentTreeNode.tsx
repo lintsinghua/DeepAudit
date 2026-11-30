@@ -1,49 +1,52 @@
 import { useState } from "react";
-import { ChevronDown, ChevronRight, Layers3 } from "lucide-react";
+import { Bug, ChevronDown, Layers3, Repeat2 } from "lucide-react";
 import { cn } from "@/shared/utils/utils";
 import type { AgentTreeNodeItemProps } from "../types";
 import type { AuditSlice } from "@/shared/api/agentTasks";
+import { formatTitle } from "../utils";
 import { statusLabels } from "../workbench";
-import { Tag } from "./WorkbenchUI";
 
-const roleColors: Record<string, string> = {
-  orchestrator: "bg-violet-500/10 text-violet-700 dark:text-violet-300",
-  architect: "bg-sky-500/10 text-sky-700 dark:text-sky-300",
-  hunter: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
-  critic: "bg-rose-500/10 text-rose-700 dark:text-rose-300",
-  verifier: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
-};
+type NodeProps = AgentTreeNodeItemProps & { slices?: Map<string, AuditSlice>; onSlice?: (id: string) => void; isLast?: boolean };
 
-type NodeProps = AgentTreeNodeItemProps & { slices?: Map<string, AuditSlice>; onSlice?: (id: string) => void };
-
-export function AgentTreeNodeItem({ node, depth = 0, selectedId, onSelect, slices, onSlice }: NodeProps) {
+export function AgentTreeNodeItem({ node, depth = 0, selectedId, onSelect, slices, onSlice, isLast }: NodeProps) {
   const [expanded, setExpanded] = useState(true);
-  const role = node.role || node.agent_type;
-  const roleKey = role?.toLowerCase() ?? "";
-  const color = roleColors[roleKey] ?? (roleKey.includes("hunt") ? roleColors.hunter : "bg-muted");
-  const slice = node.slice_id && slices?.get(node.slice_id);
-  return <li>
-    <div className={cn("rounded-md border px-2 py-1", selectedId === node.agent_id ? "border-primary/50 bg-primary/5" : "border-transparent hover:bg-muted/50")}>
-      <div className="flex items-start gap-1">
-        {!!node.children?.length && <button type="button" aria-label={`${expanded ? "折叠" : "展开"} ${node.agent_name}`} aria-expanded={expanded} onClick={() => setExpanded(!expanded)} className="mt-1 rounded">
-          {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+  const name = formatTitle(node.agent_name) || node.agent_id;
+  const slice = node.slice_id ? slices?.get(node.slice_id) : undefined;
+  const running = node.status === "running";
+  const status = statusLabels[node.status] ?? node.status;
+  return <li className="relative pt-1.5">
+    {depth > 0 && <>
+      <span aria-hidden="true" className={cn("absolute -left-3 top-0 border-l-2 border-border", isLast ? "h-6" : "bottom-0")} />
+      <span aria-hidden="true" className="absolute -left-3 top-6 w-3 border-t-2 border-border" />
+    </>}
+    <div className={cn("rounded-md border border-border bg-card px-2 transition-colors hover:border-primary/45",
+      running && "border-emerald-500/50 bg-emerald-500/10", node.status === "completed" && "border-emerald-500/30",
+      node.status === "failed" && "border-rose-500/45 bg-rose-500/5")}>
+      <div className="flex items-center gap-1">
+        {!!node.children?.length && <button type="button" aria-label={`${expanded ? "折叠" : "展开"} ${name}`} aria-expanded={expanded} onClick={() => setExpanded(!expanded)} className="rounded p-0.5 text-muted-foreground hover:text-primary">
+          <ChevronDown className={cn("size-3.5 transition-transform", !expanded && "-rotate-90")} />
         </button>}
-        <button type="button" aria-pressed={selectedId === node.agent_id} onClick={() => onSelect(node.agent_id)} className="min-w-0 flex-1 rounded py-1 text-left">
-          <span className="flex items-center gap-1.5">
-            <span className={cn("size-2 shrink-0 rounded-full bg-muted-foreground/50", ["running", "completed"].includes(node.status) && "bg-emerald-500", node.status === "failed" && "bg-rose-500")} />
-            <strong className="break-all text-sm font-medium">{node.agent_name || node.agent_id}</strong>
+        <button type="button" aria-pressed={selectedId === node.agent_id} onClick={() => onSelect(node.agent_id)} title={`${name} / ${status}`}
+          className="flex min-w-0 flex-1 items-center gap-2 rounded py-2 text-left font-mono">
+          <span className={cn("relative size-2 shrink-0 rounded-full bg-muted-foreground/50", (running || node.status === "completed") && "bg-emerald-500", node.status === "failed" && "bg-rose-500")}>
+            {running && <span className="absolute inset-0 rounded-full bg-emerald-500 motion-safe:animate-ping" />}
           </span>
-          <span className="mt-1 flex flex-wrap items-center gap-1.5"><Tag className={color}>{role || "Agent"}</Tag>
-            <span className="text-xs text-muted-foreground">{statusLabels[node.status] ?? node.status}</span></span>
-          <span className="mt-1 block text-xs tabular-nums text-muted-foreground">{node.iterations ?? 0} 轮 / {(node.tokens_used ?? 0).toLocaleString()} tokens</span>
+          <strong className="min-w-0 flex-1 truncate text-xs font-medium">{name}</strong><span className="sr-only">{status}</span>
+          <span title={`${node.iterations ?? 0} 轮`} className="inline-flex items-center gap-1 rounded border border-border bg-background px-1 text-[10px] tabular-nums text-muted-foreground">
+            <Repeat2 className="size-3" />{node.iterations ?? 0}<span className="sr-only">轮</span>
+          </span>
+          {!!node.findings_count && <span className="inline-flex items-center gap-1 rounded border border-rose-500/35 bg-rose-500/10 px-1 text-[10px] text-rose-700 dark:text-rose-300">
+            <Bug className="size-3" />{node.findings_count}<span className="sr-only">个发现</span>
+          </span>}
         </button>
       </div>
-      {slice && onSlice && <button type="button" className="inline-flex max-w-full items-center gap-1 rounded text-xs text-primary hover:underline" onClick={() => onSlice(slice.id)}>
-        <Layers3 size={12} /><span className="truncate">{slice.title || slice.slice_key}</span>
+      {node.slice_id && onSlice && <button type="button" className="mb-1.5 inline-flex max-w-full items-center gap-1 rounded text-[11px] text-primary hover:underline" onClick={() => onSlice(node.slice_id!)}>
+        <Layers3 className="size-3 shrink-0" /><span className="truncate">{formatTitle(slice?.title || slice?.slice_key || node.slice_id)}</span>
       </button>}
     </div>
-    {expanded && !!node.children?.length && <ul className={cn("border-l border-border", depth < 3 && "ml-2 pl-1.5")}>
-      {node.children.map(child => <AgentTreeNodeItem key={child.agent_id} node={child} depth={depth + 1} selectedId={selectedId} onSelect={onSelect} slices={slices} onSlice={onSlice} />)}
+    {expanded && !!node.children?.length && <ul className="pl-5">
+      {node.children.map((child, index) => <AgentTreeNodeItem key={child.agent_id} node={child} depth={depth + 1} isLast={index === node.children.length - 1}
+        selectedId={selectedId} onSelect={onSelect} slices={slices} onSlice={onSlice} />)}
     </ul>}
   </li>;
 }

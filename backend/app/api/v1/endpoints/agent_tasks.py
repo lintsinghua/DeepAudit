@@ -165,6 +165,7 @@ class AgentTaskResponse(BaseModel):
 
 class AgentFindingResponse(BaseModel):
     id: str
+    candidate_id: Optional[str] = None
     task_id: str
     vulnerability_type: str
     severity: str
@@ -449,6 +450,7 @@ def _serialize_finding(finding: AgentFinding) -> AgentFindingResponse:
 
     return AgentFindingResponse(
         id=finding.id,
+        candidate_id=finding.finding_metadata.get("candidate_id") if isinstance(finding.finding_metadata, dict) else None,
         task_id=finding.task_id,
         vulnerability_type=finding.vulnerability_type,
         severity=finding.severity,
