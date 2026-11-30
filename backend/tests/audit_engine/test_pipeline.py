@@ -690,6 +690,121 @@ async def test_partial_critic_review_preserves_unreviewed_finding(resources):
     assert result.coverage.findings_confirmed == 0
 
 
+@pytest.mark.parametrize(("failures", "error", "attempts", "status"), [
+    (1, "stream disconnected", 2, "completed"), (3, "stream disconnected", 2, "partial"),
+    (1, "provider returned 403", 1, "partial"),
+])
+async def test_hunter_retries_once_from_the_failed_turn(failures, error, attempts, status):
+    turns, records = [], []
+    async def script(system, task, turn, messages):
+        if system == prompts.ARCHITECT_SYSTEM_PROMPT:
+            return [plan()]
+        turns.append(turn)
+        if turn == 0:
+            return [tool("read_code", file_path=DB)]
+        if len(turns) - 1 <= failures:
+            raise ConnectionError(error)
+        return [submit("slice_complete", slice_id=task["slice"]["slice_id"], summary="Reviewed.")]
+
+    async def save(record):
+        records.append(record)
+    result = await run_standalone_audit(
+        AuditPipelineConfig(project_root=FIXTURE, use_sandbox=False, max_auto_retries=3),
+        ScriptedLLM(script), on_checkpoint=save,
+    )
+    assert turns == [0] + [1] * attempts
+    assert result.status == status
+    assert sum("自动断点重试" in w for w in result.warnings) == attempts - 1
+    assert len([n for n in result.agent_nodes if n.role == "hunter"]) == 1
+    assert any(r["checkpoint_type"] == "error" and r["agent_type"] == "hunter" for r in records)
+
+
+async def test_iteration_retry_grants_four_turns_and_requests_submission():
+    turns = []
+    async def script(system, task, turn, messages):
+        if system == prompts.ARCHITECT_SYSTEM_PROMPT:
+            return [plan()]
+        turns.append(turn)
+        if turn == 18:
+            assert "evidence already gathered" in messages[-1]["content"]
+        return [tool("read_code", file_path=DB, start_line=turn + 1, end_line=turn + 1)]
+    result = await run_standalone_audit(
+        AuditPipelineConfig(project_root=FIXTURE, audit_profile="quick", use_sandbox=False),
+        ScriptedLLM(script),
+    )
+    assert turns == list(range(22))
+    assert result.status == "partial" and result.agent_nodes[-1].status == "max_iterations"
+
+
+async def test_resume_reopens_outstanding_slices_and_promotes_only_within_profile():
+    items = [("done", "completed", "P0"), ("retry", "failed", "P1"), ("interrupted", "running", "P1"),
+             ("deferred", "skipped_budget", "P2"), ("next", "skipped_budget", "P0")]
+    board = {"task_id": "resume-cap", "slices": {
+        key: {"slice_id": key, "title": key, "status": status, "priority": priority,
+              "slice_type": "entrypoint_module", "target_files": [DB]} for key, status, priority in items}}
+    config = AuditPipelineConfig(task_id=board["task_id"], project_root=FIXTURE, audit_profile="quick",
+        use_sandbox=False, resume_state={"version": 2, "blackboard": board,
+                                        "architect_completed": True, "baseline_completed": True})
+    async def script(system, task, turn, messages):
+        return [submit("slice_complete", slice_id=task["slice"]["slice_id"], summary="Done.")]
+    llm = ScriptedLLM(script)
+    result = await run_standalone_audit(config, llm)
+    assert result.status == "completed" and result.coverage.slices_completed == 4
+    assert {task["slice"]["slice_id"] for _, task, _, _ in llm.requests} == {"retry", "interrupted", "next"}
+    assert result.coverage.slices_skipped_budget == 1
+
+
+async def test_resume_interrupted_hunt_keeps_completed_slices_reviews_and_score(tmp_path, resources):
+    shutil.copytree(FIXTURE, tmp_path, dirs_exist_ok=True)
+    (tmp_path / "followup.py").write_text("def review(value):\n    return value\n")
+    records = []
+    async def save(record):
+        records.append(record)
+    config = AuditPipelineConfig(project_root=tmp_path, max_concurrency=1, max_auto_retries=0)
+    async def first(system, task, turn, messages):
+        if system == prompts.ARCHITECT_SYSTEM_PROMPT and turn == 2:
+            actions = await golden_script(system, task, turn, messages)
+            actions[0][1]["payload"]["slices"].append(dict(slice_id="followup", title="Follow up",
+                slice_type="entrypoint_module", priority="P1", target_files=["followup.py"]))
+            return actions
+        if task.get("slice", {}).get("slice_id") == "followup":
+            if turn == 0:
+                return [tool("read_code", file_path="followup.py", mode="lines")]
+            raise ConnectionError("interrupted after reading")
+        return await golden_script(system, task, turn, messages)
+
+    partial = await run_standalone_audit(config, ScriptedLLM(first), on_checkpoint=save)
+    assert partial.status == "partial" and partial.coverage.slices_completed == 1
+    assert partial.coverage.findings_confirmed == partial.coverage.findings_rejected_fp == 1
+    assert {"baseline_complete", "architect_complete", "critic_batch", "verify_finding",
+            "slice:followup", "slice:reports"} <= {r["checkpoint_name"] for r in records}
+    state = records[-1]["state_data"]
+    assert set(state["slice_checkpoints"]) == {"followup"}
+    stop = asyncio.Event()
+    async def interrupt(system, task, turn, messages):
+        assert task["slice"]["slice_id"] == "followup" and turn == 1
+        stop.set()
+        await asyncio.Future()
+    interrupted = await run_standalone_audit(config.model_copy(update={"resume_state": state}),
+        ScriptedLLM(interrupt), cancel_event=stop, on_checkpoint=save)
+    assert interrupted.status == "cancelled" and records[-1]["checkpoint_type"] == "cancelled"
+    assert records[-1]["state_data"]["slice_checkpoints"]["followup"]["state"]["tool_calls"] == 1
+
+    async def finish(system, task, turn, messages):
+        assert task["slice"]["slice_id"] == "followup" and turn == 1
+        assert "return value" in messages[-1]["content"]
+        return [submit("slice_complete", slice_id="followup", summary="Reviewed.")]
+    llm = ScriptedLLM(finish)
+    result = await run_standalone_audit(config.model_copy(update={"resume_state": records[-1]["state_data"]}),
+                                        llm, on_checkpoint=save)
+    assert len(llm.requests) == 1
+    assert result.status == "completed" and result.security_score == 85
+    assert result.coverage.slices_completed == 2 and result.coverage.findings_confirmed == 1
+    assert result.usage.total_tokens == interrupted.usage.total_tokens + 16
+    assert {n.agent_id for n in result.agent_nodes} == {n.agent_id for n in partial.agent_nodes}
+    assert len(resources) == 3 and all(not box.commands for box in resources[1:])
+
+
 async def test_sandbox_start_failure_uses_index_only(resources, monkeypatch):
     monkeypatch.setattr(
         ScanSandbox, "start", AsyncMock(side_effect=DockerException("daemon offline"))

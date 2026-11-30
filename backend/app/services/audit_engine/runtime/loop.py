@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from .context import ContextManager
 from .events import EventType, RuntimeEvent, TaskEventBus
-from .gateway import BudgetExhaustedError, LLMGateway, ModelRole
+from .gateway import BudgetExhaustedError, LLMGateway, ModelRole, is_recoverable_error
 from .tool_protocol import BaseAuditTool, ToolExecutionResult
 
 RunStatus = Literal["completed", "failed", "cancelled", "budget_exhausted", "max_iterations"]
@@ -57,6 +57,7 @@ class _RunState(BaseModel):
     submitted_artifacts: list[dict] = Field(default_factory=list)
     final_text: str = ""
     error: str | None = None
+    retryable: bool = True
     pending: list[dict] = Field(default_factory=list)
     in_flight_write: str | None = None
     last_signature: str = ""
@@ -115,6 +116,7 @@ class AgentRunner:
             self._tools[tool.name] = tool
         self._semaphore = asyncio.Semaphore(config.max_tool_concurrency)
         self._state = _RunState()
+        self._status = "running"
         self._started: float | None = None
 
     @property
@@ -123,7 +125,7 @@ class AgentRunner:
         if self._started is not None:
             state["duration_ms"] += int((monotonic() - self._started) * 1000)
         return {"version": 1, "task_id": self.config.task_id, "agent_id": self.config.agent_id,
-                "role": self.config.role.value, "state": state,
+                "role": self.config.role.value, "status": self._status, "state": state,
                 "context": self.context.snapshot() if self.context is not None else None,
                 "budget": self.gateway.budget.snapshot()}
 
@@ -137,7 +139,9 @@ class AgentRunner:
             phase=self.phase, event_type=kind, message=message, payload=payload,
         ))
 
-    async def resume_from_checkpoint(self, checkpoint: dict, *, cancel_event: asyncio.Event | None = None
+    async def resume_from_checkpoint(self, checkpoint: dict, *, cancel_event: asyncio.Event | None = None,
+                                     allow_cap_increase: bool = False, wrap_up: bool = False,
+                                     skip_interrupted_write: bool = False
                                      ) -> AgentRunResult:
         if self._started is not None:
             raise RuntimeError("Agent is already running")
@@ -148,7 +152,20 @@ class AgentRunner:
         if self.context is None:
             self.context = ContextManager(self.config.system_prompt, "")
         self.context.restore(checkpoint["context"])
-        self.gateway.budget.restore(checkpoint["budget"])
+        self.gateway.budget.restore(checkpoint["budget"], allow_cap_increase=allow_cap_increase)
+        state = self._state
+        if skip_interrupted_write and state.in_flight_write and state.pending:
+            call = state.pending[0]
+            if call["id"] == state.in_flight_write:
+                await self.context.append_tool_result(call["function"]["name"], call["id"],
+                    "Interrupted write with unknown outcome. Do not replay this call. Check the blackboard before continuing.",
+                    preserve=True)
+                state.pending.pop(0)
+                state.in_flight_write = None
+        if wrap_up and not state.pending:
+            state.wrap_up_sent = True
+            self.context.messages.append({"role": "user", "content":
+                "Submit your required artifact immediately using the evidence already gathered."})
         return await self.run(cancel_event=cancel_event)
 
     async def run(self, initial_task_msg: str = "", *, cancel_event: asyncio.Event | None = None) -> AgentRunResult:
@@ -160,8 +177,10 @@ class AgentRunner:
             self._tools.setdefault("read_artifact", self.context.artifact_reader)
         event = cancel_event if cancel_event is not None else self.cancel_event
         self._started = monotonic()
+        self._status = "running"
         state = self._state
         state.error = None
+        state.retryable = True
         deadline = asyncio.get_running_loop().time() + self.config.timeout_seconds - state.duration_ms / 1000
         try:
             try:
@@ -170,6 +189,8 @@ class AgentRunner:
                 status, state.error = "budget_exhausted", str(exc)
             except Exception as exc:
                 status, state.error = "failed", str(exc)
+                state.retryable = is_recoverable_error(exc)
+            self._status = status
             try:
                 async with asyncio.timeout_at(deadline):
                     await self._save()
@@ -179,10 +200,14 @@ class AgentRunner:
                 status, state.error = "failed", state.error or "Agent time limit exceeded"
             except Exception as exc:
                 status, state.error = "failed", state.error or str(exc)
+        except asyncio.CancelledError:
+            self._status = "cancelled"
+            raise
         finally:
             state.duration_ms += int((monotonic() - self._started) * 1000)
             self._started = None
 
+        self._status = status
         usage = self.gateway.budget.usage_for(self.config.agent_id)
         return AgentRunResult(
             agent_id=self.config.agent_id, role=self.config.role, status=status, final_text=state.final_text,
@@ -233,6 +258,7 @@ class AgentRunner:
         return hashlib.sha256(json.dumps(batch).encode()).hexdigest()
 
     async def _drive(self, cancel: asyncio.Event) -> RunStatus:
+        await self._save()
         await self._emit("agent_start", self.config.name)
         state = self._state
         schemas = [self._tools[name].to_openai_schema() for name in sorted(self._tools)]
@@ -288,7 +314,10 @@ class AgentRunner:
                         event_type = "reasoning_delta" if kind == "reasoning" else "thinking_delta"
                         await self._emit(event_type, chunk["content"], content=chunk["content"])
                     elif kind == "error":
-                        raise RuntimeError(chunk.get("user_message") or chunk.get("error") or "Model request failed")
+                        message = chunk.get("user_message") or chunk.get("error") or "Model request failed"
+                        if chunk.get("error_type") in {"authentication", "quota_exceeded", "configuration"} or not is_recoverable_error(chunk.get("error") or message):
+                            raise ValueError(message)
+                        raise RuntimeError(message)
                     elif kind == "done":
                         self._accept_turn(chunk)
                         reasoning_text = (chunk.get("reasoning_content") or "").strip()

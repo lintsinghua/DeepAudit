@@ -13,8 +13,9 @@ from uuid import uuid4
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, null, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from app.api import deps
 from app.db.session import async_session_factory, get_db
@@ -48,6 +49,7 @@ from app.services.audit_engine.persistence import (
     request_task_cancel,
     run_v2_task_worker,
     runtime_event_to_sse_dict,
+    worker_instance_id,
 )
 from app.services.audit_engine.workspace_loader import (
     load_project_workspace,
@@ -84,9 +86,9 @@ _VALID_FINDING_STATUSES = {
 
 
 _PROFILE_DEFAULT_TOKEN_BUDGETS = {
-    "quick": 500_000,
-    "standard": 1_500_000,
-    "deep": 3_000_000,
+    "quick": 5_000_000,
+    "standard": 15_000_000,
+    "deep": 30_000_000,
 }
 
 
@@ -104,8 +106,15 @@ class AgentTaskCreate(BaseModel):
     exclude_patterns: Optional[list[str]] = None
     target_files: Optional[list[str]] = None
     max_iterations: int = Field(50, ge=1, le=200)
-    token_budget: Optional[int] = Field(None, ge=1000)
+    token_budget: Optional[int] = Field(None, ge=0)
     timeout_seconds: int = Field(1800, ge=60, le=7200)
+
+
+class AgentTaskResumeRequest(BaseModel):
+    checkpoint_id: Optional[str] = None
+    token_budget: Optional[int] = Field(None, ge=0)
+    additional_token_budget: Optional[int] = Field(None, ge=1000)
+    timeout_seconds: Optional[int] = Field(None, ge=60, le=7200)
 
 
 class AgentTaskResponse(BaseModel):
@@ -123,6 +132,7 @@ class AgentTaskResponse(BaseModel):
     engine_mode: str = EngineMode.STANDARD
     audit_profile: str = AuditProfile.STANDARD
     max_concurrency: int = 4
+    token_budget: int | None = None
     repo_stats: Optional[dict[str, Any]] = None
     attack_surface_summary: Optional[dict[str, Any]] = None
     slices_total: int = 0
@@ -370,13 +380,15 @@ async def _get_project_root(
     )
 
 
-async def _run_agent_task(task_id: str, timeout_seconds: float) -> None:
+async def _run_agent_task(task_id: str, timeout_seconds: float, *, resume: bool = False,
+                          checkpoint_id: Optional[str] = None) -> None:
     """Thin hook for task execution (patchable by unit/reliability tests)."""
     del timeout_seconds
-    await run_v2_task_worker(task_id, async_session_factory, workspace_loader=_get_project_root)
+    await run_v2_task_worker(task_id, async_session_factory, workspace_loader=_get_project_root,
+                             resume=resume, checkpoint_id=checkpoint_id)
 
 
-async def _execute_agent_task(task_id: str) -> None:
+async def _execute_agent_task(task_id: str, *, resume: bool = False, checkpoint_id: Optional[str] = None) -> None:
     """Supervise background v2 task execution with hard timeout and guaranteed task registry cleanup."""
     async with async_session_factory() as db:
         task = await db.get(AgentTask, task_id)
@@ -384,8 +396,12 @@ async def _execute_agent_task(task_id: str) -> None:
             return
         timeout_seconds = float(task.timeout_seconds or 1800)
 
+    active = _running_asyncio_tasks.get(task_id)
+    if active is not None and not active.done():
+        return
     _cancel_events.setdefault(task_id, asyncio.Event())
-    worker = asyncio.create_task(_run_agent_task(task_id, timeout_seconds))
+    options = {"resume": True, "checkpoint_id": checkpoint_id} if resume else {}
+    worker = asyncio.create_task(_run_agent_task(task_id, timeout_seconds, **options))
     _running_asyncio_tasks[task_id] = worker
     try:
         await asyncio.wait_for(asyncio.shield(worker), timeout=max(0.01, timeout_seconds))
@@ -410,13 +426,14 @@ async def _execute_agent_task(task_id: str) -> None:
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
     finally:
-        _running_asyncio_tasks.pop(task_id, None)
+        if _running_asyncio_tasks.get(task_id) is worker:
+            _running_asyncio_tasks.pop(task_id, None)
 
 
 async def _get_authorized_task(
-    db: AsyncSession, task_id: str, current_user: User
+    db: AsyncSession, task_id: str, current_user: User, *, for_update: bool = False
 ) -> tuple[AgentTask, Project]:
-    task = await db.get(AgentTask, task_id)
+    task = await db.get(AgentTask, task_id, with_for_update=for_update)
     if task is None:
         raise HTTPException(status_code=404, detail="任务不存在")
     project = await db.get(Project, task.project_id)
@@ -591,9 +608,9 @@ async def create_agent_task(
         exclude_patterns=request.exclude_patterns,
         target_files=request.target_files,
         max_iterations=request.max_iterations,
-        token_budget=request.token_budget
-        if request.token_budget is not None
-        else _PROFILE_DEFAULT_TOKEN_BUDGETS.get(request.audit_profile, 1_500_000),
+        # An explicit SQL NULL overrides the legacy ORM insert default.
+        token_budget=_PROFILE_DEFAULT_TOKEN_BUDGETS[request.audit_profile]
+        if request.token_budget is None else request.token_budget or null(),
         timeout_seconds=request.timeout_seconds,
         security_score=None,
         created_by=current_user.id,
@@ -657,6 +674,57 @@ async def start_agent_task(
         raise HTTPException(status_code=400, detail=f"当前状态无法启动: {task.status}")
     background_tasks.add_task(_execute_agent_task, task_id)
     return {"message": "任务已启动", "task_id": task_id}
+
+
+@router.post("/{task_id}/resume")
+async def resume_agent_task(
+    task_id: str,
+    background_tasks: BackgroundTasks,
+    body: AgentTaskResumeRequest | None = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(deps.get_current_user),
+) -> dict[str, Any]:
+    task, _ = await _get_authorized_task(db, task_id, current_user, for_update=True)
+    if task.engine_version != "v2":
+        raise HTTPException(status_code=400, detail="历史 v1 审计任务为只读记录")
+    worker = _running_asyncio_tasks.get(task_id)
+    if task.status == AgentTaskStatus.RUNNING or (worker is not None and not worker.done()):
+        return {"message": "任务已在运行中", "task_id": task_id}
+    plan = task.audit_plan or {}
+    if task.status == AgentTaskStatus.COMPLETED:
+        incomplete = await db.scalar(select(AuditSlice.id).where(
+            AuditSlice.task_id == task_id,
+            AuditSlice.status.in_(["pending", "running", "failed"]),
+        ).limit(1))
+        if not (incomplete or task.error_message or plan.get("resumable")
+                or (task.slices_completed or 0) < (task.slices_total or 0)):
+            raise HTTPException(status_code=400, detail="任务已完整完成，无需断点续跑")
+    elif task.status not in {AgentTaskStatus.FAILED, AgentTaskStatus.CANCELLED, AgentTaskStatus.PAUSED}:
+        raise HTTPException(status_code=400, detail=f"当前状态无法断点续跑: {task.status}")
+
+    body = body or AgentTaskResumeRequest()
+    if body.checkpoint_id is not None:
+        exists = await db.scalar(select(AgentCheckpoint.id).where(
+            AgentCheckpoint.task_id == task_id, AgentCheckpoint.id == body.checkpoint_id,
+        ))
+        if not exists:
+            raise HTTPException(status_code=404, detail="检查点不存在")
+    spent = task.tokens_used or 0
+    if body.token_budget is not None:
+        task.token_budget = body.token_budget or None
+    elif body.additional_token_budget is not None:
+        task.token_budget = spent + body.additional_token_budget
+    elif task.token_budget is not None and spent >= int(task.token_budget * 0.9):
+        task.token_budget = spent + _PROFILE_DEFAULT_TOKEN_BUDGETS.get(task.audit_profile or "standard", 5_000_000)
+    if body.timeout_seconds is not None:
+        task.timeout_seconds = body.timeout_seconds
+    task.error_message = task.completed_at = None
+    task.status = AgentTaskStatus.RUNNING
+    task.audit_plan = {**plan, "auto_retry_count": 0, "worker_instance": worker_instance_id()}
+    await db.commit()
+    _cancel_events.pop(task_id, None)
+    background_tasks.add_task(_execute_agent_task, task_id, resume=True, checkpoint_id=body.checkpoint_id)
+    return {"message": "已从最近检查点恢复任务", "task_id": task_id, "token_budget": task.token_budget}
 
 
 @router.post("/{task_id}/cancel")
@@ -903,44 +971,36 @@ async def stream_agent_events(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
 ) -> StreamingResponse:
-    task, _ = await _get_authorized_task(db, task_id, current_user)
-    initial_rows = (
-        await db.execute(
-            select(AgentEvent)
-            .where(AgentEvent.task_id == task_id, AgentEvent.sequence > after_sequence)
-            .order_by(AgentEvent.sequence.asc())
-        )
-    ).scalars().all()
-    initial_frames = [_serialize_event(r).model_dump(mode="json") for r in initial_rows]
-    initial_status = task.status
+    await _get_authorized_task(db, task_id, current_user)
 
     async def event_generator():
-        last_seq = after_sequence
-        for frame in initial_frames:
-            seq = int(frame.get("sequence") or 0)
-            last_seq = max(last_seq, seq)
-            yield f"id: {seq}\nevent: {frame['event_type']}\ndata: {json.dumps(frame, ensure_ascii=False)}\n\n"
-            if frame["event_type"] in _TERMINAL_EVENTS:
-                return
-
-        if initial_status in _TERMINAL_TASK_STATUSES:
-            end_frame = {
-                "id": f"{task_id}-end",
-                "task_id": task_id,
-                "event_type": "task_end",
-                "type": "task_end",
-                "status": initial_status,
-                "sequence": last_seq,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-            }
-            yield f"event: task_end\ndata: {json.dumps(end_frame, ensure_ascii=False)}\n\n"
-            return
-
+        # Subscribe first so events emitted during the journal read are queued for delivery.
         bus = get_task_bus(task_id)
-        if bus is None:
-            return
-        queue = bus.subscribe()
+        queue = bus.subscribe() if bus else None
         try:
+            async with async_session_factory() as replay:
+                rows = await replay.scalars(select(AgentEvent).where(
+                    AgentEvent.task_id == task_id, AgentEvent.sequence > after_sequence,
+                ).order_by(AgentEvent.sequence))
+                initial_frames = [_serialize_event(r).model_dump(mode="json") for r in rows]
+                initial_status = await replay.scalar(select(AgentTask.status).where(AgentTask.id == task_id))
+            last_seq = after_sequence
+            for frame in initial_frames:
+                last_seq = int(frame["sequence"])
+                if frame["event_type"] in _TERMINAL_EVENTS:
+                    # A terminal event from an earlier attempt is history for a resumed task.
+                    if initial_status not in _TERMINAL_TASK_STATUSES or frame is not initial_frames[-1]:
+                        continue
+                yield f"id: {last_seq}\nevent: {frame['event_type']}\ndata: {json.dumps(frame, ensure_ascii=False)}\n\n"
+                if frame["event_type"] in _TERMINAL_EVENTS:
+                    return
+            if initial_status in _TERMINAL_TASK_STATUSES:
+                end_frame = {"id": f"{task_id}-end", "task_id": task_id, "event_type": "task_end", "type": "task_end",
+                             "status": initial_status, "sequence": last_seq, "timestamp": datetime.now(timezone.utc).isoformat()}
+                yield f"event: task_end\ndata: {json.dumps(end_frame, ensure_ascii=False)}\n\n"
+                return
+            if queue is None:
+                return
             while True:
                 try:
                     ev = await asyncio.wait_for(queue.get(), timeout=15.0)
@@ -968,7 +1028,8 @@ async def stream_agent_events(
                 if frame["event_type"] in _TERMINAL_EVENTS:
                     return
         finally:
-            bus.unsubscribe(queue)
+            if queue is not None:
+                bus.unsubscribe(queue)
 
     return StreamingResponse(
         event_generator(),
@@ -1037,10 +1098,11 @@ async def list_agent_checkpoints(
     current_user: User = Depends(deps.get_current_user),
 ) -> list[CheckpointResponse]:
     await _get_authorized_task(db, task_id, current_user)
-    stmt = select(AgentCheckpoint).where(AgentCheckpoint.task_id == task_id)
+    stmt = select(AgentCheckpoint).options(defer(AgentCheckpoint.state_data), defer(AgentCheckpoint.checkpoint_metadata)).where(
+        AgentCheckpoint.task_id == task_id)
     if agent_id:
         stmt = stmt.where(AgentCheckpoint.agent_id == agent_id)
-    stmt = stmt.order_by(AgentCheckpoint.created_at.desc()).limit(limit)
+    stmt = stmt.order_by(AgentCheckpoint.created_at.desc(), AgentCheckpoint.id.desc()).limit(limit)
     rows = (await db.execute(stmt)).scalars().all()
     return [
         CheckpointResponse(

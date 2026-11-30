@@ -1,5 +1,7 @@
 """Task-local model routing and accounting. Reservations are atomic on the task's event loop."""
 
+import asyncio
+import re
 from contextlib import aclosing
 from enum import Enum
 from uuid import uuid4
@@ -20,6 +22,20 @@ class ModelRole(str, Enum):
 
 class BudgetExhaustedError(RuntimeError):
     pass
+
+
+def is_recoverable_error(error: BaseException | str) -> bool:
+    if isinstance(error, BaseExceptionGroup):
+        return all(is_recoverable_error(e) for e in error.exceptions)
+    if isinstance(error, (asyncio.CancelledError, BudgetExhaustedError, ValueError, FileNotFoundError, PermissionError)):
+        return False
+    status = getattr(error, "status_code", None) or getattr(getattr(error, "response", None), "status_code", None)
+    return status not in (401, 403) and not re.search(
+        r"\b(401|403|unauthorized|forbidden|authentication)\b|permission denied|invalid api key|"
+        r"api key (?:无效|未)|认证失败|无访问权限|配额已用尽|预算已耗尽|"
+        r"token budget|项目 ZIP 文件不存在|无效的(?:仓库|分支)|仓库不存在|关联项目不存在",
+        str(error), re.IGNORECASE,
+    )
 
 
 class TokenTotals(BaseModel):
@@ -96,11 +112,11 @@ class TokenBudget:
         return {"hard_token_cap": self.hard_token_cap,
                 "calls": {key: call.model_dump() for key, call in self._calls.items()}}
 
-    def restore(self, snapshot: dict) -> None:
+    def restore(self, snapshot: dict, *, allow_cap_increase: bool = False) -> None:
         # An overlapping checkpoint may contain a sibling's in-flight reservation.
         # Keep that capacity reserved until a settled record for the same call arrives.
         cap = snapshot["hard_token_cap"]
-        if cap is not None:
+        if cap is not None and not allow_cap_increase:
             self.hard_token_cap = cap if self.hard_token_cap is None else min(cap, self.hard_token_cap)
         for key, raw in snapshot["calls"].items():
             if key not in self._calls or not self._calls[key].settled:
@@ -123,7 +139,8 @@ class LLMGateway:
         service = self.for_role(role)
         config = service.config
         prompt = TokenEstimator.estimate_messages_tokens(messages, config.model, tools)
-        call_id, limit = self.budget.reserve(agent_id, prompt, config.output_token_limit(max_tokens))
+        requested_limit = config.output_token_limit(max_tokens)
+        call_id, limit = self.budget.reserve(agent_id, prompt, requested_limit)
         settled = False
         # A cancelled or broken connection can still have been billed by the provider.
         unmetered_output = limit if self.budget.hard_token_cap is not None else 0
@@ -148,6 +165,8 @@ class LLMGateway:
                         if (self.budget.hard_token_cap is not None and
                                 self.budget.usage.total_tokens > self.budget.hard_token_cap):
                             raise BudgetExhaustedError("Provider usage exceeded the task token budget")
+                        if chunk["type"] == "done" and chunk.get("finish_reason") == "length" and limit < requested_limit:
+                            raise BudgetExhaustedError("Task token budget cannot fit a full completion")
                         yield chunk
                         return
                     yield chunk

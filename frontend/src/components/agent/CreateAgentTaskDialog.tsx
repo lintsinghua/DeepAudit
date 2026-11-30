@@ -26,14 +26,14 @@ const profiles: { id: AuditProfile; label: string }[] = [
   { id: "quick", label: "快速高危优先" }, { id: "standard", label: "平衡整仓" }, { id: "deep", label: "深度全量切片 + 变体扩扫" },
 ];
 const profileDefaultBudgets: Record<AuditProfile, string> = {
-  quick: "500000",
-  standard: "1500000",
-  deep: "3000000",
+  quick: "5000000",
+  standard: "15000000",
+  deep: "30000000",
 };
 const profileHints: Record<AuditProfile, string> = {
-  quick: "聚焦 Top 4 高危切片（推荐 Token 预算 500,000+）",
-  standard: "覆盖 Top 12 关键切片（推荐 Token 预算 1,500,000+）",
-  deep: "覆盖 Top 30 切片并开启变体扩扫（推荐 Token 预算 3,000,000+）",
+  quick: "聚焦 Top 4 高危切片（默认 5,000,000 Token，填 0 为不限）",
+  standard: "覆盖 Top 12 关键切片（默认 15,000,000 Token，填 0 为不限）",
+  deep: "覆盖 Top 30 切片并开启变体扩扫（默认 30,000,000 Token，填 0 为不限）",
 };
 const excludes = ["node_modules/**", ".git/**", "dist/**", "build/**", "*.log"];
 const lines = (text: string) => [...new Set(text.split(/\r?\n/).map(value => value.trim()).filter(Boolean))];
@@ -172,7 +172,7 @@ function Configuration({ projects, loading, close, createStaticTask }: {
       </fieldset>
       <fieldset><legend className="mb-2 text-sm font-semibold">并发与预算</legend>
         <div className="grid grid-cols-3 gap-2">{numericFields.map(field => <label key={field.key} className="space-y-1 text-xs text-muted-foreground">{field.label}
-          <Input type="number" required min="1" step="1" value={field.value} onChange={e => field.set(e.target.value)} className="h-9 px-2 text-sm text-foreground" /></label>)}</div>
+          <Input type="number" required min={field.key === "tokens" ? "0" : "1"} step="1" value={field.value} onChange={e => field.set(e.target.value)} className="h-9 px-2 text-sm text-foreground" /></label>)}</div>
       </fieldset>
       <details className="rounded-lg border border-border p-3"><summary className="cursor-pointer rounded text-sm font-semibold">任务信息与审计范围</summary>
         <div className="mt-3 space-y-3">

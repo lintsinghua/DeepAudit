@@ -185,7 +185,7 @@ class BaselineSastRunner:
                     tool, await self.sandbox.read_work_file("gitleaks.json")
                 ), []
         elif tool == "osv-scanner":
-            cmd = [
+            base_cmd = [
                 "osv-scanner",
                 "scan",
                 "--experimental-offline",
@@ -193,9 +193,22 @@ class BaselineSastRunner:
                 "--format",
                 "json",
             ]
+            cmd = [*base_cmd]
             for lock in lockfiles:
                 cmd.extend(["--lockfile", f"/workspace/{lock}"])
             result = await self.sandbox.exec(cmd, **options)
+            if (
+                result.exit_code not in (0, 1)
+                and "panic:" in result.stderr
+                and any(lock.endswith("pnpm-lock.yaml") for lock in lockfiles)
+            ):
+                safe_locks = [lock for lock in lockfiles if not lock.endswith("pnpm-lock.yaml")]
+                if not safe_locks:
+                    raise _Skip("osv-scanner skipped unsupported pnpm-lock.yaml format")
+                retry_cmd = [*base_cmd]
+                for lock in safe_locks:
+                    retry_cmd.extend(["--lockfile", f"/workspace/{lock}"])
+                result = await self.sandbox.exec(retry_cmd, **options)
             if (
                 "could not load db" in result.stderr.lower()
                 or "no offline version" in result.stderr.lower()

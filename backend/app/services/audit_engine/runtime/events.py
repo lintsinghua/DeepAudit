@@ -29,14 +29,14 @@ class RuntimeEvent(BaseModel):
 class TaskEventBus:
     """The sink sees every event. A slow live subscriber can detect gaps by sequence."""
 
-    def __init__(self, task_id: str, *, max_queue_size: int = 256,
+    def __init__(self, task_id: str, *, max_queue_size: int = 256, initial_sequence: int = 0,
                  sink: Callable[[RuntimeEvent], Awaitable[None]] | None = None):
         if max_queue_size < 1:
             raise ValueError("max_queue_size must be positive")
         self.task_id = task_id
         self._capacity = max_queue_size
         self._sink = sink
-        self._sequence = 0
+        self._sequence = initial_sequence
         self._lock = asyncio.Lock()
         self._subscribers: set[asyncio.Queue[RuntimeEvent]] = set()
 

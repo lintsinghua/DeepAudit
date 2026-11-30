@@ -1,4 +1,4 @@
-import { ArrowLeft, Cpu, Download, Loader2, Plus, Square } from "lucide-react";
+import { ArrowLeft, Cpu, Download, Loader2, Plus, RotateCcw, Square } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { isV2Task } from "../workbench";
@@ -8,7 +8,7 @@ import { StatusBadge } from "./StatusBadge";
 
 const control = "h-8 gap-1.5 rounded-md px-2 text-[11px] shadow-none sm:px-2.5 sm:text-xs [&_svg]:size-3.5";
 
-export function Header({ task, isRunning, isCancelling, onCancel, onExport, onNewAudit }: HeaderProps) {
+export function Header({ task, isRunning, isCancelling, onCancel, canResume, isResuming, onResume, onExport, onNewAudit }: HeaderProps) {
   if (!task) return null;
   const v2 = isV2Task(task);
   const name = formatTitle(task.name || "") || task.id.slice(0, 8);
@@ -38,6 +38,10 @@ export function Header({ task, isRunning, isCancelling, onCancel, onExport, onNe
       </div>
     </div>
     <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+      {v2 && canResume && <Button size="sm" variant="outline" disabled={isResuming} onClick={onResume}
+        className={`${control} border-emerald-500/35 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300`}>
+        {isResuming ? <Loader2 className="motion-safe:animate-spin" /> : <RotateCcw />}断点续跑
+      </Button>}
       {v2 && isRunning && <Button size="sm" variant="outline" disabled={isCancelling} onClick={onCancel}
         className={`${control} border-rose-500/35 bg-rose-500/10 text-rose-700 hover:bg-rose-500/20 dark:text-rose-300`}>
         {isCancelling ? <Loader2 className="motion-safe:animate-spin" /> : <Square />}停止任务

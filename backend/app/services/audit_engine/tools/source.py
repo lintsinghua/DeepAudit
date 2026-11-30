@@ -97,7 +97,7 @@ class ReadCodeArgs(ToolArgs):
     start_line: int | None = Field(None, ge=1)
     end_line: int | None = Field(None, ge=1)
     symbol_name: str | None = None
-    max_lines: int = Field(200, ge=1)
+    max_lines: int = Field(120, ge=1)
 
     @model_validator(mode="after")
     def check_selection(self) -> Self:

@@ -151,7 +151,7 @@ class BlackboardOpsTool(AuditTool[BlackboardArgs]):
 class ReadArtifactArgs(ToolArgs):
     artifact_id: NonEmpty
     offset_lines: int = Field(1, ge=1, description="One-based first line to read.")
-    limit_lines: int = Field(120, ge=1)
+    limit_lines: int = Field(120, ge=1, le=200)
 
 
 class ReadArtifactTool(AuditTool[ReadArtifactArgs]):

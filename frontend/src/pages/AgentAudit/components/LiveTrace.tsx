@@ -74,7 +74,7 @@ export function TraceToolbar({ connection, view, active, agent, onAgent, autoScr
     </span>
     <span className="rounded border border-border bg-background px-1.5 py-0.5 tabular-nums text-muted-foreground">{agent && active ? `${view.entries.length} / ` : ""}{view.total} 条记录</span>
     {active && <>
-      <FilterSelect aria-label="按 Agent 筛选" value={agent} onChange={e => onAgent(e.target.value)} className="ml-auto h-7 w-24 min-w-0 px-1 text-[11px]">
+      <FilterSelect aria-label="按 Agent 筛选" value={agent} onChange={e => onAgent(e.target.value)} className="ml-auto h-7 w-28 max-w-[9rem] shrink overflow-hidden text-ellipsis px-1.5 text-[11px]">
         <option value="">全部 Agent</option>
         {Array.from(view.agents, ([id, name]) => <option key={id} value={id}>{name}</option>)}
         {agent && !view.agents.has(agent) && <option value={agent}>{formatTitle(agent)}</option>}

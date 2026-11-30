@@ -167,7 +167,10 @@ class SubmitArtifactTool(AuditTool[Submission]):
                 finding.critic_reasoning = payload.reasoning
                 finding.counter_evidence = payload.counter_evidence
                 if payload.calibrated_severity is not None:
-                    finding.severity = payload.calibrated_severity
+                    finding.severity = payload.calibrated_severity.lower()
+                elif payload.verdict == "downgraded":
+                    step_down = {"critical": "high", "high": "medium", "medium": "low", "low": "info"}
+                    finding.severity = step_down.get((finding.severity or "medium").lower(), finding.severity)
                 if payload.attack_preconditions is not None:
                     finding.attack_preconditions = payload.attack_preconditions
             else:

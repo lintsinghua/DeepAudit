@@ -347,6 +347,27 @@ async def test_checkpoint_resume_pending_write_and_terminal_submission():
     assert not resume_service.requests
 
 
+@pytest.mark.parametrize("new_cap", [20_000, None])
+async def test_resume_uses_configured_cap_and_preserves_billed_turns(new_cap):
+    original = TokenBudget(2_000)
+    saved = []
+    async def checkpoint(value):
+        saved.append(value)
+    runner = AgentRunner(config(), LLMGateway(ScriptedService(turn(text="done")), original),
+                         TaskEventBus("t"), on_checkpoint=checkpoint)
+    assert (await runner.run("review")).status == "completed"
+    budget = TokenBudget(new_cap)
+    budget.restore(saved[-1]["budget"], allow_cap_increase=True)
+    assert budget.hard_token_cap == new_cap and budget.usage == original.usage
+    resumed = AgentRunner(config(), LLMGateway(ScriptedService(), budget), TaskEventBus("t"))
+    result = await resumed.resume_from_checkpoint(saved[-1], allow_cap_increase=True)
+    assert result.status == "completed" and budget.usage == original.usage
+    assert budget.hard_token_cap == new_cap and result.iterations == 1
+    strict = TokenBudget(new_cap)
+    strict.restore(saved[-1]["budget"])
+    assert strict.hard_token_cap == 2_000
+
+
 async def test_interrupted_write_is_never_replayed():
     event = asyncio.Event()
     async def interrupted(args):

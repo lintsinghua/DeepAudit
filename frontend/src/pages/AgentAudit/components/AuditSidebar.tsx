@@ -79,9 +79,9 @@ export function AuditSidebar({ audit, agent, onAgent, tab, onTab }: {
         </span>}
       </div>
       {agent ? <button type="button" onClick={() => onAgent("")} className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-xs text-primary hover:bg-primary/10"><ArrowLeft className="size-3" />返回</button>
-        : audit.v2 && <TabsList aria-label="导航模式" className="h-auto gap-0 rounded-md bg-background p-0.5">
-          <TabsTrigger value="tree" className={trigger}><GitFork className="size-3" />Agent 执行树</TabsTrigger>
-          <TabsTrigger value="slices" className={trigger}><Layers3 className="size-3" />审计切片</TabsTrigger>
+        : audit.v2 && <TabsList aria-label="导航模式" className="h-auto shrink-0 gap-0 rounded-md bg-background p-0.5">
+          <TabsTrigger value="tree" aria-label="Agent 执行树" className={trigger}><GitFork className="size-3" />执行树</TabsTrigger>
+          <TabsTrigger value="slices" aria-label="审计切片" className={trigger}><Layers3 className="size-3" />切片</TabsTrigger>
         </TabsList>}
     </div>
     {agent ? <div className={content}>

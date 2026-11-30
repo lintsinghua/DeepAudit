@@ -3,7 +3,7 @@ import { useParams } from "react-router-dom";
 import { AlertTriangle, Fingerprint, ListFilter, ShieldCheck, Terminal } from "lucide-react";
 import { toast } from "sonner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { cancelAgentTask } from "@/shared/api/agentTasks";
+import { cancelAgentTask, resumeAgentTask } from "@/shared/api/agentTasks";
 import CreateAgentTaskDialog from "@/components/agent/CreateAgentTaskDialog";
 import { AgentErrorBoundary } from "./components/AgentErrorBoundary";
 import { SplashScreen } from "./components/SplashScreen";
@@ -29,6 +29,7 @@ function Workbench({ taskId, onNew }: { taskId: string; onNew: () => void }) {
   const [focusId, setFocusId] = useState<string | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [resuming, setResuming] = useState(false);
   const view = useTraceView(audit.trace.rows, audit.treeNodes, agent);
   const selectAgent = useCallback((id: string) => {
     setAgent(id);
@@ -61,9 +62,24 @@ function Workbench({ taskId, onNew }: { taskId: string; onNew: () => void }) {
     } catch { toast.error("停止任务失败"); }
     finally { setCancelling(false); }
   }
+  async function resume() {
+    if (!audit.v2 || audit.running || resuming) return;
+    setResuming(true);
+    try {
+      await resumeAgentTask(taskId);
+      toast.success("已从最近检查点恢复审计任务");
+      audit.task.refresh();
+    } catch { toast.error("断点续跑失败"); }
+    finally { setResuming(false); }
+  }
   const content = "custom-scrollbar min-h-0 min-w-0 overflow-y-auto p-4 lg:p-5";
   return <div className="audit-workbench flex min-h-screen min-w-0 flex-col bg-background text-foreground lg:h-dvh lg:min-h-0 lg:overflow-hidden">
     <ResourceView resource={audit.task} label="审计任务">{task => {
+      const canResume = audit.v2 && !audit.running && (
+        ["failed", "cancelled", "paused"].includes(task.status) || Boolean(task.error_message) ||
+        (audit.slices.data?.some(s => s.status === "failed") ?? false) ||
+        (task.slices_total > 0 && task.slices_completed === 0)
+      );
       const panels = [
         { key: "trace", label: "实时执行流", icon: Terminal },
         { key: "findings", label: "漏洞与证据链", icon: ShieldCheck, count: audit.findings.data?.filter(f => !audit.v2 || f.critic_verdict !== "rejected_fp").length ?? task.findings_count },
@@ -71,7 +87,8 @@ function Workbench({ taskId, onNew }: { taskId: string; onNew: () => void }) {
           { key: "signals", label: "SAST 信号消化池", icon: ListFilter, count: audit.signals.data?.length ?? task.signals_total }] : []),
       ];
       return <>
-        <Header task={task} isRunning={audit.running} isCancelling={cancelling} onCancel={cancel} onExport={() => setExportOpen(true)} onNewAudit={onNew} />
+        <Header task={task} isRunning={audit.running} isCancelling={cancelling} onCancel={cancel}
+          canResume={canResume} isResuming={resuming} onResume={resume} onExport={() => setExportOpen(true)} onNewAudit={onNew} />
         {task.error_message && <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-destructive/30 bg-destructive/5 px-4 py-1.5 text-xs text-destructive">
           <AlertTriangle className="size-3.5 shrink-0" /><span className="max-h-20 overflow-auto break-words">{task.error_message}</span>
         </div>}

@@ -81,6 +81,7 @@ export interface AgentTask {
   engine_mode: EngineMode;
   audit_profile: AuditProfile;
   max_concurrency: number;
+  token_budget?: number | null;
   repo_stats: Record<string, unknown> | null;
   attack_surface_summary: Record<string, unknown> | null;
   slices_total: number;
@@ -289,6 +290,13 @@ export async function getAgentTask(taskId: string): Promise<AgentTask> {
  */
 export async function startAgentTask(taskId: string): Promise<{ message: string; task_id: string }> {
   const response = await apiClient.post(`/agent-tasks/${taskId}/start`);
+  return response.data;
+}
+
+export async function resumeAgentTask(taskId: string, body?: {
+  checkpoint_id?: string; token_budget?: number; additional_token_budget?: number; timeout_seconds?: number;
+}): Promise<{ message: string; task_id: string; token_budget?: number | null }> {
+  const response = await apiClient.post(`/agent-tasks/${taskId}/resume`, body);
   return response.data;
 }
 

@@ -5,11 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import datetime, timezone
+from unittest.mock import AsyncMock
+from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
 import pytest
 from fastapi import FastAPI
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.api import deps
@@ -31,6 +34,8 @@ from app.models.user import User
 from app.services.audit_engine.blackboard import AuditSlice, CandidateFinding, EvidenceStep, SastSignal
 from app.services.audit_engine.persistence import (
     _task_buses,
+    load_resume_state,
+    persist_checkpoint,
     persist_runtime_event,
     runtime_event_to_sse_dict,
     sync_pipeline_state,
@@ -357,6 +362,16 @@ async def test_sync_pipeline_state_workbench_endpoints_and_reports(api_env):
     )
 
     await sync_pipeline_state(session_factory, task_id, snapshot)
+    legacy_state = await load_resume_state(session_factory, task_id)
+    assert legacy_state["architect_completed"] and legacy_state["baseline_completed"]
+    board = legacy_state["blackboard"]
+    assert set(board["slices"]) == {s.slice_id for s in snapshot.slices}
+    assert set(board["signals"]) == {s.signal_id for s in snapshot.signals}
+    for f in snapshot.findings:
+        restored = board["findings"][f.finding_id]
+        assert (restored["slice_id"], restored["signal_id"], restored["critic_verdict"]) == (
+            f.slice_id, f.signal_id, f.critic_verdict)
+    assert board["defense_primitives"] and board["function_summaries"]
 
     # Task aggregates
     task = (await client.get(f"/api/v1/agent-tasks/{task_id}")).json()
@@ -666,6 +681,199 @@ async def test_legacy_v1_readonly_compatibility(api_env):
     restart = await client.post(f"/api/v1/agent-tasks/{v1_task_id}/start")
     assert restart.status_code == 400
     assert "v1" in restart.json()["detail"]
+    assert (await client.post(f"/api/v1/agent-tasks/{v1_task_id}/resume")).status_code == 400
+
+
+@pytest.mark.parametrize(("profile", "budget"), [("quick", 5_000_000), ("standard", 15_000_000), ("deep", 30_000_000)])
+async def test_create_budget_defaults_and_explicit_unlimited(api_env, profile, budget):
+    client, factory = api_env["client"], api_env["session_factory"]
+    for options, expected in (({}, budget), ({"token_budget": 0}, None)):
+        resp = await client.post("/api/v1/agent-tasks/", json={
+            "project_id": api_env["project"].id, "audit_profile": profile, **options})
+        assert resp.status_code == 200
+        async with factory() as db:
+            assert (await db.get(AgentTask, resp.json()["id"])).token_budget == expected
+
+
+async def test_checkpoint_journal_and_manual_resume(api_env, monkeypatch):
+    client, factory = api_env["client"], api_env["session_factory"]
+    create = await client.post("/api/v1/agent-tasks/", json={"project_id": api_env["project"].id})
+    task_id = create.json()["id"]
+    url = f"/api/v1/agent-tasks/{task_id}"
+    state = {"version": 2, "blackboard": {"task_id": task_id, "slices": {}}, "warnings": ["before\0after"]}
+    await persist_checkpoint(factory, task_id, {
+        "agent_id": "orchestrator", "agent_name": "A" * 300, "agent_type": "orchestrator",
+        "checkpoint_type": "phase", "checkpoint_name": "architect_complete", "status": "running", "state_data": state,
+    })
+    checkpoint, = (await client.get(url + "/checkpoints")).json()
+    assert len(checkpoint["agent_name"]) == 255 and checkpoint["checkpoint_type"] == "phase"
+    checkpoint_id = checkpoint["id"]
+    detail = (await client.get(url + "/checkpoints/" + checkpoint_id)).json()
+    assert detail["state_data"]["warnings"] == ["beforeafter"]
+    assert (await load_resume_state(factory, task_id, checkpoint_id))["warnings"] == ["beforeafter"]
+    async with factory() as db:
+        task = await db.get(AgentTask, task_id)
+        task.status, task.tokens_used, task.token_budget = "completed", 9500, 10_000
+        task.error_message = "Token 预算已耗尽"
+        task.completed_at = datetime.now(timezone.utc)
+        task.audit_plan = {**task.audit_plan, "auto_retry_count": 1}
+        await db.commit()
+    execute = AsyncMock()
+    monkeypatch.setattr(agent_tasks, "_execute_agent_task", execute)
+    api_env["set_user"](api_env["other"])
+    assert (await client.post(url + "/resume")).status_code == 403
+    api_env["set_user"](api_env["owner"])
+    assert (await client.post(url + "/resume", json={"checkpoint_id": "missing"})).status_code == 404
+    resp = await client.post(url + "/resume")
+    assert resp.status_code == 200 and resp.json()["token_budget"] == 15_009_500
+    assert (await client.post(url + "/resume")).json()["message"] == "任务已在运行中"
+    execute.assert_awaited_once_with(task_id, resume=True, checkpoint_id=None)
+    for before, body, expected in (
+        ("failed", {"checkpoint_id": checkpoint_id, "token_budget": 0, "timeout_seconds": 120}, None),
+        ("cancelled", {"additional_token_budget": 12_000}, 21_500),
+        ("paused", {"token_budget": 40_000}, 40_000),
+    ):
+        async with factory() as db:
+            task = await db.get(AgentTask, task_id)
+            assert task.status == "running" and task.error_message is task.completed_at is None
+            assert task.audit_plan["auto_retry_count"] == 0 and task.audit_plan["checkpoint_count"] == 1
+            task.status = before
+            await db.commit()
+        assert (await client.post(url + "/resume", json=body)).json()["token_budget"] == expected
+        execute.assert_awaited_with(task_id, resume=True, checkpoint_id=body.get("checkpoint_id"))
+    async with factory() as db:
+        task = await db.get(AgentTask, task_id)
+        assert task.timeout_seconds == 120
+        task.status, task.slices_completed, task.slices_total = "completed", 1, 1
+        task.audit_plan = {**task.audit_plan, "resumable": False}
+        await db.commit()
+    resp = await client.post(url + "/resume")
+    assert resp.status_code == 400 and resp.json()["detail"] == "任务已完整完成，无需断点续跑"
+
+
+@pytest.mark.parametrize(("fault", "attempts"), [
+    (ConnectionError("network down"), 2), (ValueError("invalid config"), 1),
+    (RuntimeError("HTTP 401"), 1), (asyncio.CancelledError(), 1),
+])
+async def test_workspace_auto_retry_bound_and_exclusions(api_env, fault, attempts):
+    from app.services.audit_engine.persistence import run_v2_task_worker
+    client, factory = api_env["client"], api_env["session_factory"]
+    create = await client.post("/api/v1/agent-tasks/", json={"project_id": api_env["project"].id})
+    task_id = create.json()["id"]
+    loader = AsyncMock(side_effect=fault)
+    job = run_v2_task_worker(task_id, factory, workspace_loader=loader)
+    if isinstance(fault, asyncio.CancelledError):
+        with pytest.raises(asyncio.CancelledError):
+            await job
+    else:
+        await job
+    assert loader.await_count == attempts
+    async with factory() as db:
+        task = await db.get(AgentTask, task_id)
+        assert (task.audit_plan or {}).get("auto_retry_count", 0) == attempts - 1
+        assert task.status == ("cancelled" if isinstance(fault, asyncio.CancelledError) else "failed")
+        if task.status == "failed":
+            assert task.error_message == str(fault) and task.audit_plan["resumable"]
+
+
+async def test_worker_resumes_pipeline_once_and_materializes_each_write(api_env, tmp_path, monkeypatch):
+    from app.services.audit_engine import persistence
+    from app.services.audit_engine.agents.orchestrator import AuditOrchestrator
+    from app.services.audit_engine.sandbox import PersistentSandbox
+    from app.services.llm import LLMConfig, LLMProvider
+
+    client, factory = api_env["client"], api_env["session_factory"]
+    task_id = (await client.post("/api/v1/agent-tasks/", json={"project_id": api_env["project"].id})).json()["id"]
+    url = f"/api/v1/agent-tasks/{task_id}"
+    (tmp_path / "main.py").write_text("def review(value):\n    return value\n")
+    roles, hunter_checkpoints = [], []
+
+    async def stream(messages, **kwargs):
+        assignment = json.loads(messages[1]["content"])
+        if "slice" not in assignment:
+            roles.append("architect")
+            name = "submit_artifact"
+            args = {"artifact_type": "architecture_plan", "payload": {"slices": [
+                {"slice_id": "main", "title": "Main", "target_files": ["main.py"], "priority": "P0",
+                 "slice_type": "entrypoint_module"}], "summary": "Reviewed entrypoints.",
+                 "defense_primitives": [], "taint_spec": {}, "entry_points": []}}
+        elif messages[-1]["role"] == "user":
+            roles.append("hunter")
+            name = "blackboard_ops"
+            args = {"action": "record_function_summary", "function_summary": {
+                "symbol_key": "review", "file_path": "main.py", "signature": "review(value)", "taint_propagation": "Identity."}}
+        else:
+            state = await load_resume_state(factory, task_id)
+            assert "review" in state["blackboard"]["function_summaries"]
+            ckpt = state["slice_checkpoints"]["main"]
+            assert ckpt["state"]["tool_calls"] == 1 and ckpt["context"]["messages"][-1]["role"] == "tool"
+            notes = (await client.get(url + "/blackboard")).json()
+            assert any(n["note_key"] == "review" for n in notes)
+            journal = (await client.get(url + "/checkpoints", params={"agent_id": ckpt["agent_id"]})).json()
+            hunter_checkpoints.append(journal[0]["id"])
+            name = "submit_artifact"
+            args = {"artifact_type": "slice_complete", "payload": {"slice_id": "main", "summary": "Reviewed."}}
+        yield {"type": "done", "content": "", "finish_reason": "tool_calls",
+               "tool_calls": [{"id": str(uuid4()), "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}],
+               "usage": {"prompt_tokens": 8, "completion_tokens": 4, "total_tokens": 12}}
+
+    service = SimpleNamespace(config=LLMConfig(LLMProvider.OPENAI, "unused", "gpt-4", max_tokens=128),
+                              chat_completion_stream=stream)
+    monkeypatch.setattr(persistence, "LLMService", lambda user_config: service)
+    monkeypatch.setattr(persistence.LLMFactory, "create_adapter", lambda config: AsyncMock())
+    monkeypatch.setattr(PersistentSandbox, "start", AsyncMock(side_effect=OSError("source index only")))
+    hunt = AuditOrchestrator._hunters
+    calls = []
+    async def interrupt_once(self):
+        calls.append(self.config.resume_state)
+        if len(calls) == 1:
+            raise ConnectionResetError("worker interrupted between phases")
+        await hunt(self)
+    monkeypatch.setattr(AuditOrchestrator, "_hunters", interrupt_once)
+    async with factory() as db:
+        db.add(AgentEvent(task_id=task_id, event_type="task_complete", sequence=50))
+        await db.commit()
+
+    await persistence.run_v2_task_worker(task_id, factory, workspace_loader=AsyncMock(return_value=tmp_path))
+    assert len(calls) == 2 and calls[0] is None and calls[1]["architect_completed"]
+    assert roles == ["architect", "hunter"]
+    old = await load_resume_state(factory, task_id, hunter_checkpoints[0])
+    assert old["slice_checkpoints"]["main"]["state"]["tool_calls"] == 1
+    latest = await load_resume_state(factory, task_id)
+    assert latest["blackboard"]["slices"]["main"]["status"] == "completed" and not latest["slice_checkpoints"]
+    async with factory() as db:
+        task = await db.get(AgentTask, task_id)
+        assert task.status == "completed" and task.security_score == 100 and task.tokens_used == 36
+        assert task.audit_plan["auto_retry_count"] == 1 and not task.audit_plan["resumable"]
+        assert task.audit_plan["checkpoint_count"] == await db.scalar(select(func.count()).select_from(AgentCheckpoint)
+                                                                      .where(AgentCheckpoint.task_id == task_id))
+    events = (await client.get(url + "/events/list", params={"after_sequence": 50})).json()
+    assert events[0]["sequence"] == 51
+    assert sum("任务发生异常中断" in event["message"] for event in events) == 1
+    # Selecting a historical turn must retain a later completed slice and its billed usage.
+    await persistence.run_v2_task_worker(task_id, factory, resume=True, checkpoint_id=hunter_checkpoints[0],
+                                         workspace_loader=AsyncMock(return_value=tmp_path))
+    assert roles == ["architect", "hunter"]
+    async with factory() as db:
+        task = await db.get(AgentTask, task_id)
+        assert task.tokens_used == 36 and task.slices_completed == 1 and task.security_score == 100
+
+
+async def test_startup_recovery_marks_only_orphaned_running_v2_tasks(api_env, monkeypatch):
+    from app.main import recover_interrupted_v2_tasks
+    factory = api_env["session_factory"]
+    async with factory() as db:
+        for key, version, status in (("orphan", "v2", "running"), ("live", "v2", "running"),
+                                     ("legacy", "v1", "running"), ("queued", "v2", "pending")):
+            db.add(AgentTask(id=key, project_id=api_env["project"].id, created_by=api_env["owner"].id,
+                             engine_version=version, status=status))
+        await db.commit()
+        monkeypatch.setitem(agent_tasks._running_asyncio_tasks, "live", asyncio.current_task())
+        await recover_interrupted_v2_tasks(db)
+        orphan = await db.get(AgentTask, "orphan")
+        assert orphan.status == "failed" and orphan.completed_at and "服务重启" in orphan.error_message
+        for key, expected in (("live", "running"), ("legacy", "running"), ("queued", "pending")):
+            assert (await db.get(AgentTask, key)).status == expected
 
 
 async def test_get_project_root_accepts_cancel_check_from_worker(monkeypatch):

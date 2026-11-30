@@ -20,6 +20,16 @@ class ArtifactResult:
 class ArtifactStore:
     def __init__(self, task_dir: Path):
         self.directory = Path(task_dir) / ".audit_artifacts"
+        self.checkpoint_outputs: dict[str, str] | None = None
+
+    def referenced_outputs(self, context: dict) -> dict[str, str]:
+        """Retain shared file handles used by this conversation across workspace teardown."""
+        if not self.checkpoint_outputs:
+            return {}
+        texts = (m.get("content") or "" for m in context["messages"])
+        handles = {key for text in (*texts, *context["artifacts"].values()) if "artifact_id" in text
+                   for key in re.findall(r"\b[a-f0-9]{32}\b", text)}
+        return {key: self.checkpoint_outputs[key] for key in handles if key in self.checkpoint_outputs}
 
     @contextmanager
     def _directory_fd(self, *, create: bool = False):
@@ -51,7 +61,10 @@ class ArtifactStore:
             preview = "".join(output[:1000].splitlines(keepends=True)[:12])
             return ArtifactResult(preview, len(output), lines, artifact_id)
 
-        return await asyncio.to_thread(store)
+        result = await asyncio.to_thread(store)
+        if result.artifact_id and self.checkpoint_outputs is not None:
+            self.checkpoint_outputs[result.artifact_id] = output
+        return result
 
     async def read_artifact(
         self, artifact_id: str, offset_lines: int = 0, limit_lines: int = 120
@@ -61,6 +74,8 @@ class ArtifactStore:
             raise ValueError("Invalid artifact ID")
         if offset_lines < 0 or limit_lines < 0:
             raise ValueError("Artifact offsets and limits must be nonnegative")
+        if self.checkpoint_outputs and artifact_id in self.checkpoint_outputs:
+            return "".join(self.checkpoint_outputs[artifact_id].splitlines(keepends=True)[offset_lines:offset_lines + limit_lines])
 
         def read() -> str:
             with self._directory_fd() as directory:

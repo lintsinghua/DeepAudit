@@ -37,6 +37,10 @@ class AuditPipelineConfig(BaseModel):
     token_budget: int | None = Field(None, ge=0)
     timeout_seconds: float = Field(1800, gt=0, allow_inf_nan=False)
     agent_timeout_seconds: float = Field(300, gt=0, allow_inf_nan=False)
+    resume_state: dict | None = None
+    max_auto_retries: int = Field(1, ge=0, le=3)
+    raise_on_error: bool = False
+    automatic_resume: bool = False
 
 
 class AgentTreeNodeRecord(BaseModel):
@@ -88,6 +92,7 @@ class AuditPipelineResult(BaseModel):
 
 
 StateSync = Callable[[AuditPipelineResult], Awaitable[None]]
+CheckpointSaver = Callable[[dict], Awaitable[None]]
 
 
 async def run_standalone_audit(
@@ -97,6 +102,7 @@ async def run_standalone_audit(
     event_bus: TaskEventBus | None = None,
     cancel_event: asyncio.Event | None = None,
     on_state_sync: StateSync | None = None,
+    on_checkpoint: CheckpointSaver | None = None,
 ) -> AuditPipelineResult:
     """Await on_state_sync(snapshot) at each phase boundary and after resource teardown.
 
@@ -111,4 +117,5 @@ async def run_standalone_audit(
         event_bus=event_bus,
         cancel_event=cancel_event,
         on_state_sync=on_state_sync,
+        on_checkpoint=on_checkpoint,
     ).run()

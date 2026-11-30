@@ -60,6 +60,7 @@ async function readPages<T extends { id: string }>(fetchPage: (skip: number, lim
 type TraceMode = "loading" | "live" | "history";
 export type TraceConnection = "loading" | "connecting" | "live" | "history" | "retrying" | "error";
 const terminalEvents = new Set(["task_complete", "task_cancel", "task_error", "task_end"]);
+const liveDeltas = new Set(["reasoning_delta", "thinking_delta"]);
 
 function useTrace(taskId: string, mode: TraceMode, onChanges: (types: Set<string>) => void) {
   const [trace, dispatch] = useReducer(reduceTrace, undefined, emptyTrace);
@@ -81,8 +82,12 @@ function useTrace(taskId: string, mode: TraceMode, onChanges: (types: Set<string
 
     const append = (page: TraceEvent[]) => {
       if (!page.length) return;
-      for (const event of page) cursor.current = Math.max(cursor.current, event.sequence ?? 0);
-      dispatch(page);
+      // Deltas can disappear on a process crash. Only journaled events advance the replay cursor.
+      dispatch(page.map(event => {
+        if (liveDeltas.has(event.event_type || event.type || "")) return { ...event, sequence: undefined };
+        cursor.current = Math.max(cursor.current, event.sequence ?? 0);
+        return event;
+      }));
     };
     const flush = () => { append(events); events = []; renderTimer = undefined; };
     const invalidate = () => { onChanges(changes); changes.clear(); changeTimer = undefined; };
@@ -118,6 +123,7 @@ function useTrace(taskId: string, mode: TraceMode, onChanges: (types: Set<string
           delay = 1000;
           const type = event.event_type || event.type || "";
           if (type === "timeout") break;
+          if (event.sequence && event.sequence <= received && type !== "task_end") continue;
           if (event.sequence && event.sequence > received + 1) {
             clearTimeout(renderTimer);
             flush();
@@ -159,6 +165,7 @@ function useTrace(taskId: string, mode: TraceMode, onChanges: (types: Set<string
       clearTimeout(reconnect);
       clearTimeout(renderTimer);
       clearTimeout(changeTimer);
+      flush();
     };
   }, [taskId, mode, attempt, onChanges]);
   return { rows: trace.rows, connection, error, retry };
@@ -183,7 +190,7 @@ export function useAgentAuditState(taskId: string) {
   const refreshSlices = slices.refresh, refreshSignals = signals.refresh, refreshNotes = blackboard.refresh;
 
   const onChanges = useCallback((types: Set<string>) => {
-    // The worker synchronizes the board, findings and tree before entering the next phase.
+    // Slice and review checkpoints also update their materialized workbench data.
     const snapshot = types.has("phase_start") || [...types].some(type => terminalEvents.has(type));
     const finding = [...types].some(type => type.startsWith("finding"));
     if (snapshot || finding) refreshFindings();

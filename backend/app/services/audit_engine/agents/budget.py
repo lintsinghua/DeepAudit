@@ -19,6 +19,21 @@ class AuditTokenBudget(TokenBudget):
         self.changed = asyncio.Event()
         self.cost_known = True
 
+    def snapshot(self) -> dict:
+        return {**super().snapshot(), "cost_known": self.cost_known}
+
+    def restore(self, snapshot: dict, *, allow_cap_increase: bool = False) -> None:
+        super().restore(snapshot, allow_cap_increase=allow_cap_increase)
+        self.cost_known &= snapshot.get("cost_known", True)
+
+    def account_interrupted_calls(self) -> None:
+        # After process loss no live provider request can settle these reservations.
+        # Keep their estimated usage billed, as the gateway does on a broken stream.
+        for call in self._calls.values():
+            if not call.settled:
+                call.settled = True
+                self.cost_known = False
+
     def check(self):
         if not self.in_flight:
             super().check()

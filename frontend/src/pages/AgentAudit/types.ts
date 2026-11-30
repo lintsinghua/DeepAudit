@@ -77,6 +77,9 @@ export interface HeaderProps {
   task: AgentTask | null;
   isRunning: boolean;
   isCancelling: boolean;
+  canResume: boolean;
+  isResuming: boolean;
+  onResume: () => void;
   onCancel: () => void;
   onExport: () => void;
   onNewAudit: () => void;

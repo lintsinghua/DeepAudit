@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { matchRoutes, MemoryRouter, Route, Routes } from "react-router-dom";
+import routes from "@/app/routes";
 import * as api from "@/shared/api/agentTasks";
 import { finding, task, treeNodes } from "./fixtures";
 import AgentAuditPage from "../index";
+import { useAgentAuditState } from "../hooks/useAgentAuditState";
 import { EvidenceChainViewer } from "../components/FindingsPanel";
 import { elapsedTime, findingGroup, isV2Task, locationLabel, orderedEvidence, percent, tierLabel, verdictLabel } from "../workbench";
 
@@ -12,7 +14,7 @@ vi.mock("@/shared/api/agentTasks", async importOriginal => ({
   ...await importOriginal<typeof api>(),
   getAgentTask: vi.fn(), getAgentFindings: vi.fn(), getAgentTree: vi.fn(), getAgentSlices: vi.fn(),
   getAgentBlackboard: vi.fn(), getAgentSignals: vi.fn(), getAgentEvents: vi.fn(), updateAgentFinding: vi.fn(),
-  streamAgentEvents: vi.fn(),
+  streamAgentEvents: vi.fn(), resumeAgentTask: vi.fn(),
 }));
 afterEach(cleanup);
 
@@ -91,7 +93,13 @@ describe("workbench route", () => {
     vi.mocked(api.getAgentBlackboard).mockResolvedValue([]);
   });
 
-  it.each(["completed", "running"])("renders historical %s findings, tree and events read-only without querying v2 collections", async status => {
+  it("matches the audit landing page and task links using the application routes", () => {
+    for (const path of ["/agent-audit", "/agent-audit/task"]) {
+      expect(matchRoutes(routes, path)?.[0].route.element).toEqual(<AgentAuditPage />);
+    }
+  });
+
+  it.each(["completed", "running", "failed"])("renders historical %s findings, tree and events read-only without querying v2 collections", async status => {
     vi.mocked(api.getAgentTask).mockResolvedValue(task({ engine_version: "v1", status }));
     vi.mocked(api.getAgentEvents).mockResolvedValue([{
       id: "history", task_id: "task", event_type: "phase_start", phase: null, sequence: 1, message: "历史执行事件",
@@ -112,6 +120,7 @@ describe("workbench route", () => {
     expect(api.getAgentBlackboard).not.toHaveBeenCalled();
     expect(api.getAgentSignals).not.toHaveBeenCalled();
     expect(api.streamAgentEvents).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "断点续跑" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: /Review Agent/ }));
     expect(screen.getByRole("tab", { name: "实时执行流" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByLabelText("按 Agent 筛选")).toHaveValue("one");
@@ -127,6 +136,71 @@ describe("workbench route", () => {
     expect(screen.queryByText("历史执行事件")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "清除筛选" }));
     expect(screen.getByLabelText("按 Agent 筛选")).toHaveValue("");
+  });
+
+  it.each(["failed", "cancelled", "paused", "completed"])("offers checkpoint resume for an incomplete v2 %s task", async status => {
+    vi.mocked(api.getAgentTask).mockResolvedValue(task({ status, slices_completed: status === "completed" ? 0 : 4 }));
+    renderTask();
+    expect(await screen.findByRole("button", { name: "断点续跑" })).toBeEnabled();
+  });
+
+  it("offers resume after a failed slice on a partially completed task", async () => {
+    vi.mocked(api.getAgentSlices).mockResolvedValue([{
+      id: "s", task_id: "task", slice_key: "s", slice_type: "entrypoint_module", title: "Slice", priority: "P1",
+      target_files: [], entry_points: [], signal_ids: [], status: "failed", assigned_agent_id: null,
+      findings_count: 0, duration_ms: 0,
+    }]);
+    renderTask();
+    expect(await screen.findByRole("button", { name: "断点续跑" })).toBeEnabled();
+  });
+
+  it("returns from history to live at the last durable sequence after a manual resume", async () => {
+    vi.mocked(api.getAgentTask).mockResolvedValue(task({ status: "failed" }));
+    vi.mocked(api.getAgentEvents).mockResolvedValueOnce([recorded(9, "原有记录")]).mockResolvedValue([]);
+    vi.mocked(api.resumeAgentTask).mockImplementation(async () => {
+      vi.mocked(api.getAgentTask).mockResolvedValue(task({ status: "running", completed_at: null }));
+      return { message: "ok", task_id: "task" };
+    });
+    vi.mocked(api.streamAgentEvents).mockImplementation(async function* (_id, _cursor, signal, onOpen) {
+      onOpen?.();
+      yield recorded(9, "原有记录");
+      yield recorded(10, "恢复后的记录");
+      await new Promise(resolve => signal?.addEventListener("abort", resolve, { once: true }));
+    });
+    renderTask();
+    expect(await screen.findByText("原有记录")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "断点续跑" }));
+    expect(await screen.findByText("恢复后的记录")).toBeVisible();
+    expect(api.resumeAgentTask).toHaveBeenCalledWith("task");
+    expect(api.streamAgentEvents).toHaveBeenCalledWith("task", 9, expect.any(AbortSignal), expect.any(Function));
+    expect(screen.getAllByText("原有记录")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "断点续跑" })).toBeNull();
+  });
+
+  it("recovers from a process crash after a live-only delta", async () => {
+    vi.mocked(api.getAgentTask).mockResolvedValue(task({ status: "running" }));
+    const cursors: (number | undefined)[] = [];
+    vi.mocked(api.streamAgentEvents).mockImplementation(async function* (_id, cursor, signal, onOpen) {
+      cursors.push(cursor);
+      onOpen?.();
+      if (cursors.length === 1) {
+        yield recorded(1, "已保存");
+        yield recorded(2, "进行中", { event_type: "thinking_delta" });
+      } else {
+        yield recorded(2, "从检查点继续");
+      }
+      await new Promise(resolve => signal?.addEventListener("abort", resolve, { once: true }));
+    });
+    const { result } = renderHook(() => useAgentAuditState("task"));
+    await waitFor(() => expect(result.current.trace.rows).toHaveLength(2));
+    vi.mocked(api.getAgentTask).mockResolvedValue(task({ status: "failed" }));
+    await act(async () => { result.current.task.refresh(); });
+    await waitFor(() => expect(result.current.trace.connection).toBe("history"));
+    vi.mocked(api.getAgentTask).mockResolvedValue(task({ status: "running" }));
+    await act(async () => { result.current.task.refresh(); });
+    await waitFor(() => expect(result.current.trace.rows).toHaveLength(3));
+    expect(cursors).toEqual([0, 1]);
+    expect(result.current.trace.rows[2]).toMatchObject({ text: "从检查点继续" });
   });
 
   it("loads rejected findings, shows measured coverage, and persists a human disposition", async () => {

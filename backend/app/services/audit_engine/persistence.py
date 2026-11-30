@@ -7,15 +7,17 @@ import json
 import logging
 import os
 from collections.abc import Callable
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 from uuid import uuid4
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 
 from app.api.v1.endpoints.config import SENSITIVE_LLM_FIELDS, SENSITIVE_OTHER_FIELDS, decrypt_config
 from app.models.agent_task import (
+    AgentCheckpoint,
     AgentEvent,
     AgentFinding,
     AgentTask,
@@ -33,8 +35,11 @@ from app.models.user_config import UserConfig
 from app.services.llm import LLMService
 from app.services.llm.factory import LLMFactory
 
-from .pipeline import AuditPipelineConfig, AuditPipelineResult, run_standalone_audit
+from .agents.budget import AuditTokenBudget
+from .blackboard import models as board_models
+from .pipeline import AgentTreeNodeRecord, AuditPipelineConfig, AuditPipelineResult, run_standalone_audit
 from .runtime import RuntimeEvent, TaskEventBus
+from .runtime.gateway import is_recoverable_error
 from .workspace_loader import cleanup_workspace, load_project_workspace
 
 logger = logging.getLogger(__name__)
@@ -43,6 +48,28 @@ logger = logging.getLogger(__name__)
 _running_asyncio_tasks: dict[str, asyncio.Task] = {}
 _task_buses: dict[str, TaskEventBus] = {}
 _cancel_events: dict[str, asyncio.Event] = {}
+_process_nonce = uuid4().int >> 65
+
+
+def worker_instance_id() -> int:
+    return _process_nonce ^ os.getpid()
+
+
+@asynccontextmanager
+async def worker_presence(db):
+    """A session lock lets startup distinguish live PostgreSQL workers from crashed ones."""
+    if db.get_bind().dialect.name != "postgresql":
+        yield
+        return
+    key = worker_instance_id()
+    async with db.bind.connect() as connection:
+        await connection.scalar(select(func.pg_advisory_lock(key)))
+        await connection.commit()
+        try:
+            yield
+        finally:
+            await connection.scalar(select(func.pg_advisory_unlock(key)))
+            await connection.commit()
 
 _LIVE_ONLY_EVENTS = {"thinking_delta", "reasoning_delta"}
 _TERMINAL_EVENTS = {"task_complete", "task_cancel", "task_error", "task_end"}
@@ -157,6 +184,78 @@ def _clamp(value: Optional[str], limit: int) -> Optional[str]:
     return cleaned[:limit] if len(cleaned) > limit else cleaned
 
 
+def _add_checkpoint(db, task: AgentTask, record: dict) -> None:
+    db.add(AgentCheckpoint(
+        task_id=task.id, agent_id=_clamp(record["agent_id"], 50),
+        agent_name=_clamp(record["agent_name"], 255), agent_type=_clamp(record["agent_type"], 50),
+        parent_agent_id=_clamp(record.get("parent_agent_id"), 50), iteration=record.get("iteration", 0),
+        status=_clamp(record["status"], 30), total_tokens=record.get("total_tokens", 0),
+        tool_calls=record.get("tool_calls", 0), findings_count=record.get("findings_count", 0),
+        checkpoint_type=_clamp(record.get("checkpoint_type", "auto"), 30),
+        checkpoint_name=_clamp(record.get("checkpoint_name"), 255),
+        state_data=json.dumps(_clean_pg_value(record["state_data"]), ensure_ascii=False, allow_nan=False),
+        checkpoint_metadata=_clean_pg_value(record.get("metadata")), created_at=datetime.now(timezone.utc),
+    ))
+    plan = task.audit_plan or {}
+    task.audit_plan = {**plan, "auto_retry_count": plan.get("auto_retry_count", 0),
+                       "checkpoint_count": plan.get("checkpoint_count", 0) + 1,
+                       "resumable": record["agent_id"] != "orchestrator" or record["status"] != "completed"}
+
+
+def _write_node(db, task_id, node: AgentTreeNodeRecord, row, slice_id):
+    if row is None:
+        row = AgentTreeNode(task_id=task_id, agent_id=_clamp(node.agent_id, 50))
+        db.add(row)
+    row.agent_name = _clamp(node.name, 255)
+    row.agent_type = row.role = _clamp(node.role, 50)
+    row.parent_agent_id = _clamp(node.parent_agent_id, 50)
+    row.depth, row.slice_id = node.depth, slice_id
+    row.status = _clamp(node.status, 30)
+    row.result_summary = _clean_pg_value(node.result_summary)
+    row.findings_count, row.iterations = node.findings_count, node.iterations
+    row.tool_calls, row.tokens_used, row.duration_ms = node.tool_calls, node.tokens_used, node.duration_ms
+    row.checkpoint_state = _clean_pg_value(node.checkpoint_state)
+
+
+def _checkpoint_node(record: dict) -> AgentTreeNodeRecord:
+    state = record["state_data"]
+    meta = record.get("metadata") or {}
+    return AgentTreeNodeRecord(
+        agent_id=record["agent_id"], name=record["agent_name"], role=record["agent_type"],
+        parent_agent_id=record.get("parent_agent_id"), slice_id=state.get("slice_id") or meta.get("slice_id"),
+        depth=meta.get("depth", 1), status=record["status"], iterations=record.get("iteration", 0),
+        tool_calls=record.get("tool_calls", 0), tokens_used=record.get("total_tokens", 0),
+        findings_count=record.get("findings_count", 0), duration_ms=state.get("state", {}).get("duration_ms", 0),
+        result_summary=state.get("state", {}).get("error") or state.get("state", {}).get("final_text", ""),
+        checkpoint_state=state,
+    )
+
+
+async def persist_checkpoint(session_factory, task_id: str, record: dict, *, snapshot=None) -> None:
+    """Commit the journal and its materialized state together."""
+    if snapshot is not None:
+        await sync_pipeline_state(session_factory, task_id, snapshot, checkpoint=record)
+        return
+    async with session_factory() as db:
+        task = await db.get(AgentTask, task_id, with_for_update=True)
+        if task is None:
+            return
+        _add_checkpoint(db, task, record)
+        if record["agent_id"] != "orchestrator":
+            node = _checkpoint_node(record)
+            row = await db.scalar(select(AgentTreeNode).where(
+                AgentTreeNode.task_id == task_id, AgentTreeNode.agent_id == _clamp(node.agent_id, 50)))
+            slice_row = await db.scalar(select(AuditSlice).where(
+                AuditSlice.task_id == task_id, AuditSlice.slice_key == node.slice_id)) if node.slice_id else None
+            if slice_row and node.status == "running" and slice_row.status != "completed":
+                slice_row.status, slice_row.assigned_agent_id = "running", node.agent_id
+            _write_node(db, task_id, node, row, slice_row.id if slice_row else None)
+            if usage := record.get("task_usage"):
+                task.tokens_used, task.tokens_prompt = usage["total_tokens"], usage["prompt_tokens"]
+                task.tokens_completion, task.tokens_cached = usage["completion_tokens"], usage["cached_tokens"]
+        await db.commit()
+
+
 async def persist_runtime_event(session_factory: Callable, event: RuntimeEvent) -> None:
     """Persist durable runtime events to agent_events (skipping high-volume token deltas)."""
     if event.event_type in _LIVE_ONLY_EVENTS:
@@ -189,11 +288,11 @@ async def persist_runtime_event(session_factory: Callable, event: RuntimeEvent) 
 
 
 async def sync_pipeline_state(
-    session_factory: Callable, task_id: str, snapshot: AuditPipelineResult
+    session_factory: Callable, task_id: str, snapshot: AuditPipelineResult, *, checkpoint: dict | None = None
 ) -> None:
     """Synchronize an AuditPipelineResult phase snapshot into PostgreSQL tables."""
     async with session_factory() as db:
-        task = await db.get(AgentTask, task_id)
+        task = await db.get(AgentTask, task_id, with_for_update=True)
         if task is None:
             return
 
@@ -233,6 +332,12 @@ async def sync_pipeline_state(
             if s.status == "completed" and row.completed_at is None:
                 row.completed_at = datetime.now(timezone.utc)
             slice_id_map[s.slice_id] = row.id
+        # The planner can merge provisional Architect slices after their first durable write.
+        current_slice_ids = set(slice_id_map.values())
+        obsolete = [row.id for row in existing_slices.values()
+                    if row.status == "pending" and row.id not in current_slice_ids]
+        if obsolete:
+            await db.execute(delete(AuditSlice).where(AuditSlice.id.in_(obsolete)))
 
         # 2. Upsert SAST signals and maintain signal_id -> DB UUID map
         existing_signals = {
@@ -418,31 +523,7 @@ async def sync_pipeline_state(
         }
         for node in snapshot.agent_nodes:
             aid = _clamp(node.agent_id, 50) or node.agent_id[:50]
-            row = existing_nodes.get(aid)
-            if row is None:
-                row = AgentTreeNode(
-                    id=str(uuid4()),
-                    task_id=task_id,
-                    agent_id=aid,
-                    agent_name=_clamp(node.name, 255) or aid,
-                    agent_type=_clamp(node.role, 50) or "agent",
-                )
-                db.add(row)
-                existing_nodes[aid] = row
-            row.agent_name = _clamp(node.name, 255) or aid
-            row.agent_type = _clamp(node.role, 50) or "agent"
-            row.role = _clamp(node.role, 50)
-            row.parent_agent_id = _clamp(node.parent_agent_id, 50)
-            row.depth = node.depth
-            row.slice_id = slice_id_map.get(node.slice_id) if node.slice_id else None
-            row.status = _clamp(node.status, 30) or "running"
-            row.result_summary = _clean_pg_value(node.result_summary)
-            row.findings_count = node.findings_count
-            row.iterations = node.iterations
-            row.tool_calls = node.tool_calls
-            row.tokens_used = node.tokens_used
-            row.duration_ms = node.duration_ms
-            row.checkpoint_state = _clean_pg_value(node.checkpoint_state)
+            _write_node(db, task_id, node, existing_nodes.get(aid), slice_id_map.get(node.slice_id))
 
         # 6. Update AgentTask aggregates
         active_findings = [
@@ -459,12 +540,12 @@ async def sync_pipeline_state(
         task.status = _STATUS_MAP.get(snapshot.status, AgentTaskStatus.RUNNING)
         task.current_phase = snapshot.phase
         task.current_step = f"阶段: {snapshot.phase}"
-        task.repo_stats = snapshot.repo_stats
+        task.repo_stats = _clean_pg_value(snapshot.repo_stats)
         task.attack_surface_summary = {
             "languages": (snapshot.repo_stats or {}).get("languages", {}),
             "entrypoints_count": sum(len(s.entry_points) for s in snapshot.slices),
             "defenses_count": len(defenses_map),
-            "warnings": list(snapshot.warnings),
+            "warnings": _clean_pg_value(list(snapshot.warnings)),
         }
         task.total_files = int((snapshot.repo_stats or {}).get("total_files", 0) or 0)
         task.indexed_files = task.total_files
@@ -497,14 +578,18 @@ async def sync_pipeline_state(
         else:
             task.security_score = None
         if snapshot.error:
-            task.error_message = snapshot.error
+            task.error_message = _clean_pg_value(snapshot.error)
         elif snapshot.status == "budget_exhausted":
             budget_cap = f" / {task.token_budget:,}" if task.token_budget else ""
             task.error_message = (
                 f"Token 预算已耗尽（已消耗 {task.tokens_used:,}{budget_cap}），"
                 f"已完成 {task.slices_completed}/{task.slices_total} 个切片；"
-                "建议在新建审计时提高 Token 预算后重试。"
+                "可点击断点续跑继续审计。"
             )
+        elif snapshot.status == "partial":
+            task.error_message = "审计尚未完整完成，可点击断点续跑继续审计。"
+        else:
+            task.error_message = None
         if task.status in {
             AgentTaskStatus.COMPLETED,
             AgentTaskStatus.FAILED,
@@ -512,7 +597,165 @@ async def sync_pipeline_state(
         } and task.completed_at is None:
             task.completed_at = datetime.now(timezone.utc)
 
+        if checkpoint is not None:
+            _add_checkpoint(db, task, checkpoint)
         await db.commit()
+
+
+async def _state_from_tables(db, task: AgentTask) -> dict:
+    """Recover the original blackboard identities from pre-journal v2 rows."""
+    async def rows(model):
+        return (await db.scalars(select(model).where(model.task_id == task.id))).all()
+
+    def fields(row, model):
+        return {name: getattr(row, name) for name in model.model_fields if getattr(row, name, None) is not None}
+
+    slices = await rows(AuditSlice)
+    signals = await rows(AuditSastSignal)
+    findings = await rows(AgentFinding)
+    slice_keys = {s.id: s.slice_key for s in slices}
+    assigned_slices = {s.assigned_agent_id: s.slice_key for s in slices if s.assigned_agent_id}
+    signal_keys = {s.id: (s.raw_metadata or {}).get("signal_id", s.id) for s in signals}
+    finding_keys = {f.id: (f.finding_metadata or {}).get("candidate_id", f.id) for f in findings}
+    board = {
+        "task_id": task.id, "slices": {}, "signals": {}, "findings": {}, "defense_primitives": {},
+        "function_summaries": {}, "custom_rules": [], "entry_points": [],
+    }
+    for s in slices:
+        board["slices"][s.slice_key] = {**fields(s, board_models.AuditSlice), "slice_id": s.slice_key}
+    board["entry_points"] = list(dict.fromkeys(p for s in slices for p in s.entry_points or []))
+    for s in signals:
+        key = signal_keys[s.id]
+        board["signals"][key] = {
+            **fields(s, board_models.SastSignal), "signal_id": key, "cluster_key": s.cluster_key or s.rule_id,
+            "line_start": s.line_start or 1, "line_end": s.line_end or s.line_start or 1,
+            "linked_finding_id": (s.raw_metadata or {}).get("linked_candidate_id") or finding_keys.get(s.linked_finding_id),
+        }
+    for f in findings:
+        key = finding_keys[f.id]
+        meta = f.finding_metadata or {}
+        board["findings"][key] = {
+            **fields(f, board_models.CandidateFinding), "finding_id": key, "author_agent_id": meta.get("author_agent_id") or "hunter",
+            "slice_id": slice_keys.get(f.slice_id), "signal_id": signal_keys.get(f.signal_id),
+            "summary": f.description or "", "symbol_name": f.function_name, "remediation_guide": f.suggestion,
+            "fix_diff": f.fix_code, "verification_status": "confirmed" if f.is_verified else meta.get("verification_status"),
+            "hard_gate_errors": meta.get("hard_gate_errors", []), "poc_script": f.poc_code,
+            "reproduction_steps": f.poc_steps or [],
+        }
+    for n in await rows(AuditBlackboardNote):
+        if n.note_type == "defense":
+            board["defense_primitives"][n.note_key] = n.payload
+        elif n.note_type == "function_summary":
+            board["function_summaries"][n.note_key] = n.payload
+        elif n.note_type == "custom_rule":
+            board["custom_rules"].append({"author_agent_id": n.author_agent_id, "payload": n.payload})
+        elif n.note_type == "taint_spec":
+            board["taint_spec"] = n.payload
+
+    nodes, slice_checkpoints = {}, {}
+    budget = AuditTokenBudget(task.token_budget)
+    budget.cost_known = not task.tokens_used or task.estimated_cost_usd is not None
+    for n in await rows(AgentTreeNode):
+        ckpt = n.checkpoint_state or {}
+        key = slice_keys.get(n.slice_id) or ckpt.get("slice_id") or assigned_slices.get(n.agent_id)
+        values = fields(n, AgentTreeNodeRecord)
+        values.update(role=n.role or n.agent_type, name=n.agent_name, slice_id=key, checkpoint_state=ckpt)
+        nodes[n.agent_id] = AgentTreeNodeRecord(**values).model_dump()
+        if ckpt.get("version") == 1 and ckpt.get("state"):
+            if ckpt.get("budget"):
+                budget.restore(ckpt["budget"], allow_cap_increase=True)
+            if key and n.status != "completed" and board["slices"].get(key, {}).get("status") != "completed":
+                slice_checkpoints[key] = {**ckpt, "status": n.status, "slice_id": key}
+    # Older workers sometimes stored aggregate usage only. Add only the unrepresented spend.
+    used = budget.usage
+    missing = (task.tokens_used or 0) - used.total_tokens
+    ledger = budget.snapshot()
+    if missing > 0:
+        ledger["calls"]["legacy-usage"] = {"agent_id": "orchestrator", "settled": True, "usage": {
+            "total_tokens": missing, "prompt_tokens": max(0, (task.tokens_prompt or 0) - used.prompt_tokens),
+            "completion_tokens": max(0, (task.tokens_completion or 0) - used.completion_tokens),
+            "cached_tokens": max(0, (task.tokens_cached or 0) - used.cached_tokens),
+            "cost_usd": max(0, (task.estimated_cost_usd or 0) - used.cost_usd),
+        }}
+    return {
+        "version": 2, "phase": task.current_phase or "baseline", "status": task.status,
+        "blackboard": board, "repo_stats": task.repo_stats or {},
+        "p0_signals": sorted({key for s in slices if s.priority == "P0" for key in s.signal_ids or []}),
+        "warnings": (task.attack_surface_summary or {}).get("warnings", []), "nodes": nodes,
+        "budget": ledger, "slice_checkpoints": slice_checkpoints,
+        "baseline_completed": bool(slices or signals or "baseline_sast" in (task.repo_stats or {})),
+        "architect_completed": bool(slices),
+    }
+
+
+async def load_resume_state(session_factory, task_id: str, checkpoint_id: str | None = None) -> dict | None:
+    async with session_factory() as db:
+        task = await db.get(AgentTask, task_id)
+        if task is None or task.engine_version != "v2":
+            return None
+        scope = [AgentCheckpoint.task_id == task_id]
+        selected = None
+        if checkpoint_id is not None:
+            selected = await db.get(AgentCheckpoint, checkpoint_id)
+            if selected is None or selected.task_id != task_id:
+                return None
+            scope.append(AgentCheckpoint.created_at <= selected.created_at)
+        newest = AgentCheckpoint.created_at.desc(), AgentCheckpoint.id.desc()
+        root = selected
+        if root is None or root.agent_id != "orchestrator":
+            root = await db.scalar(select(AgentCheckpoint).where(*scope, AgentCheckpoint.agent_id == "orchestrator")
+                                   .order_by(*newest).limit(1))
+        if root:
+            state = json.loads(root.state_data)
+            scope.append(AgentCheckpoint.created_at > root.created_at)
+        else:
+            state = await _state_from_tables(db, task)
+
+        # A crash may interrupt a slice after a tool write but before its phase/slice checkpoint.
+        scope.append(AgentCheckpoint.agent_id != "orchestrator")
+        last_write = await db.scalar(select(AgentCheckpoint.checkpoint_metadata).where(
+            *scope, AgentCheckpoint.checkpoint_type == "write_result").order_by(*newest).limit(1))
+        if last_write and "blackboard" in last_write:
+            state["blackboard"] = last_write["blackboard"]
+        ranked = select(AgentCheckpoint.id, func.row_number().over(
+            partition_by=AgentCheckpoint.agent_id, order_by=newest).label("rank")).where(*scope).subquery()
+        latest = await db.scalars(select(AgentCheckpoint).join(ranked, ranked.c.id == AgentCheckpoint.id)
+                                  .where(ranked.c.rank == 1).order_by(AgentCheckpoint.created_at))
+        budget = AuditTokenBudget(task.token_budget)
+        if state.get("budget"):
+            budget.restore(state["budget"], allow_cap_increase=True)
+        slice_checkpoints = state.setdefault("slice_checkpoints", {})
+        for row in latest:
+            ckpt = json.loads(row.state_data)
+            node = _checkpoint_node({**row.to_dict(), "metadata": row.checkpoint_metadata, "state_data": ckpt})
+            state.setdefault("nodes", {})[node.agent_id] = node.model_dump()
+            if ckpt.get("budget"):
+                budget.restore(ckpt["budget"], allow_cap_increase=True)
+            if node.slice_id and row.status != "completed":
+                slice_checkpoints[node.slice_id] = ckpt
+        for key, item in state.get("blackboard", {}).get("slices", {}).items():
+            if item["status"] == "completed":
+                slice_checkpoints.pop(key, None)
+        state["budget"] = budget.snapshot()
+        return state
+
+
+def _keep_committed_progress(selected: dict, latest: dict) -> dict:
+    """Use the selected conversation where work is outstanding, keeping later writes and charges."""
+    for aid, saved in selected.get("nodes", {}).items():
+        current = latest["nodes"].get(aid)
+        ckpt = saved.get("checkpoint_state") or {}
+        if not current or ckpt.get("version") != 1 or current["status"] == "completed":
+            continue
+        # Never rewind across a completed tool call or an unresolved write intent.
+        current_state = current["checkpoint_state"].get("state", {})
+        if current["tool_calls"] > saved["tool_calls"] or current_state.get("in_flight_write"):
+            continue
+        latest["nodes"][aid] = saved
+        key = saved.get("slice_id")
+        if key in latest["slice_checkpoints"]:
+            latest["slice_checkpoints"][key] = ckpt
+    return latest
 
 
 async def _load_user_config_bundle(session_factory: Callable, user_id: Optional[str]) -> dict[str, Any]:
@@ -539,6 +782,8 @@ async def run_v2_task_worker(
     session_factory: Callable,
     *,
     workspace_loader: Callable = load_project_workspace,
+    resume: bool = False,
+    checkpoint_id: str | None = None,
 ) -> None:
     """Execute one v2 AgentTask end-to-end with DB synchronization and guaranteed cleanup."""
     cancel_event = _cancel_events.setdefault(task_id, asyncio.Event())
@@ -546,7 +791,9 @@ async def run_v2_task_worker(
     async def sink(event: RuntimeEvent) -> None:
         await persist_runtime_event(session_factory, event)
 
-    bus = TaskEventBus(task_id, sink=sink)
+    async with session_factory() as db:
+        last_sequence = await db.scalar(select(func.max(AgentEvent.sequence)).where(AgentEvent.task_id == task_id))
+    bus = TaskEventBus(task_id, sink=sink, initial_sequence=last_sequence or 0)
     _task_buses[task_id] = bus
 
     adapter = None
@@ -555,6 +802,8 @@ async def run_v2_task_worker(
             task = await db.get(AgentTask, task_id)
             if task is None:
                 return
+            if task.status == AgentTaskStatus.CANCELLED or cancel_event.is_set():
+                raise asyncio.CancelledError
             project = await db.get(Project, task.project_id)
             if project is None:
                 task.status = AgentTaskStatus.FAILED
@@ -564,7 +813,10 @@ async def run_v2_task_worker(
                 return
             task.status = AgentTaskStatus.RUNNING
             task.current_phase = "baseline"
-            task.started_at = datetime.now(timezone.utc)
+            task.started_at = task.started_at or datetime.now(timezone.utc)
+            auto_retry_count = (task.audit_plan or {}).get("auto_retry_count", 0)
+            task.audit_plan = {**(task.audit_plan or {}), "worker_instance": worker_instance_id(),
+                               "auto_retry_count": auto_retry_count}
             await db.commit()
 
             task_meta = {
@@ -583,42 +835,77 @@ async def run_v2_task_worker(
         user_bundle = await _load_user_config_bundle(session_factory, task_meta["created_by"])
         other_cfg = user_bundle.get("otherConfig", {})
 
-        project_root = await workspace_loader(
-            project,
-            task_id,
-            branch_name=task_meta["branch_name"],
-            github_token=other_cfg.get("githubToken") or os.environ.get("GITHUB_TOKEN"),
-            gitlab_token=other_cfg.get("gitlabToken") or os.environ.get("GITLAB_TOKEN"),
-            gitea_token=other_cfg.get("giteaToken") or os.environ.get("GITEA_TOKEN"),
-            cancel_check=cancel_event.is_set,
-        )
-
-        llm_service = LLMService(user_config=user_bundle)
-        adapter = LLMFactory.create_adapter(llm_service.config)
-
-        pipeline_cfg = AuditPipelineConfig(
-            project_root=Path(project_root),
-            task_id=task_id,
-            audit_profile=task_meta["audit_profile"],
-            engine_mode=task_meta["engine_mode"],
-            use_sandbox=True,
-            enable_verifier=True,
-            verification_level=task_meta["verification_level"],
-            max_concurrency=max(1, int(task_meta["max_concurrency"])),
-            token_budget=task_meta["token_budget"],
-            timeout_seconds=float(task_meta["timeout_seconds"]),
-        )
-
+        # The orchestrator serializes each state sync with its journal callback. Commit
+        # both in one transaction, so a resumed tool result always has its board writes.
+        pending_snapshot = None
         async def on_sync(snapshot: AuditPipelineResult) -> None:
-            await sync_pipeline_state(session_factory, task_id, snapshot)
+            nonlocal pending_snapshot
+            pending_snapshot = snapshot
 
-        await run_standalone_audit(
-            pipeline_cfg,
-            llm_service,
-            event_bus=bus,
-            cancel_event=cancel_event,
-            on_state_sync=on_sync,
-        )
+        async def on_checkpoint(record: dict) -> None:
+            nonlocal pending_snapshot
+            snapshot, pending_snapshot = pending_snapshot, None
+            if snapshot is not None and snapshot.status == "failed":
+                # Only the worker knows whether another attempt will be scheduled.
+                snapshot = snapshot.model_copy(update={"status": "running"})
+            await persist_checkpoint(session_factory, task_id, record, snapshot=snapshot)
+
+        resume_state = await load_resume_state(session_factory, task_id, checkpoint_id) if resume else None
+        if checkpoint_id is not None:
+            if resume_state is None:
+                raise ValueError("检查点不存在")
+            latest = await load_resume_state(session_factory, task_id)
+            resume_state = _keep_committed_progress(resume_state, latest)
+        automatic_resume = False
+        while True:
+            try:
+                if cancel_event.is_set():
+                    raise asyncio.CancelledError
+                project_root = await workspace_loader(
+                    project, task_id, branch_name=task_meta["branch_name"],
+                    github_token=other_cfg.get("githubToken") or os.environ.get("GITHUB_TOKEN"),
+                    gitlab_token=other_cfg.get("gitlabToken") or os.environ.get("GITLAB_TOKEN"),
+                    gitea_token=other_cfg.get("giteaToken") or os.environ.get("GITEA_TOKEN"),
+                    cancel_check=cancel_event.is_set,
+                )
+                llm_service = LLMService(user_config=user_bundle)
+                adapter = LLMFactory.create_adapter(llm_service.config)
+                pipeline_cfg = AuditPipelineConfig(
+                    project_root=Path(project_root), task_id=task_id, audit_profile=task_meta["audit_profile"],
+                    engine_mode=task_meta["engine_mode"], verification_level=task_meta["verification_level"],
+                    max_concurrency=task_meta["max_concurrency"], token_budget=task_meta["token_budget"],
+                    timeout_seconds=task_meta["timeout_seconds"], resume_state=resume_state,
+                    raise_on_error=True, automatic_resume=automatic_resume,
+                )
+                await run_standalone_audit(pipeline_cfg, llm_service, event_bus=bus, cancel_event=cancel_event,
+                                           on_state_sync=on_sync, on_checkpoint=on_checkpoint)
+                break
+            except Exception as exc:
+                if cancel_event.is_set():
+                    raise asyncio.CancelledError from exc
+                if auto_retry_count >= 1 or not is_recoverable_error(exc):
+                    raise
+                auto_retry_count = 1
+                automatic_resume = True
+                async with session_factory() as db:
+                    task = await db.get(AgentTask, task_id, with_for_update=True)
+                    if task is None:
+                        return
+                    if task.status == AgentTaskStatus.CANCELLED:
+                        raise asyncio.CancelledError
+                    task.audit_plan = {**(task.audit_plan or {}), "auto_retry_count": 1}
+                    task.status, task.error_message, task.completed_at = AgentTaskStatus.RUNNING, None, None
+                    await db.commit()
+                await bus.publish(RuntimeEvent(task_id=task_id, agent_id="orchestrator", agent_role="orchestrator",
+                    phase="reporting", event_type="warning", message="任务发生异常中断，正在从最近检查点自动断点重试 (1/1)..."))
+                resume_state = await load_resume_state(session_factory, task_id)
+            finally:
+                if adapter is not None:
+                    try:
+                        await adapter.close()
+                    except Exception:
+                        logger.warning("Could not close the v2 model adapter for task %s", task_id, exc_info=True)
+                    adapter = None
     except asyncio.CancelledError:
         async with session_factory() as db:
             task = await db.get(AgentTask, task_id)
@@ -648,9 +935,16 @@ async def run_v2_task_worker(
             task = await db.get(AgentTask, task_id)
             if task is not None:
                 task.status = AgentTaskStatus.FAILED
-                task.error_message = str(exc) or type(exc).__name__
+                task.error_message = _clean_pg_value(str(exc)) or type(exc).__name__
                 task.completed_at = datetime.now(timezone.utc)
                 await db.commit()
+        state = await load_resume_state(session_factory, task_id)
+        if state is not None:
+            state.update(status="failed", error=str(exc) or type(exc).__name__)
+            await persist_checkpoint(session_factory, task_id, {
+                "agent_id": "orchestrator", "agent_name": "Audit orchestrator", "agent_type": "orchestrator",
+                "status": "failed", "checkpoint_type": "error", "checkpoint_name": "worker_error", "state_data": state,
+            })
         await bus.publish(
             RuntimeEvent(
                 task_id=task_id,
@@ -663,11 +957,6 @@ async def run_v2_task_worker(
             )
         )
     finally:
-        if adapter is not None:
-            try:
-                await adapter.close()
-            except Exception:
-                pass
         cleanup_workspace(task_id)
         _task_buses.pop(task_id, None)
         _cancel_events.pop(task_id, None)
