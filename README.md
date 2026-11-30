@@ -36,6 +36,8 @@
 > [!IMPORTANT]
 > **🚀 2026-11-30｜[DeepAudit v4.0.0 正式发布](https://github.com/lintsinghua/DeepAudit/releases/tag/v4.0.0) — 底层架构彻底重构**
 
+详情见：[评测实验](https://github.com/lintsinghua/DeepAudit#-%E5%9F%BA%E5%87%86%E8%AF%84%E6%B5%8B%E8%A1%A8%E7%8E%B0)
+
 | OWASP 综合得分 | 召回率 (TPR) | 误报率 (FPR) | 精确率 (Precision) | F1 分数 | 满分类别 | 实测耗时 / 成本 |
 | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **93.0%** | **93.0%** *(132/142)* | **0.0%** *(0/132)* | **100.0%** | **96.4%** | **8 / 11 类 100%** | **35m 49s · ~US$2.44** |
