@@ -1,336 +1,98 @@
-/**
- * Stats Panel Component
- * Dashboard-style statistics with premium visual design
- * Features: Animated progress, metric gauges, severity indicators
- * Enhanced visual effects with depth and polish
- */
+import { useEffect, useState, type ReactNode } from "react";
+import { ArrowRight, Check, Clock3, Coins, Layers3, ListChecks, ShieldCheck } from "lucide-react";
+import type { AgentFinding, AgentTask } from "@/shared/api/agentTasks";
+import { cn } from "@/shared/utils/utils";
+import { auditTokens, elapsedTime, findingGroup, isV2Task, percent, phases } from "../workbench";
+import { isTaskRunning } from "../utils";
+import { SEVERITY_COLORS } from "../constants";
 
-import { memo } from "react";
-import { Activity, FileCode, Repeat, Zap, Bug, Shield, AlertTriangle, TrendingUp, Clock } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
-import type { StatsPanelProps } from "../types";
-
-// Enhanced Circular progress component with glow effect
-function CircularProgress({ value, size = 52, strokeWidth = 4, color = "primary" }: {
-  value: number;
-  size?: number;
-  strokeWidth?: number;
-  color?: string;
+function Metric({ label, icon, children, foot, value }: {
+  label: string; icon: ReactNode; children: ReactNode; foot?: ReactNode; value?: number | null;
 }) {
-  const radius = (size - strokeWidth) / 2;
-  const circumference = radius * 2 * Math.PI;
-  const offset = circumference - (value / 100) * circumference;
-
-  const colorMap: Record<string, { stroke: string; glow: string }> = {
-    primary: { stroke: '#FF6B2C', glow: 'rgba(255,107,44,0.4)' },
-    emerald: { stroke: '#34d399', glow: 'rgba(52,211,153,0.4)' },
-    rose: { stroke: '#fb7185', glow: 'rgba(251,113,133,0.4)' },
-    amber: { stroke: '#fbbf24', glow: 'rgba(251,191,36,0.4)' },
-  };
-
-  const colors = colorMap[color] || colorMap.primary;
-
-  return (
-    <svg width={size} height={size} className="transform -rotate-90">
-      {/* Background circle with subtle gradient */}
-      <circle
-        cx={size / 2}
-        cy={size / 2}
-        r={radius}
-        fill="none"
-        stroke="rgba(255,255,255,0.08)"
-        strokeWidth={strokeWidth}
-      />
-      {/* Glow effect circle */}
-      <circle
-        cx={size / 2}
-        cy={size / 2}
-        r={radius}
-        fill="none"
-        stroke={colors.stroke}
-        strokeWidth={strokeWidth + 4}
-        strokeDasharray={circumference}
-        strokeDashoffset={offset}
-        strokeLinecap="round"
-        className="transition-all duration-700 ease-out opacity-20 blur-sm"
-      />
-      {/* Progress circle */}
-      <circle
-        cx={size / 2}
-        cy={size / 2}
-        r={radius}
-        fill="none"
-        stroke={colors.stroke}
-        strokeWidth={strokeWidth}
-        strokeDasharray={circumference}
-        strokeDashoffset={offset}
-        strokeLinecap="round"
-        className="transition-all duration-700 ease-out"
-        style={{
-          filter: `drop-shadow(0 0 8px ${colors.glow})`,
-        }}
-      />
-    </svg>
-  );
+  return <div className="min-w-0 rounded-lg border border-border bg-background px-2.5 py-1.5">
+    <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">{icon}{label}</div>
+    <div className="mt-0.5 flex items-baseline justify-between gap-1 font-mono tabular-nums">
+      <strong className="text-sm">{children}</strong>{value !== undefined && <span className="text-[11px] text-muted-foreground">{value === null ? "—" : `${value}%`}</span>}
+    </div>
+    {foot && <p className="text-[11px] text-muted-foreground">{foot}</p>}
+    {value !== undefined && <div role="meter" aria-label={label} aria-valuenow={value ?? undefined} aria-valuetext={value === null ? "暂无分母" : `${value}%`} aria-valuemin={0} aria-valuemax={100} className="mt-1 h-1 overflow-hidden rounded-full bg-muted">
+      <div className="h-full rounded-full bg-primary motion-safe:transition-[width]" style={{ width: `${value ?? 0}%` }} />
+    </div>}
+  </div>;
 }
 
-// Enhanced Metric card component with premium styling
-function MetricCard({ icon, label, value, suffix = "", colorClass = "text-muted-foreground", bgClass = "" }: {
-  icon: React.ReactNode;
-  label: string;
-  value: string | number;
-  suffix?: string;
-  colorClass?: string;
-  bgClass?: string;
-}) {
-  return (
-    <div className={`
-      group relative flex items-center gap-3 p-3.5 rounded-lg
-      bg-card/80 border border-border/50 backdrop-blur-sm
-      hover:bg-card hover:border-border/80 hover:shadow-md
-      transition-all duration-300
-      ${bgClass}
-    `}>
-      {/* Subtle gradient overlay on hover */}
-      <div className="absolute inset-0 rounded-lg bg-gradient-to-br from-white/5 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300 pointer-events-none" />
-
-      <div className={`relative z-10 p-2 rounded-md bg-muted/50 border border-border/50 ${colorClass} transition-transform duration-300 group-hover:scale-105`}>
-        {icon}
+export function StatsPanel({ task, findings, onFindings }: { task: AgentTask; findings: AgentFinding[] | null; onFindings: () => void }) {
+  const [now, setNow] = useState(Date.now);
+  const v2 = isV2Task(task);
+  const running = v2 && isTaskRunning(task.status);
+  useEffect(() => {
+    if (!running) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [running]);
+  const index = phases.findIndex(([key]) => key === task.current_phase);
+  const cache = percent(task.tokens_cached, task.tokens_prompt);
+  const progress = Math.min(100, Math.max(0, Math.round(task.progress_percentage || 0)));
+  const confirmed = findings?.filter(item => findingGroup(item, !v2) === "confirmed").length;
+  const severities = [
+    { key: "critical", label: "CRIT", count: task.critical_count, color: "bg-rose-500" },
+    { key: "high", label: "HIGH", count: task.high_count, color: "bg-orange-500" },
+    { key: "medium", label: "MED", count: task.medium_count, color: "bg-amber-500" },
+    { key: "low", label: "LOW", count: task.low_count, color: "bg-sky-500" },
+  ];
+  return <section aria-label="审计进度" className="custom-scrollbar shrink-0 space-y-2 bg-card p-3 leading-tight lg:max-h-[42%] lg:overflow-y-auto">
+    <div className="flex items-center gap-2.5 rounded-lg border border-border bg-background p-2">
+      <div role="progressbar" aria-label="任务进度" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100} className="relative grid size-11 shrink-0 place-items-center">
+        <svg aria-hidden="true" viewBox="0 0 44 44" className="absolute inset-0 size-full -rotate-90 fill-none stroke-[4]">
+          <circle cx="22" cy="22" r="18" className="stroke-border" />
+          <circle cx="22" cy="22" r="18" pathLength="100" strokeDasharray="100" strokeDashoffset={100 - progress} strokeLinecap="round" className="stroke-primary motion-safe:transition-[stroke-dashoffset]" />
+        </svg>
+        <strong className="font-mono text-[10px] tabular-nums">{progress}%</strong>
       </div>
-      <div className="flex-1 min-w-0 relative z-10">
-        <div className="text-xs text-muted-foreground uppercase tracking-wider truncate font-medium mb-0.5">{label}</div>
-        <div className="text-lg text-foreground font-mono font-bold leading-tight">
-          {value}<span className="text-muted-foreground text-sm ml-0.5">{suffix}</span>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-baseline justify-between gap-1">
+          <span className="truncate text-xs font-semibold">{phases[index]?.[1] || task.current_phase || "审计进度"}</span>
+          {task.security_score != null && <span className="inline-flex shrink-0 items-center gap-1 rounded border border-primary/30 bg-primary/10 px-1.5 text-[10px] text-primary">
+            <ShieldCheck className="size-3" />安全评分 {task.security_score}
+          </span>}
         </div>
+        {v2 && <>
+          <ol aria-label="审计阶段" className="my-1 flex items-center gap-1">
+            {phases.map(([key, label], position) => {
+              const done = task.status === "completed" || position < index;
+              const current = !done && position === index;
+              return <li key={key} aria-current={current ? "step" : undefined} title={label} className={cn("flex h-3.5 flex-1 items-center justify-center rounded-sm border border-border bg-muted text-[9px] text-muted-foreground",
+                done && "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300", current && "border-primary/50 bg-primary/15 text-primary")}>
+                <span className="sr-only">{label}</span>{done ? <Check className="size-2.5" /> : position + 1}
+              </li>;
+            })}
+          </ol>
+          <span className="block text-[10px] text-muted-foreground">Prompt 缓存命中率 {cache === null ? "—" : `${cache}%`}</span>
+        </>}
       </div>
     </div>
-  );
+    <div className="grid grid-cols-2 gap-1.5">
+      {v2 && <>
+        <Metric icon={<Layers3 size={12} />} label="切片覆盖率" value={percent(task.slices_completed, task.slices_total)}>{task.slices_completed} / {task.slices_total}</Metric>
+        <Metric icon={<ListChecks size={12} />} label="SAST 信号消化率" value={percent(task.signals_triaged, task.signals_total)}>{task.signals_triaged} / {task.signals_total}</Metric>
+      </>}
+      <Metric icon={<Coins size={12} />} label="Token 用量">
+        <span title={v2 ? `Prompt ${task.tokens_prompt} / Completion ${task.tokens_completion} / Cached ${task.tokens_cached}` : undefined}>{auditTokens(task).toLocaleString()}</span>
+      </Metric>
+      <Metric icon={<Clock3 size={12} />} label="耗时" foot={v2 && task.estimated_cost_usd != null ? `预估费用 $${task.estimated_cost_usd.toFixed(3)}` : undefined}>{elapsedTime(task, now)}</Metric>
+    </div>
+    <button type="button" onClick={onFindings} aria-label="按严重度查看漏洞与证据链" className="block w-full space-y-1.5 rounded-lg border border-rose-500/25 bg-rose-500/5 p-2 text-left font-mono hover:border-rose-500/50">
+      <span className="flex items-center justify-between gap-1 text-[11px]">
+        <strong>发现 {task.findings_count}</strong>
+        <span className="text-muted-foreground">{v2 ? "已确证" : "历史已验证"} {confirmed ?? task.verified_count}</span>
+        {v2 && <span className="text-cyan-700 dark:text-cyan-300">Critic 拦截误报 {task.findings_rejected_fp}</span>}<ArrowRight className="size-3" />
+      </span>
+      <span aria-hidden="true" className="flex h-1 overflow-hidden rounded-full bg-muted">
+        {severities.filter(s => s.count > 0).map(s => <span key={s.key} className={s.color} style={{ flex: s.count }} />)}
+      </span>
+      <span className="flex gap-1 text-[10px] font-semibold tabular-nums">{severities.map(s =>
+        <span key={s.key} className={cn("flex-1 rounded px-1 py-0.5 text-center", SEVERITY_COLORS[s.key])}>{s.label} {s.count}</span>)}</span>
+    </button>
+  </section>;
 }
-
-export const StatsPanel = memo(function StatsPanel({ task, findings }: StatsPanelProps) {
-  if (!task) return null;
-
-  // 🔥 Use task's reliable statistics instead of computing from findings array
-  // This ensures consistency even when findings array is empty or not loaded
-  const severityCounts = {
-    critical: task.critical_count || 0,
-    high: task.high_count || 0,
-    medium: task.medium_count || 0,
-    low: task.low_count || 0,
-  };
-  const totalFindings = task.findings_count || 0;
-  const progressPercent = task.progress_percentage || 0;
-
-  // Determine score color
-  const getScoreColor = (score: number) => {
-    if (score >= 80) return 'emerald';
-    if (score >= 60) return 'amber';
-    return 'rose';
-  };
-
-  return (
-    <div className="space-y-3">
-      {/* Progress Section with enhanced styling */}
-      <div className="p-4 rounded-lg border border-border/50 bg-card/80 backdrop-blur-sm relative overflow-hidden">
-        {/* Background gradient */}
-        <div className="absolute inset-0 bg-gradient-to-br from-primary/5 to-transparent pointer-events-none" />
-
-        <div className="relative z-10">
-          <div className="flex items-center justify-between mb-3">
-            <div className="flex items-center gap-2.5">
-              <div className="p-1.5 rounded-md bg-primary/15 border border-primary/30">
-                <Activity className="w-4 h-4 text-primary" />
-              </div>
-              <span className="text-sm text-foreground uppercase tracking-wider font-semibold">Progress</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-lg text-primary font-mono font-bold">{progressPercent.toFixed(0)}</span>
-              <span className="text-sm text-muted-foreground">%</span>
-            </div>
-          </div>
-
-          {/* Enhanced Progress bar */}
-          <div className="relative h-3 bg-muted/50 rounded-full overflow-hidden border border-border/30">
-            <div
-              className="absolute inset-y-0 left-0 bg-gradient-to-r from-primary via-primary to-primary/80 rounded-full transition-all duration-700 ease-out"
-              style={{ width: `${progressPercent}%` }}
-            />
-            {/* Animated shine effect */}
-            <div
-              className="absolute inset-y-0 left-0 bg-gradient-to-r from-transparent via-white/30 to-transparent rounded-full"
-              style={{
-                width: `${progressPercent}%`,
-                animation: 'shine 2s ease-in-out infinite',
-              }}
-            />
-            {/* Glow effect */}
-            <div
-              className="absolute inset-y-0 left-0 rounded-full blur-sm opacity-50"
-              style={{
-                width: `${progressPercent}%`,
-                background: 'linear-gradient(to right, #FF6B2C, #FF6B2C)',
-              }}
-            />
-          </div>
-
-          {/* File progress with enhanced styling */}
-          <div className="flex items-center justify-between mt-4 text-sm">
-            <div className="flex items-center gap-2 text-muted-foreground">
-              <FileCode className="w-4 h-4" />
-              <span className="font-medium">Files scanned</span>
-            </div>
-            <span className="text-foreground font-mono font-bold">
-              {task.analyzed_files}<span className="text-muted-foreground font-normal"> / {task.total_files}</span>
-            </span>
-          </div>
-          {/* Files with findings */}
-          {task.files_with_findings > 0 && (
-            <div className="flex items-center justify-between mt-2 text-sm">
-              <div className="flex items-center gap-2 text-muted-foreground">
-                <AlertTriangle className="w-4 h-4 text-rose-500" />
-                <span className="font-medium">Files with findings</span>
-              </div>
-              <span className="text-rose-500 font-mono font-bold">
-                {task.files_with_findings}
-              </span>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Metrics Grid with enhanced styling */}
-      <div className="grid grid-cols-2 gap-2.5">
-        <MetricCard
-          icon={<Repeat className="w-4 h-4" />}
-          label="Iterations"
-          value={task.total_iterations || 0}
-          colorClass="text-teal-500"
-        />
-        <MetricCard
-          icon={<Zap className="w-4 h-4" />}
-          label="Tool Calls"
-          value={task.tool_calls_count || 0}
-          colorClass="text-amber-500"
-        />
-        <MetricCard
-          icon={<TrendingUp className="w-4 h-4" />}
-          label="Tokens"
-          value={((task.tokens_used || 0) / 1000).toFixed(1)}
-          suffix="k"
-          colorClass="text-violet-500"
-        />
-        <MetricCard
-          icon={<Bug className="w-4 h-4" />}
-          label="Findings"
-          value={totalFindings}
-          colorClass={totalFindings > 0 ? "text-rose-500" : "text-muted-foreground"}
-          bgClass={totalFindings > 0 ? "border-rose-500/20" : ""}
-        />
-      </div>
-
-      {/* Findings breakdown with enhanced styling */}
-      {totalFindings > 0 && (
-        <div className="p-4 rounded-lg border border-rose-500/20 bg-card/80 backdrop-blur-sm relative overflow-hidden">
-          {/* Background gradient */}
-          <div className="absolute inset-0 bg-gradient-to-br from-rose-500/5 to-transparent pointer-events-none" />
-
-          <div className="relative z-10">
-            <div className="flex items-center gap-2.5 mb-3">
-              <div className="p-1.5 rounded-md bg-rose-500/15 border border-rose-500/30">
-                <AlertTriangle className="w-4 h-4 text-rose-500" />
-              </div>
-              <span className="text-sm text-foreground uppercase tracking-wider font-semibold">Severity Breakdown</span>
-            </div>
-
-            <div className="flex flex-wrap gap-2">
-              {severityCounts.critical > 0 && (
-                <Badge className="bg-rose-500/20 text-rose-600 dark:text-rose-300 border border-rose-500/40 text-xs font-mono font-bold px-2.5 py-1 shadow-[0_0_10px_rgba(244,63,94,0.15)]">
-                  CRITICAL: {severityCounts.critical}
-                </Badge>
-              )}
-              {severityCounts.high > 0 && (
-                <Badge className="bg-orange-500/20 text-orange-600 dark:text-orange-300 border border-orange-500/40 text-xs font-mono font-bold px-2.5 py-1 shadow-[0_0_10px_rgba(249,115,22,0.15)]">
-                  HIGH: {severityCounts.high}
-                </Badge>
-              )}
-              {severityCounts.medium > 0 && (
-                <Badge className="bg-amber-500/20 text-amber-600 dark:text-amber-300 border border-amber-500/40 text-xs font-mono font-bold px-2.5 py-1 shadow-[0_0_10px_rgba(245,158,11,0.15)]">
-                  MEDIUM: {severityCounts.medium}
-                </Badge>
-              )}
-              {severityCounts.low > 0 && (
-                <Badge className="bg-sky-500/20 text-sky-600 dark:text-sky-300 border border-sky-500/40 text-xs font-mono font-bold px-2.5 py-1 shadow-[0_0_10px_rgba(14,165,233,0.15)]">
-                  LOW: {severityCounts.low}
-                </Badge>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Security Score with enhanced styling */}
-      {task.security_score !== null && task.security_score !== undefined && (
-        <div className="p-4 rounded-lg border border-emerald-500/20 bg-card/80 backdrop-blur-sm relative overflow-hidden">
-          {/* Background gradient based on score */}
-          <div className={`absolute inset-0 bg-gradient-to-br pointer-events-none ${
-            task.security_score >= 80 ? 'from-emerald-500/5' :
-            task.security_score >= 60 ? 'from-amber-500/5' :
-            'from-rose-500/5'
-          } to-transparent`} />
-
-          <div className="relative z-10 flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <div className={`p-1.5 rounded-md border ${
-                task.security_score >= 80 ? 'bg-emerald-500/15 border-emerald-500/30' :
-                task.security_score >= 60 ? 'bg-amber-500/15 border-amber-500/30' :
-                'bg-rose-500/15 border-rose-500/30'
-              }`}>
-                <Shield className={`w-4 h-4 ${
-                  task.security_score >= 80 ? 'text-emerald-500' :
-                  task.security_score >= 60 ? 'text-amber-500' :
-                  'text-rose-500'
-                }`} />
-              </div>
-              <div>
-                <span className="text-sm text-foreground uppercase tracking-wider font-semibold block">Security Score</span>
-                <span className="text-xs text-muted-foreground">
-                  {task.security_score >= 80 ? 'Excellent' :
-                   task.security_score >= 60 ? 'Good' :
-                   'Needs Attention'}
-                </span>
-              </div>
-            </div>
-            <div className="relative">
-              <CircularProgress
-                value={task.security_score}
-                size={56}
-                strokeWidth={4}
-                color={getScoreColor(task.security_score)}
-              />
-              <div className="absolute inset-0 flex items-center justify-center">
-                <span className={`text-base font-bold font-mono ${
-                  task.security_score >= 80 ? 'text-emerald-500' :
-                  task.security_score >= 60 ? 'text-amber-500' :
-                  'text-rose-500'
-                }`}>
-                  {task.security_score.toFixed(0)}
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Inline animation */}
-      <style>{`
-        @keyframes shine {
-          0% { transform: translateX(-100%); }
-          50% { transform: translateX(100%); }
-          100% { transform: translateX(100%); }
-        }
-      `}</style>
-    </div>
-  );
-});
-
-export default StatsPanel;

@@ -1,0 +1,132 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowDown, Filter, Loader2, X } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import type { AgentFinding, AgentTask, AgentTreeNode } from "@/shared/api/agentTasks";
+import { cn } from "@/shared/utils/utils";
+import type { AgentAuditStateHook, TraceConnection } from "../hooks/useAgentAuditState";
+import type { TraceCall, TraceRow } from "../trace";
+import { formatTitle } from "../utils";
+import { auditTokens, isV2Task, statusLabels } from "../workbench";
+import { LogEntry } from "./LogEntry";
+import { Empty, FilterSelect } from "./WorkbenchUI";
+
+const connections: Record<TraceConnection, string> = {
+  loading: "加载执行记录", connecting: "正在连接", live: "实时连接", history: "历史回放", retrying: "正在重连", error: "加载失败",
+};
+
+interface SerialEntry {
+  key: string;
+  row: TraceRow;
+  call?: TraceCall;
+  order: number;
+  agentId: string;
+}
+
+export function useTraceView(rows: TraceRow[], tree: AgentTreeNode[], agent: string) {
+  const { names, idsByName, runningNames } = useMemo(() => {
+    const names = new Map<string, string>();
+    const idsByName = new Map<string, string>();
+    const runningNames: string[] = [];
+    function visit(nodes: AgentTreeNode[]) {
+      for (const node of nodes) {
+        const name = formatTitle(node.agent_name) || node.agent_id;
+        names.set(node.agent_id, name);
+        // Only resolve a v1 name to a tree ID when that name identifies one agent.
+        idsByName.set(node.agent_name, idsByName.has(node.agent_name) ? "" : node.agent_id);
+        if (node.status === "running") runningNames.push(name);
+        visit(node.children ?? []);
+      }
+    }
+    visit(tree);
+    return { names, idsByName, runningNames };
+  }, [tree]);
+  const { entries, agents } = useMemo(() => {
+    const entries: SerialEntry[] = [];
+    const agents = new Map(names);
+    rows.forEach((row, index) => {
+      const agentId = names.has(row.agent) ? row.agent : idsByName.get(row.agent) || row.agent;
+      if (agentId && !agents.has(agentId)) agents.set(agentId, formatTitle(agentId));
+      if (row.kind === "tools") {
+        row.calls.forEach((call, i) => entries.push({
+          key: `${row.key}/call-${i}`, row, call, order: call.order ?? row.order ?? index, agentId,
+        }));
+      } else entries.push({ key: row.key, row, order: row.order ?? index, agentId });
+    });
+    // Results update their original call, even if other agents spoke between calls in the same batch.
+    entries.sort((a, b) => a.order - b.order);
+    return { entries, agents };
+  }, [rows, names, idsByName]);
+  const filtered = useMemo(() => agent ? entries.filter(entry => entry.agentId === agent) : entries, [entries, agent]);
+  return { entries: filtered, total: entries.length, agents, runningNames };
+}
+
+type TraceView = ReturnType<typeof useTraceView>;
+
+export function TraceToolbar({ connection, view, active, agent, onAgent, autoScroll, onAutoScroll }: {
+  connection: TraceConnection; view: TraceView; active: boolean; agent: string; onAgent: (id: string) => void;
+  autoScroll: boolean; onAutoScroll: () => void;
+}) {
+  return <div className="audit-trace-controls flex min-w-0 items-center gap-2 whitespace-nowrap font-mono text-[11px]">
+    <span role="status" className={cn("inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-background px-2 py-0.5 text-muted-foreground",
+      connection === "live" && "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+      (connection === "retrying" || connection === "error") && "border-amber-500/30 text-amber-700 dark:text-amber-300")}>
+      <span aria-hidden="true" className="size-1.5 rounded-full bg-current" />{connections[connection]}
+    </span>
+    <span className="rounded border border-border bg-background px-1.5 py-0.5 tabular-nums text-muted-foreground">{agent && active ? `${view.entries.length} / ` : ""}{view.total} 条记录</span>
+    {active && <>
+      <FilterSelect aria-label="按 Agent 筛选" value={agent} onChange={e => onAgent(e.target.value)} className="ml-auto h-7 w-28 max-w-[9rem] shrink overflow-hidden text-ellipsis px-1.5 text-[11px]">
+        <option value="">全部 Agent</option>
+        {Array.from(view.agents, ([id, name]) => <option key={id} value={id}>{name}</option>)}
+        {agent && !view.agents.has(agent) && <option value={agent}>{formatTitle(agent)}</option>}
+      </FilterSelect>
+      <button type="button" aria-pressed={autoScroll} onClick={onAutoScroll} title="自动滚动" aria-label="自动滚动"
+        className={cn("inline-flex h-7 shrink-0 items-center gap-1 rounded border border-border px-1.5 text-muted-foreground transition-colors",
+          autoScroll && "border-primary/40 bg-primary/10 text-primary")}>
+        <ArrowDown className="size-3" /><span className="audit-auto-label">自动滚动</span>
+      </button>
+    </>}
+  </div>;
+}
+
+export function LiveTrace({ trace, view, findingsById, task, running, agent, onAgent, onFinding, autoScroll, onPause }: {
+  trace: AgentAuditStateHook["trace"]; view: TraceView; task: AgentTask; running: boolean;
+  findingsById: ReadonlyMap<string, AgentFinding>;
+  agent: string; onAgent: (id: string) => void; onFinding: (id: string) => void; autoScroll: boolean; onPause: () => void;
+}) {
+  const [limit, setLimit] = useState(120);
+  const viewport = useRef<HTMLDivElement>(null);
+  const { entries, agents, runningNames } = view;
+  useEffect(() => {
+    if (autoScroll && viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight;
+  }, [autoScroll, entries]);
+  const action = running ? runningNames.join(", ") || task.current_step || task.current_phase : statusLabels[task.status] ?? task.status;
+
+  return <>
+    {agent && <div className="flex shrink-0 items-center justify-between gap-2 border-b border-primary/25 bg-primary/10 px-4 py-1.5 font-mono text-xs text-primary">
+      <span className="flex min-w-0 items-center gap-2"><Filter className="size-3.5 shrink-0" /><span className="truncate">{agents.get(agent) || formatTitle(agent)}</span></span>
+      <button type="button" onClick={() => onAgent("")} className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 hover:bg-primary/10"><X className="size-3" />清除筛选</button>
+    </div>}
+    {trace.error && <div role="alert" className="flex items-center justify-between gap-2 px-4 py-2 text-xs text-destructive">
+      <span>{trace.error}</span><Button size="sm" variant="outline" onClick={trace.retry}>重试</Button>
+    </div>}
+    <div ref={viewport} tabIndex={0} aria-label="执行流记录" className="custom-scrollbar max-h-[65svh] min-h-0 flex-1 overflow-y-auto bg-muted/20 p-4 lg:max-h-none lg:p-5">
+      {entries.length > limit && <Button className="mb-2" variant="outline" size="sm" onClick={() => { onPause(); setLimit(limit + 120); }}>加载更早的记录</Button>}
+      {entries.length ? <ol className="space-y-2.5">{entries.slice(-limit).map(({ key, row, call, agentId }) =>
+        <LogEntry key={key} row={row} call={call} agentId={agentId} agentName={agents.get(agentId) || ""} onAgent={onAgent} onFinding={onFinding}
+          finding={row.kind === "event" && row.findingId ? findingsById.get(row.findingId) : undefined} />)}</ol>
+        : <Empty>{trace.connection === "loading" ? "正在加载执行记录…" : "暂无匹配的执行记录"}</Empty>}
+    </div>
+    <footer className="relative flex h-10 shrink-0 items-center justify-between gap-2 overflow-hidden border-t border-border bg-card px-4 font-mono text-[11px]">
+      <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-0 bg-primary/10 motion-safe:transition-[width]" style={{ width: `${task.progress_percentage}%` }} />
+      <span className="relative flex min-w-0 items-center gap-2">
+        {running ? <Loader2 className="size-3.5 shrink-0 text-primary motion-safe:animate-spin" /> : <span className="size-1.5 shrink-0 rounded-full bg-muted-foreground" />}
+        <span className="truncate" title={formatTitle(action || "")}>{formatTitle(action || "")}</span>
+      </span>
+      <span className="relative flex shrink-0 items-center gap-2 tabular-nums text-muted-foreground">
+        {isV2Task(task) ? <span>切片 {task.slices_completed}/{task.slices_total}</span> : <span>文件 {task.analyzed_files}/{task.total_files}</span>}
+        <span className="border-l border-border pl-2">工具 {task.tool_calls_count}</span>
+        <span className="border-l border-border pl-2">Token {auditTokens(task).toLocaleString()}</span>
+      </span>
+    </footer>
+  </>;
+}

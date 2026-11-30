@@ -5,32 +5,33 @@
 
 import type { AgentTreeNode, LogItem } from "./types";
 
+/** Normalize display labels only. Evidence, arguments and tool output retain their original text. */
+export function formatTitle(title: string): string {
+  return title
+    .replace(/[#*0-9]\uFE0F?\u20E3|[\p{Extended_Pictographic}\p{Regional_Indicator}\p{Emoji_Modifier}\u200D\uFE0E\uFE0F\u{E0020}-\u{E007F}]/gu, "")
+    .trim().replace(/^[:\-–—•·]\s*/, "").replace(/\s*·\s*/g, " / ").trim();
+}
+
 /**
  * Build tree structure from flat node list
  */
 export function buildAgentTree(flatNodes: AgentTreeNode[]): AgentTreeNode[] {
   if (!flatNodes || flatNodes.length === 0) return [];
 
-  // Create node map
-  const nodeMap = new Map<string, AgentTreeNode>();
-  flatNodes.forEach(node => {
-    nodeMap.set(node.agent_id, { ...node, children: [] });
-  });
+  const nodes = new Map<string, AgentTreeNode>();
+  function collect(node: AgentTreeNode, parentId: string | null) {
+    if (nodes.has(node.agent_id)) return;
+    nodes.set(node.agent_id, { ...node, parent_agent_id: node.parent_agent_id ?? parentId, children: [] });
+    for (const child of node.children ?? []) collect(child, node.agent_id);
+  }
+  for (const node of flatNodes) collect(node, null);
 
-  // Build tree structure
   const rootNodes: AgentTreeNode[] = [];
-
-  flatNodes.forEach(node => {
-    const currentNode = nodeMap.get(node.agent_id)!;
-
-    if (node.parent_agent_id && nodeMap.has(node.parent_agent_id)) {
-      const parentNode = nodeMap.get(node.parent_agent_id)!;
-      parentNode.children.push(currentNode);
-    } else {
-      rootNodes.push(currentNode);
-    }
-  });
-
+  for (const node of nodes.values()) {
+    const parent = node.parent_agent_id && nodes.get(node.parent_agent_id);
+    if (parent) parent.children.push(node);
+    else rootNodes.push(node);
+  }
   return rootNodes;
 }
 
@@ -149,7 +150,7 @@ export function calculateSeverityCounts(findings: { severity: string }[]): Recor
  * Check if task is in running state
  */
 export function isTaskRunning(status: string | undefined): boolean {
-  return status === 'running' || status === 'pending';
+  return !!status && ["pending", "initializing", "running", "planning", "indexing", "analyzing", "verifying", "reporting"].includes(status);
 }
 
 /**

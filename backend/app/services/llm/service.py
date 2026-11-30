@@ -4,12 +4,16 @@ LLM服务 - 代码分析核心服务
 """
 
 import json
+from contextlib import aclosing
+from dataclasses import asdict
 import re
 import logging
 from typing import Dict, Any, Optional, List
-from .types import LLMConfig, LLMProvider, LLMMessage, LLMRequest, DEFAULT_MODELS
+from pydantic_settings import BaseSettings
+
+from .types import LLMConfig, LLMProvider, LLMMessage, LLMRequest, LLMUsage, LLMError, DEFAULT_MODELS
 from .factory import LLMFactory, NATIVE_ONLY_PROVIDERS
-from app.core.config import settings
+from app.core.config import Settings, settings
 
 # json-repair 库用于修复损坏的 JSON
 try:
@@ -19,6 +23,13 @@ except ImportError:
     JSON_REPAIR_AVAILABLE = False
 
 logger = logging.getLogger(__name__)
+
+
+class _ToolCallingSettings(BaseSettings):
+    model_config = Settings.model_config
+
+    OPENROUTER_API_KEY: str = ""
+    LLM_REASONING_EFFORT: Optional[str] = None
 
 
 class OutputLimitError(ValueError):
@@ -45,19 +56,17 @@ class LLMService:
         Returns:
             包含各种超时配置的字典
         """
-        from app.services.agent.config import get_agent_config
-        limits = get_agent_config()
         user_llm_config = self._user_config.get('llmConfig', {})
+        default_agent_timeout = getattr(settings, 'AGENT_TIMEOUT_SECONDS', 1800)
+        default_sub_agent_timeout = getattr(settings, 'SUB_AGENT_TIMEOUT_SECONDS', 600)
+        default_tool_timeout = getattr(settings, 'TOOL_TIMEOUT_SECONDS', 120)
 
         return {
             'llm_first_token_timeout': user_llm_config.get('llmFirstTokenTimeout') or getattr(settings, 'LLM_FIRST_TOKEN_TIMEOUT', 30),
             'llm_stream_timeout': user_llm_config.get('llmStreamTimeout') or getattr(settings, 'LLM_STREAM_TIMEOUT', 60),
-            'agent_timeout': min(user_llm_config.get('agentTimeout') or settings.AGENT_TIMEOUT_SECONDS,
-                                 limits.orchestrator_timeout_seconds),
-            'sub_agent_timeout': min(user_llm_config.get('subAgentTimeout') or settings.SUB_AGENT_TIMEOUT_SECONDS,
-                                     limits.sub_agent_timeout_seconds),
-            'tool_timeout': min(user_llm_config.get('toolTimeout') or settings.TOOL_TIMEOUT_SECONDS,
-                                limits.tool_timeout_seconds),
+            'agent_timeout': min(user_llm_config.get('agentTimeout') or default_agent_timeout, default_agent_timeout),
+            'sub_agent_timeout': min(user_llm_config.get('subAgentTimeout') or default_sub_agent_timeout, default_sub_agent_timeout),
+            'tool_timeout': min(user_llm_config.get('toolTimeout') or default_tool_timeout, default_tool_timeout),
         }
     
     @property
@@ -74,6 +83,8 @@ class LLMService:
         if self._config is None:
             user_llm_config = self._user_config.get('llmConfig', {})
             
+            tool_settings = _ToolCallingSettings()
+
             # 🔥 Provider 优先级：用户配置 > 环境变量
             provider_str = user_llm_config.get('llmProvider') or getattr(settings, 'LLM_PROVIDER', 'openai')
             provider = self._parse_provider(provider_str)
@@ -83,7 +94,7 @@ class LLMService:
                 user_llm_config.get('llmApiKey') or
                 getattr(settings, 'LLM_API_KEY', '') or
                 self._get_provider_api_key_from_user_config(provider, user_llm_config) or
-                self._get_provider_api_key(provider)
+                self._get_provider_api_key(provider, tool_settings)
             )
             
             # 🔥 Base URL 优先级：用户配置 > 环境变量
@@ -123,6 +134,7 @@ class LLMService:
                 timeout=timeout,
                 temperature=temperature,
                 max_tokens=max_tokens,
+                reasoning_effort=user_llm_config.get("llmReasoningEffort") or tool_settings.LLM_REASONING_EFFORT,
             )
         return self._config
     
@@ -130,6 +142,7 @@ class LLMService:
         """从用户配置中获取平台专属API Key"""
         provider_key_map = {
             LLMProvider.OPENAI: 'openaiApiKey',
+            LLMProvider.OPENROUTER: 'openrouterApiKey',
             LLMProvider.GEMINI: 'geminiApiKey',
             LLMProvider.CLAUDE: 'claudeApiKey',
             LLMProvider.QWEN: 'qwenApiKey',
@@ -145,10 +158,11 @@ class LLMService:
             return user_llm_config.get(key_name)
         return None
     
-    def _get_provider_api_key(self, provider: LLMProvider) -> str:
+    def _get_provider_api_key(self, provider: LLMProvider, tool_settings: Optional[_ToolCallingSettings] = None) -> str:
         """根据提供商获取API Key"""
         provider_key_map = {
             LLMProvider.OPENAI: 'OPENAI_API_KEY',
+            LLMProvider.OPENROUTER: 'OPENROUTER_API_KEY',
             LLMProvider.GEMINI: 'GEMINI_API_KEY',
             LLMProvider.CLAUDE: 'CLAUDE_API_KEY',
             LLMProvider.QWEN: 'QWEN_API_KEY',
@@ -162,7 +176,8 @@ class LLMService:
         }
         key_name = provider_key_map.get(provider)
         if key_name:
-            return getattr(settings, key_name, '') or ''
+            source = (tool_settings or _ToolCallingSettings()) if provider == LLMProvider.OPENROUTER else settings
+            return getattr(source, key_name, '') or ''
         return 'ollama'  # Ollama的默认值
     
     def _get_provider_base_url(self, provider: LLMProvider) -> Optional[str]:
@@ -178,6 +193,7 @@ class LLMService:
         provider_map = {
             'gemini': LLMProvider.GEMINI,
             'openai': LLMProvider.OPENAI,
+            'openrouter': LLMProvider.OPENROUTER,
             'claude': LLMProvider.CLAUDE,
             'qwen': LLMProvider.QWEN,
             'deepseek': LLMProvider.DEEPSEEK,
@@ -392,7 +408,7 @@ Please analyze the following code:
                     LLMMessage(role="user", content=user_prompt)
                 ],
                 temperature=self.config.temperature,
-                max_tokens=self.config.max_tokens,
+                max_tokens=self.config.output_token_limit(),
             )
             
             response = await adapter.complete(request)
@@ -426,58 +442,43 @@ Please analyze the following code:
             # 重新抛出异常，让调用者处理
             raise
 
+    def _chat_request(self, messages, temperature, max_tokens, tools, tool_choice,
+                      parallel_tool_calls, reasoning_effort, extra_body):
+        if self.config.provider in NATIVE_ONLY_PROVIDERS and (tools or any(
+            m.get("tool_calls") or m["role"] == "tool" for m in messages
+        )):
+            raise LLMError("Native tool calling is unavailable for this adapter", self.config.provider)
+        return LLMRequest(
+            messages=[LLMMessage.from_dict(m) for m in messages],
+            temperature=temperature if temperature is not None else self.config.temperature,
+            max_tokens=self.config.output_token_limit(max_tokens, reasoning_effort),
+            tools=tools, tool_choice=tool_choice, parallel_tool_calls=parallel_tool_calls,
+            reasoning_effort=reasoning_effort or self.config.reasoning_effort, extra_body=extra_body,
+        )
+
     async def chat_completion(
         self,
-        messages: List[Dict[str, str]],
+        messages: List[Dict[str, Any]],
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
         tools: Optional[List[Dict[str, Any]]] = None,
+        tool_choice: Optional[Any] = None,
+        parallel_tool_calls: Optional[bool] = None,
+        reasoning_effort: Optional[str] = None,
+        extra_body: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """
-        🔥 Agent 使用的聊天完成接口（支持工具调用）
-
-        Args:
-            messages: 消息列表，格式为 [{"role": "user", "content": "..."}]
-            temperature: 温度参数（None 时使用用户配置）
-            max_tokens: 最大token数（None 时使用用户配置）
-            tools: 工具描述列表（可选）
-
-        Returns:
-            包含 content、usage 和 tool_calls 的字典
-        """
-        # 使用用户配置作为默认值
-        actual_temperature = temperature if temperature is not None else self.config.temperature
-        actual_max_tokens = max_tokens if max_tokens is not None else self.config.max_tokens
-
-        # 转换消息格式
-        llm_messages = [
-            LLMMessage(role=msg["role"], content=msg["content"])
-            for msg in messages
-        ]
-
-        request = LLMRequest(
-            messages=llm_messages,
-            temperature=actual_temperature,
-            max_tokens=actual_max_tokens,
-            tools=tools,
-        )
-
-        adapter = LLMFactory.create_adapter(self.config)
-        response = await adapter.complete(request)
-
+        """Complete one native chat turn, including any requested function calls."""
+        request = self._chat_request(messages, temperature, max_tokens, tools, tool_choice,
+                                     parallel_tool_calls, reasoning_effort, extra_body)
+        response = await LLMFactory.create_adapter(self.config).complete(request)
         result = {
-            "content": response.content,
-            "usage": {
-                "prompt_tokens": response.usage.prompt_tokens if response.usage else 0,
-                "completion_tokens": response.usage.completion_tokens if response.usage else 0,
-                "total_tokens": response.usage.total_tokens if response.usage else 0,
-            },
+            "content": response.content, "finish_reason": response.finish_reason,
+            "usage": asdict(response.usage or LLMUsage(0, 0, 0)),
         }
-
-        # 添加工具调用信息
         if response.tool_calls:
             result["tool_calls"] = response.tool_calls
-
+        if response.reasoning_content is not None:
+            result["reasoning_content"] = response.reasoning_content
         return result
 
     async def chat_completion_raw(
@@ -499,7 +500,7 @@ Please analyze the following code:
         """
         # 使用用户配置作为默认值
         actual_temperature = temperature if temperature is not None else self.config.temperature
-        actual_max_tokens = max_tokens if max_tokens is not None else self.config.max_tokens
+        actual_max_tokens = self.config.output_token_limit(max_tokens)
 
         # 转换消息格式
         llm_messages = [
@@ -527,77 +528,33 @@ Please analyze the following code:
     
     async def chat_completion_stream(
         self,
-        messages: List[Dict[str, str]],
+        messages: List[Dict[str, Any]],
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        tool_choice: Optional[Any] = None,
+        parallel_tool_calls: Optional[bool] = None,
+        reasoning_effort: Optional[str] = None,
+        extra_body: Optional[Dict[str, Any]] = None,
     ):
-        """
-        流式聊天完成接口，逐 token 返回
-
-        Args:
-            messages: 消息列表
-            temperature: 温度参数（None 时使用用户配置）
-            max_tokens: 最大token数（None 时使用用户配置）
-
-        Yields:
-            dict: {"type": "token", "content": str} 或 {"type": "done", ...}
-        """
-        # 使用用户配置作为默认值
-        actual_temperature = temperature if temperature is not None else self.config.temperature
-        actual_max_tokens = max_tokens if max_tokens is not None else self.config.max_tokens
-
-        llm_messages = [
-            LLMMessage(role=msg["role"], content=msg["content"])
-            for msg in messages
-        ]
-
-        request = LLMRequest(
-            messages=llm_messages,
-            temperature=actual_temperature,
-            max_tokens=actual_max_tokens,
-        )
-        
+        request = self._chat_request(messages, temperature, max_tokens, tools, tool_choice,
+                                     parallel_tool_calls, reasoning_effort, extra_body)
+        adapter = LLMFactory.create_adapter(self.config)
         if self.config.provider in NATIVE_ONLY_PROVIDERS:
-            adapter = LLMFactory.create_adapter(self.config)
             response = await adapter.complete(request)
             content = response.content or ""
-            usage = None
-            if response.usage:
-                usage = {
-                    "prompt_tokens": response.usage.prompt_tokens or 0,
-                    "completion_tokens": response.usage.completion_tokens or 0,
-                    "total_tokens": response.usage.total_tokens or 0,
-                }
-            if not content:
-                yield {
-                    "type": "done",
-                    "content": "",
-                    "usage": usage,
-                    "finish_reason": response.finish_reason or "stop",
-                }
-            else:
-                accumulated = ""
-                chunk_size = 20
-                for i in range(0, len(content), chunk_size):
-                    part = content[i:i + chunk_size]
-                    accumulated += part
-                    yield {
-                        "type": "token",
-                        "content": part,
-                        "accumulated": accumulated,
-                    }
-                yield {
-                    "type": "done",
-                    "content": content,
-                    "usage": usage,
-                    "finish_reason": response.finish_reason or "stop",
-                }
+            for i in range(0, len(content), 20):
+                yield {"type": "token", "content": content[i:i + 20], "accumulated": content[:i + 20]}
+            yield {
+                "type": "done", "content": content, "finish_reason": response.finish_reason or "stop",
+                "usage": asdict(response.usage) if response.usage else None,
+                "reasoning_content": response.reasoning_content, "tool_calls": response.tool_calls or [],
+            }
         else:
-            from .adapters.litellm_adapter import LiteLLMAdapter
-            adapter = LiteLLMAdapter(self.config)
-            async for chunk in adapter.stream_complete(request):
-                yield chunk
-    
+            async with aclosing(adapter.stream_complete(request)) as stream:
+                async for chunk in stream:
+                    yield chunk
+
     def _parse_json(self, text: str) -> Dict[str, Any]:
         """从LLM响应中解析JSON（增强版）"""
         
@@ -983,7 +940,7 @@ Please analyze the following code:
                     LLMMessage(role="user", content=user_prompt)
                 ],
                 temperature=self.config.temperature,
-                max_tokens=self.config.max_tokens,
+                max_tokens=self.config.output_token_limit(),
             )
 
             response = await adapter.complete(request)

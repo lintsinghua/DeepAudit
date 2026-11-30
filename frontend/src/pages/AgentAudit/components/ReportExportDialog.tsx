@@ -6,7 +6,7 @@
  */
 
 import { useState, useEffect, useCallback, memo, useMemo, useRef } from "react";
-import { marked } from "marked";
+import { Marked } from "marked";
 import {
   Dialog,
   DialogContent,
@@ -14,6 +14,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { formatTitle } from "../utils";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -30,7 +31,6 @@ import {
   RefreshCw,
   Eye,
   Terminal,
-  Shield,
   Bug,
   CheckCircle2,
   Sparkles,
@@ -38,15 +38,12 @@ import {
   ChevronDown,
   ChevronUp,
   Search,
-  X,
   Keyboard,
   FileDown,
   Zap,
-  TrendingUp,
   Clock,
 } from "lucide-react";
 import { apiClient } from "@/shared/api/serverClient";
-import { downloadAgentReport } from "@/shared/api/agentTasks";
 import type { AgentTask, AgentFinding } from "@/shared/api/agentTasks";
 
 // ============ Types ============
@@ -123,17 +120,6 @@ const DEFAULT_EXPORT_OPTIONS: ExportOptions = {
 };
 
 // ============ Helper Functions ============
-
-function getSeverityColor(severity: string): string {
-  const colors: Record<string, string> = {
-    critical: "text-rose-600 dark:text-rose-400",
-    high: "text-orange-600 dark:text-orange-400",
-    medium: "text-amber-600 dark:text-amber-400",
-    low: "text-sky-600 dark:text-sky-400",
-    info: "text-muted-foreground",
-  };
-  return colors[severity.toLowerCase()] || colors.info;
-}
 
 function formatBytes(bytes: number): string {
   if (bytes === 0) return "0 B";
@@ -294,7 +280,7 @@ const FormatSelector = memo(function FormatSelector({
   onFormatChange: (format: ReportFormat) => void;
 }) {
   return (
-    <div className="grid grid-cols-3 gap-3">
+    <div className="space-y-2">
       {(Object.keys(FORMAT_CONFIG) as ReportFormat[]).map((format) => {
         const config = FORMAT_CONFIG[format];
         const isActive = format === activeFormat;
@@ -304,38 +290,29 @@ const FormatSelector = memo(function FormatSelector({
             key={format}
             onClick={() => onFormatChange(format)}
             className={`
-              relative p-4 rounded-xl border transition-all duration-300 text-left group
+              relative w-full px-3 py-2.5 rounded-xl border transition-all duration-200 text-left flex items-center gap-3 group
               ${isActive
-                ? `${config.bgColor} border-opacity-100 shadow-lg`
-                : "bg-muted border-border hover:border-border hover:bg-muted"
+                ? `${config.bgColor} border-opacity-100 shadow-sm`
+                : "bg-muted border-border hover:bg-muted/80"
               }
             `}
           >
-            {/* 选中指示器 */}
-            {isActive && (
-              <div className="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-primary flex items-center justify-center shadow-lg shadow-primary/30">
-                <Check className="w-3 h-3 text-foreground" />
-              </div>
-            )}
-
-            <div className={`mb-2 ${isActive ? config.color : "text-muted-foreground group-hover:text-foreground"}`}>
+            <div className={`shrink-0 ${isActive ? config.color : "text-muted-foreground group-hover:text-foreground"}`}>
               {config.icon}
             </div>
-
-            <div className={`text-sm font-semibold mb-0.5 ${isActive ? "text-foreground" : "text-foreground"}`}>
-              {config.label}
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-semibold text-foreground leading-tight">
+                {config.label}
+              </div>
+              <div className="text-xs text-muted-foreground truncate mt-0.5">
+                {config.description}
+              </div>
             </div>
-            <div className="text-xs text-muted-foreground">
-              {config.description}
-            </div>
-
-            {/* 底部装饰线 */}
-            <div
-              className={`
-                absolute bottom-0 left-1/2 -translate-x-1/2 h-0.5 rounded-full transition-all duration-300
-                ${isActive ? "w-12 bg-gradient-to-r from-transparent via-primary to-transparent" : "w-0"}
-              `}
-            />
+            {isActive && (
+              <div className="w-5 h-5 shrink-0 rounded-full bg-primary flex items-center justify-center">
+                <Check className="w-3 h-3 text-primary-foreground" />
+              </div>
+            )}
           </button>
         );
       })}
@@ -408,45 +385,6 @@ const ExportOptionsPanel = memo(function ExportOptionsPanel({
           </div>
         </div>
       </div>
-    </div>
-  );
-});
-
-// 搜索栏组件
-const PreviewSearchBar = memo(function PreviewSearchBar({
-  searchQuery,
-  onSearchChange,
-  matchCount,
-  onClear,
-}: {
-  searchQuery: string;
-  onSearchChange: (query: string) => void;
-  matchCount: number;
-  onClear: () => void;
-}) {
-  return (
-    <div className="flex items-center gap-2 px-3 py-2 bg-muted border-b border-border">
-      <Search className="w-3.5 h-3.5 text-muted-foreground" />
-      <input
-        type="text"
-        value={searchQuery}
-        onChange={(e) => onSearchChange(e.target.value)}
-        placeholder="搜索预览内容..."
-        className="flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground outline-none"
-      />
-      {searchQuery && (
-        <>
-          <span className="text-xs text-muted-foreground font-mono">
-            {matchCount} 匹配
-          </span>
-          <button
-            onClick={onClear}
-            className="p-1 rounded hover:bg-muted/50 text-muted-foreground hover:text-foreground transition-colors"
-          >
-            <X className="w-3 h-3" />
-          </button>
-        </>
-      )}
     </div>
   );
 });
@@ -592,29 +530,43 @@ const MarkdownPreview = memo(function MarkdownPreview({
         return;
       }
 
+      const renderInline = (text: string) => {
+        const tokens = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+        return tokens.map((token, i) => {
+          if (token.startsWith("**") && token.endsWith("**") && token.length > 4) {
+            return (
+              <strong key={i} className="text-foreground font-semibold">
+                {highlightText(token.slice(2, -2), searchQuery)}
+              </strong>
+            );
+          }
+          if (token.startsWith("`") && token.endsWith("`") && token.length > 2) {
+            return (
+              <code key={i} className="px-1.5 py-0.5 mx-0.5 rounded bg-muted border border-border font-mono text-xs text-foreground">
+                {highlightText(token.slice(1, -1), searchQuery)}
+              </code>
+            );
+          }
+          return <span key={i}>{highlightText(token, searchQuery)}</span>;
+        });
+      };
+
       // List items with better styling
       if (line.match(/^[-*]\s/)) {
         elements.push(
           <div key={index} className="flex gap-3 text-sm text-foreground ml-3 my-1 group">
             <span className="text-primary mt-1.5 text-xs group-hover:scale-125 transition-transform">●</span>
-            <span className="flex-1">{highlightText(line.slice(2), searchQuery)}</span>
+            <span className="flex-1 leading-relaxed">{renderInline(line.slice(2))}</span>
           </div>
         );
         return;
       }
 
-      // Bold text handling
-      if (line.includes("**")) {
-        const parts = line.split(/\*\*(.+?)\*\*/g);
-        const lineElements = parts.map((part, i) => {
-          if (i % 2 === 1) {
-            return <strong key={i} className="text-foreground font-semibold">{highlightText(part, searchQuery)}</strong>;
-          }
-          return highlightText(part, searchQuery);
-        });
+      // Bold / inline-code text handling
+      if (line.includes("**") || line.includes("`")) {
         elements.push(
           <p key={index} className="text-sm text-foreground my-1.5 leading-relaxed">
-            {lineElements}
+            {renderInline(line)}
           </p>
         );
         return;
@@ -644,7 +596,7 @@ const MarkdownPreview = memo(function MarkdownPreview({
   );
 });
 
-// JSON preview with enhanced syntax highlighting
+// JSON preview with XSS-safe single-pass React syntax highlighting
 const JsonPreview = memo(function JsonPreview({
   content,
   searchQuery = "",
@@ -652,31 +604,58 @@ const JsonPreview = memo(function JsonPreview({
   content: string;
   searchQuery?: string;
 }) {
-  const highlightJson = (json: string) => {
+  const formatted = useMemo(() => {
     try {
-      const parsed = JSON.parse(json);
-      const formatted = JSON.stringify(parsed, null, 2);
-
-      // 处理搜索高亮
-      let result = formatted
-        .replace(/"([^"]+)":/g, '<span class="text-violet-400">"$1"</span>:')
-        .replace(/: "([^"]+)"/g, ': <span class="text-emerald-400">"$1"</span>')
-        .replace(/: (\d+\.?\d*)/g, ': <span class="text-amber-400">$1</span>')
-        .replace(/: (true|false)/g, ': <span class="text-sky-400">$1</span>')
-        .replace(/: (null)/g, ': <span class="text-muted-foreground">$1</span>');
-
-      if (searchQuery) {
-        const regex = new RegExp(`(${searchQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
-        result = result.replace(regex, '<mark class="bg-primary/40 text-foreground px-0.5 rounded">$1</mark>');
-      }
-
-      return result;
+      return JSON.stringify(JSON.parse(content), null, 2);
     } catch {
-      return json;
+      return content;
     }
+  }, [content]);
+
+  const renderHighlightedJson = (jsonText: string) => {
+    if (searchQuery) {
+      const regex = new RegExp(`(${searchQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
+      return jsonText.split(regex).map((part, idx) =>
+        idx % 2 === 1
+          ? <mark key={idx} className="bg-primary/40 text-foreground px-0.5 rounded">{part}</mark>
+          : <span key={idx}>{part}</span>
+      );
+    }
+    const tokenRegex = /("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+    const nodes: React.ReactNode[] = [];
+    let lastIndex = 0;
+    let key = 0;
+    let match: RegExpExecArray | null;
+    while ((match = tokenRegex.exec(jsonText)) !== null) {
+      if (match.index > lastIndex) {
+        nodes.push(jsonText.slice(lastIndex, match.index));
+      }
+      const [full, strToken, colonSuffix, boolNull] = match;
+      if (strToken !== undefined) {
+        if (colonSuffix) {
+          nodes.push(<span key={key++} className="text-violet-600 dark:text-violet-400">{strToken}</span>);
+          nodes.push(colonSuffix);
+        } else {
+          nodes.push(<span key={key++} className="text-emerald-600 dark:text-emerald-400">{strToken}</span>);
+        }
+      } else if (boolNull !== undefined) {
+        nodes.push(
+          <span key={key++} className={boolNull === "null" ? "text-muted-foreground" : "text-sky-600 dark:text-sky-400"}>
+            {boolNull}
+          </span>
+        );
+      } else {
+        nodes.push(<span key={key++} className="text-amber-600 dark:text-amber-400">{full}</span>);
+      }
+      lastIndex = match.index + full.length;
+    }
+    if (lastIndex < jsonText.length) {
+      nodes.push(jsonText.slice(lastIndex));
+    }
+    return nodes;
   };
 
-  const lines = content.split('\n');
+  const lines = formatted.split('\n');
 
   return (
     <div className="relative">
@@ -688,10 +667,9 @@ const JsonPreview = memo(function JsonPreview({
           ))}
         </div>
       </div>
-      <pre
-        className="text-xs font-mono text-foreground whitespace-pre-wrap pl-14 py-3 leading-5"
-        dangerouslySetInnerHTML={{ __html: highlightJson(content) }}
-      />
+      <pre className="text-xs font-mono text-foreground whitespace-pre-wrap pl-14 py-3 leading-5">
+        {renderHighlightedJson(formatted)}
+      </pre>
     </div>
   );
 });
@@ -707,31 +685,44 @@ const HtmlPreview = memo(function HtmlPreview({
   const truncatedContent = content.slice(0, 5000);
   const isTruncated = content.length > 5000;
 
-  // 简单的语法高亮
-  const highlightHtml = (html: string) => {
-    let result = html
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/(&lt;\/?[a-zA-Z][a-zA-Z0-9]*)/g, '<span class="text-rose-400">$1</span>')
-      .replace(/(\s[a-zA-Z-]+)=/g, '<span class="text-amber-400">$1</span>=')
-      .replace(/"([^"]*)"/g, '"<span class="text-emerald-400">$1</span>"')
-      .replace(/(&lt;!DOCTYPE[^&]*&gt;)/gi, '<span class="text-muted-foreground">$1</span>');
-
-    if (searchQuery) {
-      const regex = new RegExp(`(${searchQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
-      result = result.replace(regex, '<mark class="bg-primary/40 text-foreground px-0.5 rounded">$1</mark>');
+  // 单遍安全的 HTML 语法高亮（避免正则二次替换破坏已生成的 span 标签）
+  const renderHighlightedHtml = (html: string) => {
+    const tokenRegex = /(<!DOCTYPE[^>]*>|<\/?[a-zA-Z][a-zA-Z0-9-]*|\s+[a-zA-Z-:]+(?==)|"[^"]*"|\/?>)/gi;
+    const nodes: React.ReactNode[] = [];
+    let lastIndex = 0;
+    let key = 0;
+    let match: RegExpExecArray | null;
+    while ((match = tokenRegex.exec(html)) !== null) {
+      if (match.index > lastIndex) {
+        nodes.push(html.slice(lastIndex, match.index));
+      }
+      const token = match[0];
+      let cls = "text-muted-foreground";
+      if (token.startsWith("<!DOCTYPE")) cls = "text-muted-foreground";
+      else if (token.startsWith("<")) cls = "text-rose-500 dark:text-rose-400";
+      else if (token.startsWith('"')) cls = "text-emerald-600 dark:text-emerald-400";
+      else if (token === ">" || token === "/>") cls = "text-rose-500 dark:text-rose-400";
+      else cls = "text-amber-600 dark:text-amber-400";
+      nodes.push(<span key={key++} className={cls}>{token}</span>);
+      lastIndex = match.index + token.length;
     }
-
-    return result;
+    if (lastIndex < html.length) {
+      nodes.push(html.slice(lastIndex));
+    }
+    if (!searchQuery) return nodes;
+    const regex = new RegExp(`(${searchQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
+    return html.split(regex).map((part, idx) =>
+      idx % 2 === 1
+        ? <mark key={idx} className="bg-primary/40 text-foreground px-0.5 rounded">{part}</mark>
+        : <span key={idx}>{part}</span>
+    );
   };
 
   return (
     <div className="relative">
-      <pre
-        className="text-xs font-mono text-muted-foreground whitespace-pre-wrap leading-5"
-        dangerouslySetInnerHTML={{ __html: highlightHtml(truncatedContent) }}
-      />
+      <pre className="text-xs font-mono text-muted-foreground whitespace-pre-wrap leading-5">
+        {renderHighlightedHtml(truncatedContent)}
+      </pre>
       {isTruncated && (
         <div className="mt-4 pt-4 border-t border-border text-center">
           <span className="text-xs text-muted-foreground bg-muted px-3 py-1.5 rounded-full">
@@ -836,9 +827,51 @@ export const ReportExportDialog = memo(function ReportExportDialog({
     }
   }, [task]);
 
-  // Generate HTML report from markdown
+  // Generate HTML report from markdown (XSS-safe: escape raw HTML and disallow unsafe URL schemes)
+  const escapeHtml = (value: string): string =>
+    value
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+
+  const safeReportUrl = (href?: string | null): string | null => {
+    if (!href) return null;
+    const trimmed = href.trim();
+    if (trimmed.startsWith("#") || trimmed.startsWith("/")) return trimmed;
+    try {
+      const parsed = new URL(trimmed);
+      return parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "mailto:"
+        ? trimmed
+        : null;
+    } catch {
+      return null;
+    }
+  };
+
   const generateHtmlReport = async (markdown: string, task: AgentTask): Promise<string> => {
-    const contentHtml = await marked.parse(markdown);
+    const safeMarked = new Marked({
+      renderer: {
+        html({ text }) {
+          return escapeHtml(text);
+        },
+        link({ href, title, tokens }) {
+          const label = this.parser.parseInline(tokens);
+          const safeHref = safeReportUrl(href);
+          if (!safeHref) return label;
+          const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
+          return `<a href="${escapeHtml(safeHref)}"${titleAttr} target="_blank" rel="noopener noreferrer">${label}</a>`;
+        },
+        image({ href, title, text }) {
+          const safeHref = safeReportUrl(href);
+          if (!safeHref) return escapeHtml(text || "");
+          const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
+          return `<img src="${escapeHtml(safeHref)}" alt="${escapeHtml(text || "")}"${titleAttr} />`;
+        },
+      },
+    });
+    const contentHtml = await safeMarked.parse(markdown);
     const score = task.security_score;
     const scoreDisplay = score?.toFixed(0) ?? "—";
     const totalFindings = task.findings_count || 0;
@@ -847,7 +880,7 @@ export const ReportExportDialog = memo(function ReportExportDialog({
     const mediumCount = task.medium_count || 0;
     const lowCount = task.low_count || 0;
     const verifiedCount = task.verified_count || 0;
-    const taskName = task.name || `Task ${task.id.slice(0, 8)}`;
+    const taskName = escapeHtml(formatTitle(task.name || "") || `Task ${task.id.slice(0, 8)}`);
     const generateDate = new Date().toLocaleString('zh-CN', {
       year: 'numeric',
       month: '2-digit',
@@ -1488,7 +1521,6 @@ export const ReportExportDialog = memo(function ReportExportDialog({
           <div class="footer-brand-icon">D</div>
           DeepAudit
         </div>
-        <span>·</span>
         <span>${generateDate}</span>
       </div>
     </div>
@@ -1541,7 +1573,7 @@ export const ReportExportDialog = memo(function ReportExportDialog({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, preview.content]);
+  }, [open, activeFormat, preview.content]);
 
   // Handle copy to clipboard
   const handleCopy = async () => {
@@ -1563,7 +1595,8 @@ export const ReportExportDialog = memo(function ReportExportDialog({
 
     setDownloading(true);
     try {
-      let content = preview.content;
+      // A late preview response can belong to a previously selected format.
+      let content = previewCache.current.get(activeFormat) ?? "";
       let filename = `audit_report_${task.name || task.id.substring(0, 8)}_${new Date().toISOString().slice(0, 10)}`;
       const config = FORMAT_CONFIG[activeFormat];
 
@@ -1638,7 +1671,7 @@ export const ReportExportDialog = memo(function ReportExportDialog({
                   </DialogTitle>
                   <p className="text-xs text-muted-foreground mt-1 font-mono flex items-center gap-2">
                     <Clock className="w-3 h-3" />
-                    {task.name || `Task ${task.id.slice(0, 8)}`}
+                    {formatTitle(task.name || "") || `Task ${task.id.slice(0, 8)}`}
                   </p>
                 </div>
               </div>

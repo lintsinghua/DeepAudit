@@ -1,12 +1,16 @@
 import logging
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import BigInteger, cast, func, or_, update
 
 from app.core.config import settings
 from app.api.v1.api import api_router
 from app.db.session import AsyncSessionLocal
 from app.db.init_db import init_db
+from app.models.agent_task import AgentTask, AgentTaskStatus
+from app.services.audit_engine.persistence import _running_asyncio_tasks, worker_presence
 
 # 配置日志
 logging.basicConfig(level=logging.INFO)
@@ -49,6 +53,23 @@ async def check_agent_services():
     return issues
 
 
+async def recover_interrupted_v2_tasks(db):
+    active = [task_id for task_id, worker in _running_asyncio_tasks.items() if not worker.done()]
+    stale = update(AgentTask).where(
+        AgentTask.engine_version == "v2", AgentTask.status == AgentTaskStatus.RUNNING,
+        AgentTask.id.not_in(active),
+    )
+    if db.get_bind().dialect.name == "postgresql":
+        owner = cast(AgentTask.audit_plan["worker_instance"].as_string(), BigInteger)
+        stale = stale.where(or_(owner.is_(None), func.pg_try_advisory_xact_lock(owner)))
+    await db.execute(stale.values(
+        status=AgentTaskStatus.FAILED,
+        completed_at=datetime.now(timezone.utc),
+        error_message="服务重启导致任务中断，可点击断点续跑从最近检查点恢复",
+    ))
+    await db.commit()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """
@@ -58,9 +79,16 @@ async def lifespan(app: FastAPI):
     logger.info("DeepAudit 后端服务启动中...")
 
     # 先完成凭据升级，再开始接受请求。
-    async with AsyncSessionLocal() as db:
+    async with AsyncSessionLocal() as db, worker_presence(db):
         await init_db(db)
+        await recover_interrupted_v2_tasks(db)
+        await _log_startup_services()
+        yield
 
+    logger.info("DeepAudit 后端服务已关闭")
+
+
+async def _log_startup_services():
     # 检查 Agent 服务
     logger.info("检查 Agent 核心服务...")
     issues = await check_agent_services()
@@ -78,10 +106,6 @@ async def lifespan(app: FastAPI):
     logger.info("DeepAudit 后端服务已启动")
     logger.info(f"API 文档: http://localhost:8000/docs")
     logger.info("=" * 50)
-
-    yield
-
-    logger.info("DeepAudit 后端服务已关闭")
 
 
 app = FastAPI(

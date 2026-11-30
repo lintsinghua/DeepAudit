@@ -92,14 +92,13 @@ RUN apt-get update && \
         libgdk-pixbuf-2.0-0 \
         libglib2.0-0 \
         shared-mime-info \
-        fonts-noto-cjk \
+        fonts-wqy-microhei \
     && fc-cache -fv \
     && rm -rf /var/lib/apt/lists/* \
     && apt-get clean
 
-# 从构建阶段复制虚拟环境和 uv
+# 从构建阶段复制虚拟环境（运行时无需 uv）
 COPY --from=builder /app/.venv /app/.venv
-COPY --from=builder /usr/local/bin/uv /usr/local/bin/uv
 
 # 复制应用代码
 COPY . .

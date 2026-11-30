@@ -1,0 +1,84 @@
+.audit-workbench :where(button, a, select, summary, [tabindex]):focus-visible,
+.audit-config :where(button, a, select, summary, [tabindex]):focus-visible {
+  outline: 2px solid hsl(var(--primary));
+  outline-offset: 2px;
+}
+
+.audit-main {
+  container: audit-main / inline-size;
+}
+
+.audit-toolbar {
+  min-height: 3rem;
+}
+
+.audit-log-tag {
+  border-color: color-mix(in srgb, currentColor 32%, transparent);
+  background-color: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.audit-terminal {
+  max-height: 14rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.audit-cursor {
+  animation: audit-blink 1s step-end infinite;
+}
+
+@keyframes audit-blink {
+  50% { opacity: 0; }
+}
+
+/* The application sidebar can collapse independently of the viewport. */
+@container audit-main (max-width: 58rem) {
+  .audit-tab-strip [aria-selected="false"] .audit-tab-icon { display: none; }
+}
+
+@container audit-main (max-width: 50rem) {
+  .audit-toolbar { flex-wrap: wrap; padding-block: 0.25rem; }
+  .audit-tab-strip, .audit-trace-controls { width: 100%; }
+  .audit-trace-controls { padding-bottom: 0.25rem; }
+}
+
+@container audit-main (max-width: 39rem) {
+  .audit-tab-icon, .audit-evidence-label { display: none; }
+  .audit-log-header { gap: 0.375rem; padding-inline: 0.5rem; }
+  .audit-agent-badge { max-width: 5rem; }
+}
+
+@container audit-main (max-width: 31rem) {
+  .audit-log-header { gap: 0.25rem; font-size: 10px; }
+  .audit-agent-icon { display: block; }
+  .audit-agent-name { display: none; }
+  .audit-tool-state { @apply sr-only; }
+  .audit-log-status { max-width: 4rem; }
+}
+
+@container audit-main (max-width: 26rem) {
+  .audit-tab-strip [role="tablist"] {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    min-width: 0;
+    width: 100%;
+  }
+}
+
+@container audit-main (max-width: 22rem) {
+  .audit-auto-label { display: none; }
+  .audit-log-header { gap: 0.1875rem; padding-inline: 0.375rem; }
+  .audit-status-text { @apply sr-only; }
+  .audit-status-icon { display: block; }
+  .audit-log-header .audit-log-tag,
+  .audit-log-header button { padding-inline: 0.1875rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .audit-workbench *, .audit-config * {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

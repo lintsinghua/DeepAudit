@@ -17,6 +17,10 @@ if sys.platform == 'darwin':
 
 from weasyprint import HTML, CSS
 from weasyprint.text.fonts import FontConfiguration
+try:
+    from weasyprint.urls import URLFetcherResponse
+except ImportError:
+    URLFetcherResponse = None
 from jinja2 import Template
 from markupsafe import Markup
 
@@ -56,7 +60,7 @@ class ReportGenerator:
             }
             
             body {
-                font-family: "Songti SC", "SimSun", "Times New Roman", serif;
+                font-family: "WenQuanYi Micro Hei", "WenQuanYi Zen Hei", "Noto Sans CJK SC", "Songti SC", "SimSun", "Times New Roman", serif;
                 color: #000;
                 line-height: 1.3; /* Tighter line height */
                 font-size: 10pt;
@@ -353,11 +357,35 @@ class ReportGenerator:
                 {% if issue.code_snippet %}
                 <div class="code-snippet mono">{{ issue.code_snippet }}</div>
                 {% endif %}
-                
+
+                {% if issue.critic_reasoning %}
+                <div class="suggestion">
+                    <strong>Critic 审查:</strong> [{{ issue.critic_verdict or 'reviewed' }}] {{ issue.critic_reasoning }}
+                </div>
+                {% endif %}
+
+                {% if issue.evidence_chain %}
+                <div style="margin: 6px 0; font-size: 8.5pt;">
+                    <strong>跨文件证据链:</strong>
+                    {% for step in issue.evidence_chain %}
+                    <div class="mono" style="margin: 3px 0 2px 8px;">
+                        {{ step.step }}. [{{ step.role }}] {{ step.file_path }}:{{ step.line_start }}{% if step.symbol %} ({{ step.symbol }}){% endif %} — {{ step.explanation }}
+                    </div>
+                    {% if step.code_snippet %}
+                    <div class="code-snippet mono" style="margin-left: 12px;">{{ step.code_snippet }}</div>
+                    {% endif %}
+                    {% endfor %}
+                </div>
+                {% endif %}
+
                 {% if issue.suggestion %}
                 <div class="suggestion">
                     <strong>建议:</strong> {{ issue.suggestion }}
                 </div>
+                {% endif %}
+
+                {% if issue.fix_code %}
+                <div class="code-snippet mono">{{ issue.fix_code }}</div>
                 {% endif %}
             </div>
             {% endfor %}
@@ -448,6 +476,27 @@ class ReportGenerator:
             item['title'] = cls._escape_html(item.get('title', ''))
             item['file_path'] = cls._escape_html(item.get('file_path'))
 
+            # v2 扩展字段（可选，向后兼容）
+            item['critic_verdict'] = cls._escape_html(item.get('critic_verdict'))
+            item['critic_reasoning'] = cls._escape_html(item.get('critic_reasoning'))
+            fix_code = item.get('fix_code')
+            item['fix_code'] = cls._escape_html(fix_code) if fix_code else None
+            raw_chain = item.get('evidence_chain') or []
+            escaped_chain = []
+            if isinstance(raw_chain, list):
+                for step in raw_chain:
+                    if isinstance(step, dict):
+                        escaped_chain.append({
+                            'step': cls._escape_html(step.get('step', '')),
+                            'role': cls._escape_html(step.get('role', 'propagator')),
+                            'file_path': cls._escape_html(step.get('file_path', '')),
+                            'line_start': cls._escape_html(step.get('line_start', '')),
+                            'symbol': cls._escape_html(step.get('symbol')),
+                            'explanation': cls._escape_html(step.get('explanation', '')),
+                            'code_snippet': cls._escape_html(step.get('code_snippet')),
+                        })
+            item['evidence_chain'] = escaped_chain
+
             processed.append(item)
         return processed
 
@@ -459,7 +508,10 @@ class ReportGenerator:
 
         def fetch_report_resource(url):
             if logo_b64 and url == f"data:image/png;base64,{logo_b64}":
-                return {"string": base64.b64decode(logo_b64), "mime_type": "image/png"}
+                payload = base64.b64decode(logo_b64)
+                if URLFetcherResponse is not None:
+                    return URLFetcherResponse(url, payload, headers={"Content-Type": "image/png"})
+                return {"string": payload, "mime_type": "image/png"}
             raise ValueError("报告仅支持内嵌的项目 Logo")
         
         template = Template(cls._TEMPLATE, autoescape=True)
@@ -509,5 +561,27 @@ class ReportGenerator:
                 ('问题总数', len(issues))
             ],
             'issues': cls._process_issues(issues)
+        }
+        return cls._render_pdf(context)
+
+    @classmethod
+    def generate_agent_report(cls, task: Dict[str, Any], findings: List[Dict[str, Any]], project: str = "项目") -> bytes:
+        score = task.get('security_score')
+        if score is None:
+            score = task.get('quality_score', 0)
+        engine_label = task.get('engine_version', 'v2')
+        mode_label = task.get('engine_mode', 'standard')
+        context = {
+            'title': 'Agent 白盒安全审计报告',
+            'subtitle': f"项目: {project} | 引擎: {engine_label} ({mode_label})",
+            'generated_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+            'report_id': f"AGENT-{str(task.get('id', ''))[:8]}",
+            'score': score or 0,
+            'stats': [
+                ('有效漏洞', len(findings)),
+                ('已验证', sum(1 for f in findings if f.get('is_verified'))),
+                ('分析文件', task.get('analyzed_files', 0)),
+            ],
+            'issues': cls._process_issues(findings),
         }
         return cls._render_pdf(context)

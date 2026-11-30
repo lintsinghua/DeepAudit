@@ -4,8 +4,69 @@
  */
 
 import { apiClient } from "./serverClient";
+import { isAxiosError } from "axios";
+import { EventSourceParserStream } from "eventsource-parser/stream";
 
 // ============ Types ============
+
+export type EngineMode = "standard" | "deep_joern" | "deep_codeql";
+export type AuditProfile = "quick" | "standard" | "deep";
+export type VerificationTier = "tier_a_poc" | "tier_b_script" | "tier_c_static" | "legacy_verified" | "unverified";
+export type CriticVerdict = "accepted" | "downgraded" | "rejected_fp";
+
+export interface EvidenceStep {
+  step: number;
+  role: string;
+  file_path: string;
+  line_start: number;
+  line_end: number;
+  symbol?: string | null;
+  code_snippet?: string;
+  explanation?: string;
+}
+
+export interface AuditSlice {
+  id: string;
+  task_id: string;
+  slice_key: string;
+  slice_type: string;
+  title: string;
+  priority: string;
+  target_files: string[];
+  entry_points: string[];
+  signal_ids: string[];
+  status: string;
+  assigned_agent_id: string | null;
+  findings_count: number;
+  duration_ms: number | null;
+}
+
+export interface AuditSastSignal {
+  id: string;
+  task_id: string;
+  tool_name: string;
+  rule_id: string;
+  cwe_id: string | null;
+  severity: string;
+  file_path: string;
+  line_start: number;
+  line_end: number | null;
+  message: string;
+  snippet: string | null;
+  cluster_key: string | null;
+  triage_status: string;
+  linked_finding_id: string | null;
+}
+
+export interface AuditBlackboardNote {
+  id: string;
+  task_id: string;
+  note_type: string;
+  note_key: string;
+  payload: Record<string, unknown>;
+  author_agent_id: string | null;
+  created_at: string;
+}
 
 export interface AgentTask {
   id: string;
@@ -16,6 +77,23 @@ export interface AgentTask {
   status: string;
   current_phase: string | null;
   current_step: string | null;
+  engine_version: "v1" | "v2";
+  engine_mode: EngineMode;
+  audit_profile: AuditProfile;
+  max_concurrency: number;
+  token_budget?: number | null;
+  timeout_seconds?: number | null;
+  repo_stats: Record<string, unknown> | null;
+  attack_surface_summary: Record<string, unknown> | null;
+  slices_total: number;
+  slices_completed: number;
+  signals_total: number;
+  signals_triaged: number;
+  findings_rejected_fp: number;
+  tokens_prompt: number;
+  tokens_completion: number;
+  tokens_cached: number;
+  estimated_cost_usd: number | null;
 
   // 统计
   total_files: number;
@@ -46,6 +124,8 @@ export interface AgentTask {
   created_at: string;
   started_at: string | null;
   completed_at: string | null;
+  active_duration_ms?: number | null;
+  run_started_at?: string | null;
 
   // 进度
   progress_percentage: number;
@@ -63,6 +143,7 @@ export interface AgentTask {
 
 export interface AgentFinding {
   id: string;
+  candidate_id?: string | null;
   task_id: string;
   vulnerability_type: string;
   severity: string;
@@ -83,6 +164,21 @@ export interface AgentFinding {
   fix_code: string | null;
   ai_explanation: string | null;
   ai_confidence: number | null;
+  cwe_id: string | null;
+  original_severity: string | null;
+  evidence_chain: EvidenceStep[] | null;
+  hard_gate_passed: boolean | null;
+  critic_verdict: CriticVerdict | null;
+  critic_confidence: number | null;
+  critic_reasoning: string | null;
+  counter_evidence: Record<string, unknown>[] | null;
+  attack_preconditions: string | null;
+  verification_tier: VerificationTier;
+  poc_output: string | null;
+  poc_steps: string[] | null;
+  slice_id: string | null;
+  signal_id: string | null;
+  fix_description: string | null;
 
   created_at: string;
 }
@@ -91,21 +187,37 @@ export interface AgentEvent {
   id: string;
   task_id: string;
   event_type: string;
+  type?: string;
+  agent_id?: string | null;
+  agent_role?: string | null;
+  agent_name?: string;
+  payload?: Record<string, unknown> | null;
+  tool?: { name?: string; input?: unknown; output?: unknown; duration_ms?: number };
+  token?: string;
+  accumulated?: string;
+  status?: string;
   phase: string | null;
   message: string | null;
   tool_name: string | null;
-  tool_input?: Record<string, unknown>;
-  tool_output?: Record<string, unknown>;
+  tool_input?: unknown;
+  tool_output?: unknown;
   tool_duration_ms: number | null;
   finding_id: string | null;
+  severity?: string | null;
+  verdict?: string | null;
+  verification_tier?: string | null;
+  verification_status?: string | null;
   tokens_used?: number;
-  metadata?: Record<string, unknown>;
+  metadata?: Record<string, unknown> | null;
   sequence: number;
   timestamp: string;
 }
 
 export interface CreateAgentTaskRequest {
   project_id: string;
+  engine_mode?: EngineMode;
+  audit_profile?: AuditProfile;
+  max_concurrency?: number;
   name?: string;
   description?: string;
   audit_scope?: Record<string, unknown>;
@@ -184,6 +296,13 @@ export async function startAgentTask(taskId: string): Promise<{ message: string;
   return response.data;
 }
 
+export async function resumeAgentTask(taskId: string, body?: {
+  checkpoint_id?: string; token_budget?: number; additional_token_budget?: number; timeout_seconds?: number;
+}): Promise<{ message: string; task_id: string; token_budget?: number | null }> {
+  const response = await apiClient.post(`/agent-tasks/${taskId}/resume`, body);
+  return response.data;
+}
+
 /**
  * 取消 Agent 任务
  */
@@ -212,9 +331,37 @@ export async function getAgentFindings(
     severity?: string;
     vulnerability_type?: string;
     is_verified?: boolean;
+    include_rejected?: boolean;
+    verification_tier?: string;
+    critic_verdict?: string;
+    skip?: number;
+    limit?: number;
   }
 ): Promise<AgentFinding[]> {
   const response = await apiClient.get(`/agent-tasks/${taskId}/findings`, { params });
+  return response.data;
+}
+
+export async function getAgentSlices(taskId: string): Promise<AuditSlice[]> {
+  const response = await apiClient.get(`/agent-tasks/${taskId}/slices`);
+  return response.data;
+}
+
+export async function getAgentSignals(taskId: string, params?: {
+  tool_name?: string;
+  triage_status?: string;
+  severity?: string;
+  skip?: number;
+  limit?: number;
+}): Promise<AuditSastSignal[]> {
+  const response = await apiClient.get(`/agent-tasks/${taskId}/signals`, { params });
+  return response.data;
+}
+
+export async function getAgentBlackboard(taskId: string, noteType?: string): Promise<AuditBlackboardNote[]> {
+  const response = await apiClient.get(`/agent-tasks/${taskId}/blackboard`, {
+    params: noteType ? { note_type: noteType } : undefined,
+  });
   return response.data;
 }
 
@@ -233,9 +380,16 @@ export async function updateAgentFinding(
   taskId: string,
   findingId: string,
   data: { status?: string }
-): Promise<AgentFinding> {
-  const response = await apiClient.patch(`/agent-tasks/${taskId}/findings/${findingId}`, data);
-  return response.data;
+): Promise<AgentFinding | { finding_id: string; status: string; message?: string }> {
+  const url = `/agent-tasks/${taskId}/findings/${findingId}`;
+  try {
+    return (await apiClient.patch(url, data)).data;
+  } catch (error) {
+    // The legacy PATCH handler names human confirmation "verified".
+    if (data.status !== "confirmed" || !isAxiosError(error) || error.response?.status !== 400 ||
+        error.response.data?.detail !== "无效的状态: confirmed") throw error;
+    return (await apiClient.patch(url, { status: "verified" })).data;
+  }
 }
 
 /**
@@ -250,12 +404,15 @@ export async function getAgentTaskSummary(taskId: string): Promise<AgentTaskSumm
  * 创建 SSE 事件源
  */
 export function createAgentEventSource(taskId: string, afterSequence = 0): EventSource {
-  const baseUrl = import.meta.env.VITE_API_URL || "";
-  const url = `${baseUrl}/api/v1/agent-tasks/${taskId}/events?after_sequence=${afterSequence}`;
+  const url = eventStreamUrl(taskId, afterSequence);
 
   // 注意：EventSource 不支持自定义 headers，需要通过 URL 参数或 cookie 传递认证
   // 如果需要认证，可以考虑使用 fetch + ReadableStream 替代
   return new EventSource(url, { withCredentials: true });
+}
+
+function eventStreamUrl(taskId: string, afterSequence: number) {
+  return apiClient.getUri({ url: `/agent-tasks/${taskId}/events`, params: { after_sequence: afterSequence } });
 }
 
 /**
@@ -264,15 +421,13 @@ export function createAgentEventSource(taskId: string, afterSequence = 0): Event
 export async function* streamAgentEvents(
   taskId: string,
   afterSequence = 0,
-  signal?: AbortSignal
-): AsyncGenerator<AgentEvent, void, unknown> {
+  signal?: AbortSignal,
+  onOpen?: () => void,
+): AsyncGenerator<Partial<AgentEvent>, void, unknown> {
   const token = localStorage.getItem("access_token") || sessionStorage.getItem("access_token");
-  const baseUrl = import.meta.env.VITE_API_URL || "";
-  const url = `${baseUrl}/api/v1/agent-tasks/${taskId}/events?after_sequence=${afterSequence}`;
-
-  const response = await fetch(url, {
+  const response = await fetch(eventStreamUrl(taskId, afterSequence), {
     headers: {
-      Authorization: `Bearer ${token}`,
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       Accept: "text/event-stream",
     },
     signal,
@@ -282,14 +437,10 @@ export async function* streamAgentEvents(
     throw new Error(`Failed to connect to event stream: ${response.statusText}`);
   }
 
-  const reader = response.body?.getReader();
-  if (!reader) {
-    throw new Error("No response body");
-  }
-
-  const decoder = new TextDecoder();
-  let buffer = "";
-
+  if (!response.body) throw new Error("No response body");
+  const reader = response.body.pipeThrough(new TextDecoderStream())
+    .pipeThrough(new EventSourceParserStream()).getReader();
+  onOpen?.();
   try {
     while (true) {
       const { done, value } = await reader.read();
@@ -298,25 +449,17 @@ export async function* streamAgentEvents(
         break;
       }
 
-      buffer += decoder.decode(value, { stream: true });
-
-      // 解析 SSE 格式
-      const lines = buffer.split("\n");
-      buffer = lines.pop() || "";
-
-      for (const line of lines) {
-        if (line.startsWith("data: ")) {
-          const data = line.slice(6);
-          try {
-            const event = JSON.parse(data) as AgentEvent;
-            yield event;
-          } catch {
-            // 忽略解析错误
-          }
+      try {
+        const frame = JSON.parse(value.data);
+        if (frame && typeof frame === "object" && !Array.isArray(frame)) {
+          yield { ...frame, event_type: frame.event_type || frame.type || value.event, id: frame.id || value.id };
         }
+      } catch {
+        // Non-JSON keepalives from older deployments.
       }
     }
   } finally {
+    await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
 }
@@ -328,6 +471,8 @@ export interface AgentTreeNode {
   agent_id: string;
   agent_name: string;
   agent_type: string;
+  role?: string | null;
+  slice_id?: string | null;
   parent_agent_id: string | null;
   depth: number;
   task_description: string | null;
@@ -380,9 +525,13 @@ export interface CheckpointDetail extends AgentCheckpoint {
 /**
  * 获取任务的 Agent 树结构
  */
-export async function getAgentTree(taskId: string): Promise<AgentTreeResponse> {
-  const response = await apiClient.get(`/agent-tasks/${taskId}/agent-tree`);
-  return response.data;
+export async function getAgentTree(taskId: string, legacy = false): Promise<AgentTreeResponse> {
+  try {
+    return (await apiClient.get(`/agent-tasks/${taskId}/tree`)).data;
+  } catch (error) {
+    if (!legacy || !isAxiosError(error) || error.response?.status !== 404) throw error;
+    return (await apiClient.get(`/agent-tasks/${taskId}/agent-tree`)).data;
+  }
 }
 
 /**

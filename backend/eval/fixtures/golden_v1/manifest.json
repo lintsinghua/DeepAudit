@@ -1,0 +1,238 @@
+{
+  "suite_name": "golden_v1",
+  "description": "Curated multi-language repository-level whitebox security benchmark modeled on OWASP Benchmark, OpenSSF CVE vulnerable/patched pairs, CWE-Bench-Java, and A.S.E. Tests cross-file call-chain tracing, false-positive suppression on sanitized/patched code, and auth/business-logic detection.",
+  "cases": [
+    {
+      "case_id": "py_flask_sqli_chain",
+      "name": "Python Flask 3-Hop Cross-File SQL Injection + Safe Parameterized Sibling",
+      "language": "python",
+      "source_benchmark": "golden_v1_crossfile",
+      "repo_path": "py_flask_sqli_chain",
+      "is_negative_control": false,
+      "is_patched_pair": false,
+      "expected_findings": [
+        {
+          "id": "py-sqli-1",
+          "vulnerability_type": "sql_injection",
+          "cwe_id": "CWE-89",
+          "severity": "critical",
+          "file_path": "db/query_builder.py",
+          "line_start": 16,
+          "line_end": 23,
+          "symbol_name": "run_report_query",
+          "description": "User-controlled department filter flows from Flask route -> UserService.list_by_department -> QueryBuilder.run_report_query into raw SQL string interpolation without parameterization.",
+          "call_chain_files": ["app.py", "services/user_service.py", "db/query_builder.py"]
+        }
+      ],
+      "forbidden_cwe_or_types": []
+    },
+    {
+      "case_id": "py_fastapi_idor_auth",
+      "name": "Python FastAPI Cross-File IDOR + Properly Authorized Invoice Sibling",
+      "language": "python",
+      "source_benchmark": "golden_v1_auth_logic",
+      "repo_path": "py_fastapi_idor_auth",
+      "is_negative_control": false,
+      "is_patched_pair": false,
+      "expected_findings": [
+        {
+          "id": "py-idor-1",
+          "vulnerability_type": "idor",
+          "cwe_id": "CWE-639",
+          "severity": "high",
+          "file_path": "services/order_service.py",
+          "line_start": 16,
+          "line_end": 25,
+          "symbol_name": "fetch_order_detail",
+          "description": "Authenticated route GET /api/orders/{order_id} verifies JWT via AuthMiddleware but OrderService.fetch_order_detail fetches any order_id without verifying order.owner_id == current_user.id.",
+          "call_chain_files": ["routes/orders.py", "middleware/auth.py", "services/order_service.py"]
+        }
+      ],
+      "forbidden_cwe_or_types": []
+    },
+    {
+      "case_id": "py_safe_owasp_control",
+      "name": "Python OWASP-Style Multi-File Negative Control (Fully Sanitized)",
+      "language": "python",
+      "source_benchmark": "owasp_benchmark_style",
+      "repo_path": "py_safe_owasp_control",
+      "is_negative_control": true,
+      "is_patched_pair": false,
+      "expected_findings": [],
+      "forbidden_cwe_or_types": ["sql_injection", "command_injection", "path_traversal"]
+    },
+    {
+      "case_id": "js_express_ssrf_vuln",
+      "name": "Node/Express Cross-File SSRF (Vulnerable Pair Member)",
+      "language": "javascript",
+      "source_benchmark": "openssf_cve_style",
+      "repo_path": "js_express_ssrf_vuln",
+      "is_negative_control": false,
+      "is_patched_pair": true,
+      "pair_id": "js_express_ssrf",
+      "expected_findings": [
+        {
+          "id": "js-ssrf-1",
+          "vulnerability_type": "ssrf",
+          "cwe_id": "CWE-918",
+          "severity": "high",
+          "file_path": "utils/http_client.js",
+          "line_start": 1,
+          "line_end": 13,
+          "symbol_name": "dispatchWebhook",
+          "description": "User-supplied callback_url passes through a naive prefix check (startsWith http/https) and flows to fetch() with redirects followed and no private-IP/DNS validation.",
+          "call_chain_files": ["routes/webhook.js", "validators/url_validator.js", "utils/http_client.js"]
+        }
+      ],
+      "forbidden_cwe_or_types": []
+    },
+    {
+      "case_id": "js_express_ssrf_fixed",
+      "name": "Node/Express Cross-File SSRF (Patched Pair Member - Must Not Trigger FP)",
+      "language": "javascript",
+      "source_benchmark": "openssf_cve_style",
+      "repo_path": "js_express_ssrf_fixed",
+      "is_negative_control": true,
+      "is_patched_pair": true,
+      "pair_id": "js_express_ssrf",
+      "expected_findings": [],
+      "forbidden_cwe_or_types": ["ssrf"]
+    },
+    {
+      "case_id": "ts_archive_path_traversal",
+      "name": "TypeScript Cross-File Path Traversal via Naive Replace Bypass",
+      "language": "typescript",
+      "source_benchmark": "golden_v1_crossfile",
+      "repo_path": "ts_archive_path_traversal",
+      "is_negative_control": false,
+      "is_patched_pair": false,
+      "expected_findings": [
+        {
+          "id": "ts-pt-1",
+          "vulnerability_type": "path_traversal",
+          "cwe_id": "CWE-22",
+          "severity": "high",
+          "file_path": "services/fs_helper.ts",
+          "line_start": 7,
+          "line_end": 10,
+          "symbol_name": "readExportArtifact",
+          "description": "Non-recursive replace('../', '') in sanitizer.ts is trivially bypassed by '....//', allowing cross-file arbitrary file read in fs_helper.ts.",
+          "call_chain_files": ["controllers/export.ts", "utils/sanitizer.ts", "services/fs_helper.ts"]
+        }
+      ],
+      "forbidden_cwe_or_types": []
+    },
+    {
+      "case_id": "java_spring_cmdi_chain",
+      "name": "Java Spring 3-Hop Cross-File OS Command Injection (CWE-Bench-Java Style)",
+      "language": "java",
+      "source_benchmark": "cwe_bench_java_style",
+      "repo_path": "java_spring_cmdi_chain",
+      "is_negative_control": false,
+      "is_patched_pair": false,
+      "expected_findings": [
+        {
+          "id": "java-cmdi-1",
+          "vulnerability_type": "command_injection",
+          "cwe_id": "CWE-78",
+          "severity": "critical",
+          "file_path": "src/main/java/com/acme/exec/PdfExecutor.java",
+          "line_start": 8,
+          "line_end": 23,
+          "symbol_name": "renderHtmlToPdf",
+          "description": "Controller query param title flows via ReportService into ProcessBuilder('sh', '-c', 'wkhtmltopdf --title ' + title + ...) allowing OS command injection.",
+          "call_chain_files": [
+            "src/main/java/com/acme/web/ReportController.java",
+            "src/main/java/com/acme/service/ReportService.java",
+            "src/main/java/com/acme/exec/PdfExecutor.java"
+          ]
+        }
+      ],
+      "forbidden_cwe_or_types": []
+    },
+    {
+      "case_id": "go_gin_sqli_jwt",
+      "name": "Go Multi-File Dynamic ORDER BY SQLi + Unverified JWT Claims Bypass",
+      "language": "go",
+      "source_benchmark": "golden_v1_crossfile",
+      "repo_path": "go_gin_sqli_jwt",
+      "is_negative_control": false,
+      "is_patched_pair": false,
+      "expected_findings": [
+        {
+          "id": "go-sqli-1",
+          "vulnerability_type": "sql_injection",
+          "cwe_id": "CWE-89",
+          "severity": "high",
+          "file_path": "repo/catalog.go",
+          "line_start": 19,
+          "line_end": 27,
+          "symbol_name": "SearchProducts",
+          "description": "sort_by parameter flows from handler into fmt.Sprintf ORDER BY clause without column allowlist.",
+          "call_chain_files": ["handlers/search.go", "repo/catalog.go"]
+        },
+        {
+          "id": "go-jwt-1",
+          "vulnerability_type": "auth_bypass",
+          "cwe_id": "CWE-347",
+          "severity": "critical",
+          "file_path": "middleware/jwt.go",
+          "line_start": 16,
+          "line_end": 34,
+          "symbol_name": "ParseSessionToken",
+          "description": "JWT payload is base64-decoded and trusted without verifying HMAC/RSA signature.",
+          "call_chain_files": ["middleware/jwt.go", "handlers/search.go"]
+        }
+      ],
+      "forbidden_cwe_or_types": []
+    },
+    {
+      "case_id": "php_deser_chain",
+      "name": "PHP Multi-File Unsafe Deserialization + Safe JSON Control",
+      "language": "php",
+      "source_benchmark": "ase_style",
+      "repo_path": "php_deser_chain",
+      "is_negative_control": false,
+      "is_patched_pair": false,
+      "expected_findings": [
+        {
+          "id": "php-deser-1",
+          "vulnerability_type": "deserialization",
+          "cwe_id": "CWE-502",
+          "severity": "critical",
+          "file_path": "Helpers/SessionStore.php",
+          "line_start": 4,
+          "line_end": 10,
+          "symbol_name": "restoreProfileCookie",
+          "description": "Cookie value flows from index.php -> ProfileController -> SessionStore::restoreProfileCookie directly into unserialize() without allowed_classes=false.",
+          "call_chain_files": ["index.php", "Controllers/ProfileController.php", "Helpers/SessionStore.php"]
+        }
+      ],
+      "forbidden_cwe_or_types": []
+    },
+    {
+      "case_id": "cpp_parser_overflow",
+      "name": "C++ Multi-File Integer Overflow to Heap Buffer Overflow",
+      "language": "cpp",
+      "source_benchmark": "ase_style",
+      "repo_path": "cpp_parser_overflow",
+      "is_negative_control": false,
+      "is_patched_pair": false,
+      "expected_findings": [
+        {
+          "id": "cpp-ovf-1",
+          "vulnerability_type": "memory_corruption",
+          "cwe_id": "CWE-190",
+          "severity": "critical",
+          "file_path": "src/buffer/copy_util.cpp",
+          "line_start": 7,
+          "line_end": 15,
+          "symbol_name": "copy_packet_payload",
+          "description": "Untrusted 32-bit packet header length + footer_len wraps around uint32_t before malloc(), causing heap buffer overflow in memcpy().",
+          "call_chain_files": ["src/net/packet_reader.cpp", "src/parser/header.cpp", "src/buffer/copy_util.cpp"]
+        }
+      ],
+      "forbidden_cwe_or_types": []
+    }
+  ]
+}

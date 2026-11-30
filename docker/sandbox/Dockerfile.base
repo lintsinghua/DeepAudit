@@ -1,0 +1,121 @@
+# syntax=docker/dockerfile:1
+FROM node:20.20.2-bookworm-slim AS javascript
+
+# Stage just the runtime and its two global tools. npm stays in the builder.
+RUN npm install --global --prefix /opt/node --no-audit --no-fund \
+        typescript@5.9.3 typescript-language-server@5.3.0 \
+    && cp /usr/local/bin/node /opt/node/bin/node \
+    && rm -rf /root/.npm
+
+FROM python:3.12-slim-bookworm AS runtime
+
+ENV VIRTUAL_ENV=/opt/audit-venv \
+    PATH="/opt/audit-venv/bin:${PATH}" \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    SEMGREP_SEND_METRICS=off \
+    SEMGREP_ENABLE_VERSION_CHECK=0
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates curl fd-find git jq php-cli ripgrep \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -s /usr/bin/fdfind /usr/local/bin/fd
+
+FROM runtime AS python-tools
+
+# Route basedpyright's private nodejs_wheel lookup to the shared Node 20 binary.
+RUN python -m venv "$VIRTUAL_ENV" \
+    && python -m pip install --no-cache-dir --no-compile \
+        ast-grep-cli==0.51.3 semgrep==1.187.0 bandit basedpyright==1.40.2 \
+        pytest httpx requests pyjwt pycryptodome \
+    && node_wheel="$(python -c 'from nodejs_wheel.executable import ROOT_DIR; print(ROOT_DIR)')" \
+    && rm -rf "$node_wheel/bin" "$node_wheel/include" "$node_wheel/lib" "$node_wheel/share" \
+    && mkdir "$node_wheel/bin" \
+    && ln -s /usr/local/bin/node "$node_wheel/bin/node"
+
+FROM alpine:3.23 AS compact-venv
+RUN apk add --no-cache upx
+COPY --from=python-tools /opt/audit-venv/ /opt/audit-venv/
+
+# Pack the original binaries to preserve Semgrep's ELF layout and bundled libraries.
+RUN site=/opt/audit-venv/lib/python3.12/site-packages \
+    && rm "$site"/basedpyright/dist/*.js.map \
+    && ln -sf ast-grep /opt/audit-venv/bin/sg \
+    && upx -6 "$site/semgrep/bin/semgrep-core" /opt/audit-venv/bin/ast-grep
+
+FROM runtime AS scanners
+ARG TARGETARCH
+
+# The two release archives use different names for x86-64.
+RUN <<'SH'
+set -eu
+case "$TARGETARCH" in
+    amd64)
+        leaks_arch=x64
+        leaks_sha=6298c9235dfc9278c14b28afd9b7fa4e6f4a289cb1974bd27949fc1e9122bdee
+        osv_sha=b8440f451509ea4a4f12b363352659e7c37718d8e170d537ffdd481b031cfd41 ;;
+    arm64)
+        leaks_arch=arm64
+        leaks_sha=4df25683f95b9e1dbb8cc71dac74d10067b8aba221e7f991e01cafa05bcbd030
+        osv_sha=57821f223373d259469d5d08bd7710cd228e7c056aaa5ab70045ba3f9d32c991 ;;
+    *) echo "Unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;;
+esac
+mkdir -p /out/bin
+curl -fsSL --retry 3 "https://github.com/gitleaks/gitleaks/releases/download/v8.18.2/gitleaks_8.18.2_linux_${leaks_arch}.tar.gz" -o /tmp/gitleaks.tar.gz
+echo "$leaks_sha  /tmp/gitleaks.tar.gz" | sha256sum -c -
+tar -xzf /tmp/gitleaks.tar.gz -C /out/bin gitleaks
+rm /tmp/gitleaks.tar.gz
+curl -fsSL --retry 3 "https://github.com/google/osv-scanner/releases/download/v1.6.2/osv-scanner_1.6.2_linux_${TARGETARCH}" -o /out/bin/osv-scanner
+echo "$osv_sha  /out/bin/osv-scanner" | sha256sum -c -
+chmod 0755 /out/bin/osv-scanner
+SH
+
+FROM runtime AS rules
+
+RUN <<'SH'
+set -eu
+git clone --depth 1 https://github.com/semgrep/semgrep-rules.git /tmp/semgrep-rules
+cd /tmp/semgrep-rules
+mkdir -p /opt/rules/semgrep
+for lang in python javascript typescript java go php c cpp csharp ruby rust generic dockerfile yaml; do
+    [ -d "$lang" ] || continue
+    find "$lang" -type f -path '*/security/*' \( -name '*.yaml' -o -name '*.yml' \) \
+        ! -path '*/tests/*' ! -path '*/test/*' ! -name '*.test.*' ! -name '*.fixed.*' \
+        -exec grep -q '^rules:' {} \; -exec cp --parents -t /opt/rules/semgrep {} +
+done
+test -s "$(find /opt/rules/semgrep/python -type f -print -quit)" || {
+    echo 'No Python security rules were copied from semgrep-rules' >&2
+    exit 1
+}
+install -Dm644 LICENSE /usr/local/share/doc/semgrep-rules/LICENSE
+cd /
+rm -rf /tmp/semgrep-rules
+SH
+
+FROM runtime
+COPY --from=javascript /opt/node/ /usr/local/
+COPY --from=compact-venv /opt/audit-venv/ /opt/audit-venv/
+COPY --from=scanners /out/bin/ /usr/local/bin/
+COPY --from=rules /opt/rules/semgrep/ /opt/rules/semgrep/
+COPY --from=rules /usr/local/share/doc/semgrep-rules/ /usr/local/share/doc/semgrep-rules/
+
+RUN groupadd --gid 1000 sandbox \
+    && useradd --uid 1000 --gid sandbox --create-home --shell /bin/bash sandbox \
+    && install -d -o sandbox -g sandbox /workspace /work
+
+ENV HOME=/home/sandbox
+USER sandbox
+WORKDIR /workspace
+RUN --network=none --mount=type=tmpfs,target=/tmp <<'SH'
+set -eu
+HOME="$(mktemp -d)"
+export HOME
+cd "$HOME"
+ast-grep --version
+echo 'print(42)' > check.py
+semgrep --quiet --config /opt/rules/semgrep/python --no-git-ignore --metrics=off --json check.py > report.json
+jq -e '.errors == [] and .paths.scanned == ["check.py"]' report.json
+SH
+CMD ["sleep", "infinity"]

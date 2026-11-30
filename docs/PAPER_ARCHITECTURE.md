@@ -1,3 +1,6 @@
+> [!NOTE]
+> Archived design for the earlier engine. See the [DeepAudit v4.0.0 production architecture](AGENT_AUDIT_ARCHITECTURE.md) for the current implementation.
+
 # DeepAudit: System Architecture for Academic Paper
 
 This document provides the system architecture description suitable for top-tier academic conferences (ICSE, FSE, CCS, S&P, USENIX Security, etc.).

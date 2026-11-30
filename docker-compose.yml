@@ -1,5 +1,5 @@
 # =============================================
-# DeepAudit v3.8.5 Docker Compose 配置
+# DeepAudit v4.0.0 Docker Compose 配置
 # =============================================
 # 部署: docker compose up -d
 # 查看日志: docker compose logs -f
@@ -54,7 +54,7 @@ services:
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - AGENT_ENABLED=true
       - SANDBOX_ENABLED=true
-      - SANDBOX_IMAGE=deepaudit/sandbox:latest  # 使用本地构建的沙箱镜像
+      - SANDBOX_IMAGE=deepaudit/sandbox-base:latest  # v2 轻量基础沙箱镜像（扩展档位可用 docker/sandbox/build.sh 按需构建）
       # 禁用代理设置，防止容器内无法连接外部 API
       - HTTP_PROXY=
       - HTTPS_PROXY=
@@ -123,15 +123,15 @@ services:
     networks:
       - deepaudit-network
 
-  # 沙箱镜像构建服务 (漏洞验证必须)
+  # 沙箱基础镜像构建服务 (v2 轻量多语言分析沙箱；扩展镜像见 docker/sandbox/build.sh)
   # 注意: 此服务仅用于构建镜像，构建完成后自动退出
   sandbox:
     build:
       context: ./docker/sandbox
-      dockerfile: Dockerfile
-    image: deepaudit/sandbox:latest
+      dockerfile: Dockerfile.base
+    image: deepaudit/sandbox-base:latest
     restart: "no"
-    command: echo "Sandbox image built successfully"
+    command: echo "Sandbox base image built successfully"
 
 networks:
   deepaudit-network:

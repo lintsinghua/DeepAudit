@@ -10,10 +10,14 @@ from fastapi import BackgroundTasks, HTTPException, UploadFile
 from sqlalchemy import create_engine, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.v1.endpoints import config, database, embedding_config, members, projects, prompts, rules, users
-from app.core.encryption import decrypt_sensitive_data, encryption_service, without_embedding_key
+from app.api.v1.endpoints import config, database, members, projects, prompts, rules, users
+from app.core.encryption import (
+    decrypt_sensitive_data,
+    encryption_service,
+    protect_embedding_key,
+    without_embedding_key,
+)
 from app.models.user_config import UserConfig
-from app.services.agent.tools.file_tool import FileReadTool
 from app.utils.project_paths import resolve_project_path
 
 
@@ -96,31 +100,20 @@ async def test_agent_reads_only_resolved_project_files(tmp_path):
     (root / "inside").symlink_to(root / "note.txt")
     (root / "outside").symlink_to(sibling, target_is_directory=True)
     assert resolve_project_path(str(root), "inside") == str((root / "note.txt").resolve())
-    assert (await FileReadTool(str(root)).execute(file_path="inside")).success
     for name in ("outside", str(sibling), "../project-other"):
         with pytest.raises(ValueError):
             resolve_project_path(str(root), name)
 
 
-async def test_saved_embedding_key_is_write_only_and_bound_to_its_service(db):
+async def test_saved_legacy_embedding_key_is_encrypted_and_never_returned(db):
     user = SimpleNamespace(id="member")
-    row = UserConfig(id="settings", user_id="member", llm_config="{}", other_config="{}")
-    db.execute.return_value.scalar_one_or_none.return_value = row
-    request = embedding_config.EmbeddingConfig(provider="openai", model="example", api_key="sample")
-    await embedding_config.update_config(request, db, user)
-    stored = json.loads(row.other_config)
-    cipher = stored["embedding_config"]["api_key"]
+    protected = protect_embedding_key({"embedding_config": {"provider": "openai", "api_key": "sample"}})
+    cipher = protected["embedding_config"]["api_key"]
     assert encryption_service.is_encrypted(cipher) and decrypt_sensitive_data(cipher) == "sample"
-    public = await embedding_config.get_current_config(db, user)
-    assert public.has_api_key and public.api_key is None
+    row = UserConfig(id="settings", user_id="member", llm_config="{}", other_config=json.dumps(protected))
+    db.execute.return_value.scalar_one_or_none.return_value = row
     assert "api_key" not in (await config.get_my_config(db, user)).otherConfig["embedding_config"]
-    assert "api_key" not in without_embedding_key(stored)["embedding_config"]
-
-    same = embedding_config.TestEmbeddingRequest(provider="openai", model="other")
-    assert await embedding_config.resolve_embedding_key(same, db, user.id) == "sample"
-    for change in ({"provider": "ollama"}, {"base_url": "https://api.openai.com/v1"}, {"api_key": None}):
-        request = embedding_config.TestEmbeddingRequest(**{**same.model_dump(exclude_unset=True), **change})
-        assert await embedding_config.resolve_embedding_key(request, db, user.id) is None
+    assert "api_key" not in without_embedding_key(protected)["embedding_config"]
 
 
 def test_embedding_data_migration_preserves_unrelated_settings(monkeypatch):

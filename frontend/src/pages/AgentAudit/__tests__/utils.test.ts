@@ -16,7 +16,8 @@ import {
 	filterLogsByAgent,
 	debounce,
 } from "../utils";
-import type { AgentTreeNode, LogItem } from "../types";
+import { treeNodes } from "./fixtures";
+import type { LogItem } from "../types";
 
 beforeEach(() => {
 	resetLogIdCounter();
@@ -35,10 +36,10 @@ describe("buildAgentTree", () => {
 	});
 
 	it("builds flat tree for nodes without parents", () => {
-		const nodes: AgentTreeNode[] = [
+		const nodes = treeNodes([
 			{ agent_id: "1", agent_name: "agent-1" },
 			{ agent_id: "2", agent_name: "agent-2" },
-		];
+		]);
 		const tree = buildAgentTree(nodes);
 		expect(tree).toHaveLength(2);
 		expect(tree[0].agent_id).toBe("1");
@@ -46,7 +47,7 @@ describe("buildAgentTree", () => {
 	});
 
 	it("builds parent-child tree from flat list", () => {
-		const nodes: AgentTreeNode[] = [
+		const nodes = treeNodes([
 			{ agent_id: "parent", agent_name: "orchestrator" },
 			{
 				agent_id: "child1",
@@ -58,7 +59,7 @@ describe("buildAgentTree", () => {
 				agent_name: "analysis",
 				parent_agent_id: "parent",
 			},
-		];
+		]);
 		const tree = buildAgentTree(nodes);
 		expect(tree).toHaveLength(1);
 		expect(tree[0].agent_id).toBe("parent");
@@ -68,11 +69,11 @@ describe("buildAgentTree", () => {
 	});
 
 	it("builds deeply nested tree", () => {
-		const nodes: AgentTreeNode[] = [
+		const nodes = treeNodes([
 			{ agent_id: "root", agent_name: "root" },
 			{ agent_id: "mid", agent_name: "mid", parent_agent_id: "root" },
 			{ agent_id: "leaf", agent_name: "leaf", parent_agent_id: "mid" },
-		];
+		]);
 		const tree = buildAgentTree(nodes);
 		expect(tree).toHaveLength(1);
 		expect(tree[0].children).toHaveLength(1);
@@ -81,13 +82,13 @@ describe("buildAgentTree", () => {
 	});
 
 	it("treats nodes with non-existent parent_agent_id as root nodes", () => {
-		const nodes: AgentTreeNode[] = [
+		const nodes = treeNodes([
 			{
 				agent_id: "orphan",
 				agent_name: "orphan",
 				parent_agent_id: "nonexistent",
 			},
-		];
+		]);
 		const tree = buildAgentTree(nodes);
 		expect(tree).toHaveLength(1);
 		expect(tree[0].agent_id).toBe("orphan");
@@ -97,7 +98,7 @@ describe("buildAgentTree", () => {
 // ============ findAgentInTree ============
 
 describe("findAgentInTree", () => {
-	const tree: AgentTreeNode[] = [
+	const tree = treeNodes([
 		{
 			agent_id: "root",
 			agent_name: "root",
@@ -111,7 +112,7 @@ describe("findAgentInTree", () => {
 				},
 			],
 		},
-	];
+	]);
 
 	it("finds a root node", () => {
 		expect(findAgentInTree(tree, "root")?.agent_name).toBe("root");
@@ -137,7 +138,7 @@ describe("findAgentInTree", () => {
 // ============ findAgentName ============
 
 describe("findAgentName", () => {
-	const tree: AgentTreeNode[] = [
+	const tree = treeNodes([
 		{
 			agent_id: "a1",
 			agent_name: "orchestrator",
@@ -145,7 +146,7 @@ describe("findAgentName", () => {
 				{ agent_id: "a2", agent_name: "recon_agent", children: [] },
 			],
 		},
-	];
+	]);
 
 	it("returns agent name when found", () => {
 		expect(findAgentName(tree, "a1")).toBe("orchestrator");
@@ -157,9 +158,9 @@ describe("findAgentName", () => {
 	});
 
 	it("returns null when agent has no name", () => {
-		const nodes: AgentTreeNode[] = [
+		const nodes = treeNodes([
 			{ agent_id: "no-name", children: [] },
-		];
+		]);
 		expect(findAgentName(nodes, "no-name")).toBeNull();
 	});
 });
@@ -417,7 +418,7 @@ describe("formatTokens", () => {
 // ============ filterLogsByAgent ============
 
 describe("filterLogsByAgent", () => {
-	const tree: AgentTreeNode[] = [
+	const tree = treeNodes([
 		{
 			agent_id: "agent-1",
 			agent_name: "recon_agent",
@@ -428,7 +429,7 @@ describe("filterLogsByAgent", () => {
 			agent_name: "analysis_agent",
 			children: [],
 		},
-	];
+	]);
 	const logs: LogItem[] = [
 		{ id: "l1", time: "12:00:00", type: "info", title: "msg1", agentName: "recon_agent" },
 		{ id: "l2", time: "12:00:01", type: "info", title: "msg2", agentName: "analysis_agent" },

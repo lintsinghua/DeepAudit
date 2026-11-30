@@ -8,8 +8,12 @@ LiteLLM 统一适配器
 - 流式输出: 支持逐 token 返回
 """
 
+import json
 import logging
-from typing import Dict, Any, Optional, List
+from dataclasses import asdict
+from urllib.parse import urlsplit
+from typing import Dict, Any, Optional
+from ..tokenizer import TokenEstimator
 from ..base_adapter import BaseLLMAdapter
 from ..types import (
     LLMConfig,
@@ -23,6 +27,49 @@ from ..types import (
 from ..prompt_cache import prompt_cache_manager, estimate_tokens
 
 logger = logging.getLogger(__name__)
+
+
+def _field(value, name, default=None):
+    if isinstance(value, dict):
+        return value.get(name, default)
+    return getattr(value, name, default)
+
+
+def _reasoning(message):
+    for source in (message, _field(message, "provider_specific_fields")):
+        for key in ("reasoning_content", "reasoning"):
+            value = _field(source, key)
+            if isinstance(value, str) and value:
+                return value
+    return None
+
+
+def _usage(raw):
+    if raw is None or all(_field(raw, key) is None for key in ("prompt_tokens", "completion_tokens", "total_tokens")):
+        return None
+    prompt = _field(raw, "prompt_tokens") or 0
+    completion = _field(raw, "completion_tokens") or 0
+    cached = _field(_field(raw, "prompt_tokens_details"), "cached_tokens")
+    if cached is None:
+        cached = _field(raw, "cache_read_input_tokens") or 0
+    return LLMUsage(
+        prompt_tokens=prompt, completion_tokens=completion,
+        total_tokens=_field(raw, "total_tokens") or prompt + completion,
+        cached_tokens=cached,
+        reasoning_tokens=_field(_field(raw, "completion_tokens_details"), "reasoning_tokens") or 0,
+        cost_usd=_field(raw, "cost"),
+    )
+
+
+def _tool_call(raw):
+    function = _field(raw, "function")
+    arguments = _field(function, "arguments")
+    if arguments is not None and not isinstance(arguments, str):
+        arguments = json.dumps(arguments, ensure_ascii=False)
+    return {
+        "id": _field(raw, "id") or "", "type": _field(raw, "type") or "function",
+        "function": {"name": _field(function, "name") or "", "arguments": arguments or ""},
+    }
 
 
 async def _reject_redirect(response):
@@ -48,6 +95,7 @@ class LiteLLMAdapter(BaseLLMAdapter):
     # LiteLLM 模型前缀映射
     PROVIDER_PREFIX_MAP = {
         LLMProvider.OPENAI: "openai",
+        LLMProvider.OPENROUTER: "openai",
         LLMProvider.CLAUDE: "anthropic",
         LLMProvider.GEMINI: "gemini",
         LLMProvider.DEEPSEEK: "deepseek",
@@ -59,6 +107,7 @@ class LiteLLMAdapter(BaseLLMAdapter):
 
     # 需要自定义 base_url 的提供商
     CUSTOM_BASE_URL_PROVIDERS = {
+        LLMProvider.OPENROUTER,
         LLMProvider.QWEN,
         LLMProvider.ZHIPU,
         LLMProvider.MOONSHOT,
@@ -67,8 +116,10 @@ class LiteLLMAdapter(BaseLLMAdapter):
 
     def __init__(self, config: LLMConfig):
         super().__init__(config)
-        self._litellm_model = self._get_litellm_model()
         self._api_base = self._get_api_base()
+        self._is_openrouter = (config.provider == LLMProvider.OPENROUTER
+                               or urlsplit(self._api_base or "").hostname == "openrouter.ai")
+        self._litellm_model = self._get_litellm_model()
         self._provider_client = None
 
     def _get_litellm_model(self) -> str:
@@ -82,6 +133,9 @@ class LiteLLMAdapter(BaseLLMAdapter):
         provider = self.config.provider
         model = self.config.model
 
+        if self._is_openrouter:
+            # LiteLLM consumes the outer prefix. OpenRouter needs the complete vendor/model slug.
+            return f"openai/{model}"
         prefix = self.PROVIDER_PREFIX_MAP[provider]
         if model.startswith(f"{prefix}/"):
             return model
@@ -185,72 +239,52 @@ class LiteLLMAdapter(BaseLLMAdapter):
         except Exception as error:
             self.handle_error(error, f"LiteLLM ({self.config.provider.value}) API调用失败")
 
+    def _request_kwargs(self, request: LLMRequest) -> Dict[str, Any]:
+        messages = [msg.to_dict() for msg in request.messages]
+        if self._is_openrouter:
+            for msg in messages:
+                if "reasoning_content" in msg:
+                    msg["reasoning"] = msg.pop("reasoning_content")
+        if self.config.provider == LLMProvider.CLAUDE or (
+            self._is_openrouter and self.config.model.startswith("anthropic/")
+        ):
+            messages = prompt_cache_manager.mark_static_prefix(messages, self.config.model)
+
+        effort = request.reasoning_effort or self.config.reasoning_effort
+        kwargs = {
+            "model": self._litellm_model, "messages": messages, "timeout": self.config.timeout,
+            "temperature": request.temperature if request.temperature is not None else self.config.temperature,
+            "max_tokens": self.config.output_token_limit(request.max_tokens, effort),
+        }
+        if self.config.provider != LLMProvider.CLAUDE:
+            kwargs["top_p"] = request.top_p if request.top_p is not None else self.config.top_p
+        if self.config.provider == LLMProvider.OPENAI:
+            kwargs.update(frequency_penalty=self.config.frequency_penalty, presence_penalty=self.config.presence_penalty)
+        if self.config.api_key and self.config.api_key != "ollama":
+            kwargs["api_key"] = self.config.api_key
+        if self._api_base:
+            kwargs["api_base"] = self._api_base
+        for name in ("tools", "tool_choice", "parallel_tool_calls", "extra_body"):
+            value = getattr(request, name)
+            if value is not None:
+                kwargs[name] = value
+        if effort:
+            if self._is_openrouter:
+                body = dict(request.extra_body or {})
+                reasoning = body.get("reasoning")
+                body["reasoning"] = {**(reasoning if isinstance(reasoning, dict) else {}), "effort": effort}
+                kwargs["extra_body"] = body
+            else:
+                kwargs["reasoning_effort"] = effort
+        return kwargs
+
     async def _send_request(self, request: LLMRequest) -> LLMResponse:
         """发送请求到 LiteLLM"""
         import litellm
-        
-        # 启用 LiteLLM 调试模式以获取更详细的错误信息
-        # 注释掉下一行可关闭调试模式
-        # litellm._turn_on_debug()
-        
-        # 禁用 LiteLLM 的缓存，确保每次都实际调用 API
+
         litellm.cache = None
-        
-        # 禁用 LiteLLM 自动添加的 reasoning_effort 参数
-        # 这可以防止模型名称被错误解析为 effort 参数
         litellm.drop_params = True
-        
-        # 构建消息
-        messages = [{"role": msg.role, "content": msg.content} for msg in request.messages]
-        
-        # 🔥 Prompt Caching: 为支持的 LLM 添加缓存标记
-        cache_enabled = False
-        if self.config.provider == LLMProvider.CLAUDE:
-            # 估算系统提示词 token 数
-            system_tokens = 0
-            for msg in messages:
-                if msg.get("role") == "system":
-                    system_tokens += estimate_tokens(msg.get("content", ""))
-            
-            messages, cache_enabled = prompt_cache_manager.process_messages(
-                messages=messages,
-                model=self.config.model,
-                provider=self.config.provider.value,
-                system_prompt_tokens=system_tokens,
-            )
-            
-            if cache_enabled:
-                logger.debug(f"🔥 Prompt Caching enabled for {self.config.model}")
-
-        # 构建请求参数
-        kwargs: Dict[str, Any] = {
-            "model": self._litellm_model,
-            "messages": messages,
-            "temperature": request.temperature if request.temperature is not None else self.config.temperature,
-            "max_tokens": request.max_tokens if request.max_tokens is not None else self.config.max_tokens,
-        }
-
-        # Claude 不允许同时传 temperature 和 top_p
-        if self.config.provider != LLMProvider.CLAUDE:
-            kwargs["top_p"] = request.top_p if request.top_p is not None else self.config.top_p
-
-        # 设置 API Key
-        if self.config.api_key and self.config.api_key != "ollama":
-            kwargs["api_key"] = self.config.api_key
-
-        # 设置 API Base URL
-        if self._api_base:
-            kwargs["api_base"] = self._api_base
-            logger.debug(f"🔗 使用自定义 API Base: {self._api_base}")
-
-        # 设置超时
-        kwargs["timeout"] = self.config.timeout
-
-        # 对于 OpenAI 提供商，添加额外参数
-        if self.config.provider == LLMProvider.OPENAI:
-            kwargs["frequency_penalty"] = self.config.frequency_penalty
-            kwargs["presence_penalty"] = self.config.presence_penalty
-
+        kwargs = self._request_kwargs(request)
         try:
             # 调用 LiteLLM
             response = await litellm.acompletion(client=self._request_client(), **kwargs)
@@ -290,156 +324,109 @@ class LiteLLMAdapter(BaseLLMAdapter):
         if not choice:
             raise LLMError("API响应格式异常: 缺少choices字段", self.config.provider)
 
-        usage = None
-        if hasattr(response, "usage") and response.usage:
-            usage = LLMUsage(
-                prompt_tokens=response.usage.prompt_tokens or 0,
-                completion_tokens=response.usage.completion_tokens or 0,
-                total_tokens=response.usage.total_tokens or 0,
+        raw_usage = _field(response, "usage")
+        usage = _usage(raw_usage)
+        if usage and self.config.provider == LLMProvider.CLAUDE:
+            prompt_cache_manager.update_stats(
+                cache_creation_input_tokens=_field(raw_usage, "cache_creation_input_tokens") or 0,
+                cache_read_input_tokens=usage.cached_tokens, total_input_tokens=usage.prompt_tokens,
             )
-            
-            # 🔥 更新 Prompt Cache 统计
-            if cache_enabled and hasattr(response.usage, "cache_creation_input_tokens"):
-                prompt_cache_manager.update_stats(
-                    cache_creation_input_tokens=getattr(response.usage, "cache_creation_input_tokens", 0),
-                    cache_read_input_tokens=getattr(response.usage, "cache_read_input_tokens", 0),
-                    total_input_tokens=response.usage.prompt_tokens or 0,
-                )
 
         return LLMResponse(
-            content=choice.message.content or "",
-            model=response.model,
-            usage=usage,
-            finish_reason=choice.finish_reason,
+            content=choice.message.content or "", model=response.model, usage=usage,
+            finish_reason=choice.finish_reason, reasoning_content=_reasoning(choice.message),
+            tool_calls=[_tool_call(call) for call in (_field(choice.message, "tool_calls") or [])] or None,
         )
 
     async def stream_complete(self, request: LLMRequest):
-        """
-        流式调用 LLM，逐 token 返回
-
-        Yields:
-            dict: {"type": "token", "content": str} 或 {"type": "done", "content": str, "usage": dict}
-        """
+        """Stream text, reasoning and indexed function deltas, then one metered result."""
         import litellm
+        from openai import AsyncStream
 
         await self.validate_config()
-
         litellm.cache = None
         litellm.drop_params = True
+        kwargs = self._request_kwargs(request)
+        kwargs["stream"] = True
+        # LiteLLM also uses this flag to expose normalized native-provider usage.
+        kwargs["stream_options"] = {"include_usage": True}
 
-        messages = [{"role": msg.role, "content": msg.content} for msg in request.messages]
-
-        # 🔥 估算输入 token 数量（用于在无法获取真实 usage 时进行估算）
-        input_tokens_estimate = sum(
-            estimate_tokens(msg["content"], self.config.model) for msg in messages
+        input_tokens_estimate = TokenEstimator.estimate_messages_tokens(
+            [m.to_dict() for m in request.messages], self.config.model, request.tools,
         )
-
-        kwargs = {
-            "model": self._litellm_model,
-            "messages": messages,
-            "temperature": request.temperature if request.temperature is not None else self.config.temperature,
-            "max_tokens": request.max_tokens if request.max_tokens is not None else self.config.max_tokens,
-            "stream": True,  # 启用流式输出
-        }
-
-        # Claude 不允许同时传 temperature 和 top_p
-        if self.config.provider != LLMProvider.CLAUDE:
-            kwargs["top_p"] = request.top_p if request.top_p is not None else self.config.top_p
-
-        # 🔥 对于支持的模型，请求在流式输出中包含 usage 信息
-        # OpenAI API 支持 stream_options
-        if self.config.provider in [LLMProvider.OPENAI, LLMProvider.DEEPSEEK]:
-            kwargs["stream_options"] = {"include_usage": True}
-
-        if self.config.api_key and self.config.api_key != "ollama":
-            kwargs["api_key"] = self.config.api_key
-
-        if self._api_base:
-            kwargs["api_base"] = self._api_base
-
-        kwargs["timeout"] = self.config.timeout
-
         accumulated_content = ""
-        final_usage = None  # 🔥 存储最终的 usage 信息
-        chunk_count = 0  # 🔥 跟踪 chunk 数量
+        accumulated_reasoning = ""
+        calls = {}
+        final_usage = None
+        finish_reason = None
+        response = None
+        sdk_stream = None
+        provider_usage = None
+
+        async def provider_chunks(stream):
+            # LiteLLM 1.x filters reasoning-only deltas and rebuilds usage without the upstream cost.
+            nonlocal provider_usage
+            async for chunk in stream:
+                if chunk.usage is not None:
+                    provider_usage = _usage(chunk.usage)
+                for choice in chunk.choices:
+                    delta = choice.delta
+                    reasoning = _reasoning(delta)
+                    if reasoning and not _field(delta, "reasoning_content"):
+                        delta.reasoning_content = reasoning
+                yield chunk
 
         try:
             response = await litellm.acompletion(client=self._request_client(), **kwargs)
-
+            sdk_stream = getattr(response, "completion_stream", None)
+            if isinstance(sdk_stream, AsyncStream):
+                response.completion_stream = provider_chunks(sdk_stream)
             async for chunk in response:
-                chunk_count += 1
-
-                # 🔥 检查是否有 usage 信息（某些 API 会在最后的 chunk 中包含）
-                if hasattr(chunk, "usage") and chunk.usage:
-                    final_usage = {
-                        "prompt_tokens": chunk.usage.prompt_tokens or 0,
-                        "completion_tokens": chunk.usage.completion_tokens or 0,
-                        "total_tokens": chunk.usage.total_tokens or 0,
-                    }
-                    logger.debug(f"Got usage from chunk: {final_usage}")
-
-                if not chunk.choices:
-                    # 🔥 某些模型可能发送没有 choices 的 chunk（如心跳）
+                usage = _usage(_field(chunk, "usage"))
+                if usage is not None:
+                    final_usage = usage
+                choices = _field(chunk, "choices")
+                if not choices:
                     continue
-
-                delta = chunk.choices[0].delta
-                content = getattr(delta, "content", "") or ""
-                finish_reason = chunk.choices[0].finish_reason
-
+                choice = choices[0]
+                finish_reason = _field(choice, "finish_reason") or finish_reason
+                delta = _field(choice, "delta")
+                reasoning = _reasoning(delta)
+                if reasoning:
+                    accumulated_reasoning += reasoning
+                    yield {"type": "reasoning", "content": reasoning, "accumulated": accumulated_reasoning}
+                content = _field(delta, "content")
                 if content:
                     accumulated_content += content
-                    yield {
-                        "type": "token",
-                        "content": content,
-                        "accumulated": accumulated_content,
-                    }
-                # 🔥 ENHANCED: 处理没有 content 但也没有 finish_reason 的情况
-                # 某些模型（如智谱 GLM）可能在某些 chunk 中不返回内容
+                    yield {"type": "token", "content": content, "accumulated": accumulated_content}
+                for position, raw in enumerate(_field(delta, "tool_calls") or []):
+                    index = _field(raw, "index")
+                    if index is None:
+                        index = position
+                    part = _tool_call(raw)
+                    call = calls.setdefault(index, _tool_call(None))
+                    if part["id"] and part["id"] != call["id"]:
+                        call["id"] += part["id"]
+                    call["type"] = part["type"]
+                    for key in ("name", "arguments"):
+                        call["function"][key] += part["function"][key]
+                    yield {"type": "tool_call_delta", "index": index, "delta": part}
 
-                if finish_reason:
-                    # 流式完成
-                    # 🔥 如果没有从 chunk 获取到 usage，进行估算
-                    if not final_usage:
-                        output_tokens_estimate = estimate_tokens(
-                            accumulated_content, self.config.model
-                        )
-                        final_usage = {
-                            "prompt_tokens": input_tokens_estimate,
-                            "completion_tokens": output_tokens_estimate,
-                            "total_tokens": input_tokens_estimate + output_tokens_estimate,
-                        }
-                        logger.debug(f"Estimated usage: {final_usage}")
-
-                    # 🔥 ENHANCED: 如果累积内容为空但有 finish_reason，记录警告
-                    if not accumulated_content:
-                        logger.warning(f"Stream completed with no content after {chunk_count} chunks, finish_reason={finish_reason}")
-
-                    yield {
-                        "type": "done",
-                        "content": accumulated_content,
-                        "usage": final_usage,
-                        "finish_reason": finish_reason,
-                    }
-                    return
-
-            # 🔥 ENHANCED: 如果循环结束但没有收到 finish_reason，也需要返回 done
-            if accumulated_content:
-                logger.warning(f"Stream ended without finish_reason, returning accumulated content ({len(accumulated_content)} chars)")
-                if not final_usage:
-                    output_tokens_estimate = estimate_tokens(
-                        accumulated_content, self.config.model
-                    )
-                    final_usage = {
-                        "prompt_tokens": input_tokens_estimate,
-                        "completion_tokens": output_tokens_estimate,
-                        "total_tokens": input_tokens_estimate + output_tokens_estimate,
-                    }
-                yield {
-                    "type": "done",
-                    "content": accumulated_content,
-                    "usage": final_usage,
-                    "finish_reason": "complete",
-                }
+            tool_calls = [calls[index] for index in sorted(calls)]
+            final_usage = provider_usage or final_usage
+            if not (finish_reason or accumulated_content or accumulated_reasoning or tool_calls):
+                raise LLMError("Empty completion stream", self.config.provider)
+            if final_usage is None:
+                reasoning_tokens = estimate_tokens(accumulated_reasoning, self.config.model)
+                output = estimate_tokens(accumulated_content, self.config.model) + reasoning_tokens
+                if tool_calls:
+                    output += estimate_tokens(json.dumps(tool_calls, ensure_ascii=False), self.config.model)
+                final_usage = LLMUsage(input_tokens_estimate, output, input_tokens_estimate + output,
+                                       reasoning_tokens=reasoning_tokens)
+            yield {
+                "type": "done", "content": accumulated_content, "reasoning_content": accumulated_reasoning,
+                "tool_calls": tool_calls, "usage": asdict(final_usage), "finish_reason": finish_reason or "complete",
+            }
 
         except litellm.exceptions.RateLimitError as e:
             # 速率限制错误 - 需要特殊处理
@@ -539,6 +526,13 @@ class LiteLLMAdapter(BaseLLMAdapter):
                     "total_tokens": input_tokens_estimate + output_tokens_estimate,
                 } if accumulated_content else None,
             }
+
+        finally:
+            if isinstance(sdk_stream, AsyncStream):
+                await sdk_stream.close()
+            close = getattr(response, "aclose", None)
+            if close is not None:
+                await close()
 
     async def validate_config(self) -> bool:
         """验证配置"""

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '版本号 (例如: v3.0.0)'
+        description: '版本号 (例如: v4.0.0)'
         required: true
         type: string
       prerelease:
@@ -85,13 +85,15 @@ jobs:
         id: version
         run: |
           if [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
-            echo "VERSION=${{ github.event.inputs.version }}" >> $GITHUB_OUTPUT
-            echo "IS_PRERELEASE=${{ github.event.inputs.prerelease }}" >> $GITHUB_OUTPUT
+            VERSION="${{ github.event.inputs.version }}"
+            IS_PRERELEASE="${{ github.event.inputs.prerelease }}"
           else
-            echo "VERSION=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
-            echo "IS_PRERELEASE=false" >> $GITHUB_OUTPUT
+            VERSION="${GITHUB_REF#refs/tags/}"
+            IS_PRERELEASE="false"
           fi
           VERSION_NO_V="${VERSION#v}"
+          echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
+          echo "IS_PRERELEASE=$IS_PRERELEASE" >> $GITHUB_OUTPUT
           echo "VERSION_NO_V=$VERSION_NO_V" >> $GITHUB_OUTPUT
       
       # 10. 打包构建产物
@@ -139,67 +141,21 @@ jobs:
           sha256sum * > checksums.txt
           cd ..
       
-      # 11. 生成更新日志
-      - name: 生成更新日志
-        id: changelog
-        run: |
-          # 获取上一个 tag
-          PREVIOUS_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
-          
-          if [ -z "$PREVIOUS_TAG" ]; then
-            echo "这是第一个发布版本" > CHANGELOG.md
-            git log --pretty=format:"- %s (%h)" >> CHANGELOG.md
-          else
-            echo "自 $PREVIOUS_TAG 以来的变更：" > CHANGELOG.md
-            echo "" >> CHANGELOG.md
-            git log $PREVIOUS_TAG..HEAD --pretty=format:"- %s (%h)" >> CHANGELOG.md
-          fi
-          
-          echo "" >> CHANGELOG.md
-          echo "" >> CHANGELOG.md
-          echo "## 🚀 v3.0.0 新特性" >> CHANGELOG.md
-          echo "" >> CHANGELOG.md
-          echo "- 🤖 **Multi-Agent 架构**: Orchestrator/Analysis/Recon/Verification 多智能体协作" >> CHANGELOG.md
-          echo "- 🧠 **RAG 知识库增强**: 代码语义理解 + CWE/CVE 漏洞知识库" >> CHANGELOG.md
-          echo "- 🔒 **沙箱漏洞验证**: Docker 安全容器自动执行 PoC" >> CHANGELOG.md
-          echo "- 🛠️ **专业安全工具集成**: Semgrep, Bandit, Gitleaks, OSV-Scanner" >> CHANGELOG.md
-          echo "- 🐛 **稳定性增强**: 修复多智能体工具调用循环、UI 显示及 Docker 环境兼容性问题" >> CHANGELOG.md
-          echo "" >> CHANGELOG.md
-          echo "## 📦 下载说明" >> CHANGELOG.md
-          echo "" >> CHANGELOG.md
-          echo "### 构建产物" >> CHANGELOG.md
-          echo "- \`deepaudit-frontend-*.tar.gz\`: 前端构建产物（用于生产部署）" >> CHANGELOG.md
-          echo "- \`deepaudit-backend-*.tar.gz\`: 后端源码包" >> CHANGELOG.md
-          echo "- \`deepaudit-docker-*.tar.gz\`: Docker 配置文件（包含沙箱配置）" >> CHANGELOG.md
-          echo "- \`deepaudit-source-*.tar.gz\`: 完整源码包" >> CHANGELOG.md
-          echo "- \`checksums.txt\`: 文件校验和" >> CHANGELOG.md
-          echo "" >> CHANGELOG.md
-          echo "### Docker 镜像" >> CHANGELOG.md
-          echo "- Frontend: \`ghcr.io/${{ github.repository_owner }}/deepaudit-frontend:${{ steps.version.outputs.VERSION }}\`" >> CHANGELOG.md
-          echo "- Backend: \`ghcr.io/${{ github.repository_owner }}/deepaudit-backend:${{ steps.version.outputs.VERSION }}\`" >> CHANGELOG.md
-          echo "" >> CHANGELOG.md
-          echo "### 快速部署" >> CHANGELOG.md
-          echo "\`\`\`bash" >> CHANGELOG.md
-          echo "# 部署" >> CHANGELOG.md
-          echo "docker compose up -d" >> CHANGELOG.md
-          echo "\`\`\`" >> CHANGELOG.md
-      
-      # 12. 创建 GitHub Release
-      - name: 创建 Release
+      # 11. 创建草稿 GitHub Release（上传构建产物，Release 描述由人工撰写后手动发布）
+      - name: 创建草稿 Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.VERSION }}
           name: Release ${{ steps.version.outputs.VERSION }}
-          body_path: CHANGELOG.md
-          draft: false
+          draft: true
           prerelease: ${{ steps.version.outputs.IS_PRERELEASE }}
           files: |
             release/*
-          generate_release_notes: true
+          generate_release_notes: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       
-      # 13. 登录 GitHub Container Registry
+      # 12. 登录 GitHub Container Registry
       - name: 登录到 GitHub Container Registry
         uses: docker/login-action@v3
         with:
@@ -207,15 +163,15 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       
-      # 14. 设置 QEMU（用于多架构构建）
+      # 13. 设置 QEMU（用于多架构构建）
       - name: 设置 QEMU
         uses: docker/setup-qemu-action@v3
       
-      # 15. 设置 Docker Buildx
+      # 14. 设置 Docker Buildx
       - name: 设置 Docker Buildx
         uses: docker/setup-buildx-action@v3
       
-      # 16. 构建并推送前端 Docker 镜像
+      # 15. 构建并推送前端 Docker 镜像
       - name: 构建并推送前端 Docker 镜像
         uses: docker/build-push-action@v5
         with:
@@ -229,7 +185,7 @@ jobs:
           cache-from: type=gha,scope=frontend
           cache-to: type=gha,mode=max,scope=frontend
       
-      # 17. 构建并推送后端 Docker 镜像
+      # 16. 构建并推送后端 Docker 镜像
       - name: 构建并推送后端 Docker 镜像
         uses: docker/build-push-action@v5
         with:
@@ -243,7 +199,7 @@ jobs:
           cache-from: type=gha,scope=backend
           cache-to: type=gha,mode=max,scope=backend
       
-      # 18. 构建并推送沙箱 Docker 镜像
+      # 17. 构建并推送沙箱 Docker 镜像
       - name: 构建并推送沙箱 Docker 镜像
         uses: docker/build-push-action@v5
         with:
@@ -257,15 +213,19 @@ jobs:
           cache-from: type=gha,scope=sandbox
           cache-to: type=gha,mode=max,scope=sandbox
       
-      # 19. 更新 README 中的版本号
+      # 18. 更新 README 中的版本号
       - name: 更新 README 版本号
         if: github.event_name == 'push'
         run: |
           VERSION="${{ steps.version.outputs.VERSION_NO_V }}"
-          sed -i "s/version-[0-9]*\.[0-9]*\.[0-9]*/version-$VERSION/g" README.md
+          for f in README.md README_EN.md README_JA.md; do
+            [ -f "$f" ] && sed -i "s/version-[0-9]*\.[0-9]*\.[0-9]*/version-$VERSION/g" "$f"
+          done
           
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add README.md
-          git commit -m "docs: update README version to $VERSION" || true
-          git push origin HEAD:main || true
+          git add README.md README_EN.md README_JA.md
+          if ! git diff --cached --quiet; then
+            git commit -m "docs: update README version to $VERSION"
+            git push origin HEAD:master || true
+          fi

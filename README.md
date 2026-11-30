@@ -6,7 +6,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/version-3.8.5-blue.svg)](https://github.com/lintsinghua/DeepAudit/releases)
+[![Version](https://img.shields.io/badge/version-4.0.0-blue.svg)](https://github.com/lintsinghua/DeepAudit/releases)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 [![React](https://img.shields.io/badge/React-18-61dafb.svg)](https://reactjs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178c6.svg)](https://www.typescriptlang.org/)
@@ -20,18 +20,27 @@
 <a href="https://trendshift.io/repositories/15634" target="_blank"><img src="https://trendshift.io/api/badge/repositories/15634" alt="lintsinghua%2FDeepAudit | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
 
 <p align="center">
-  <strong>简体中文</strong> | <a href="README_EN.md">English</a>
+  <strong>简体中文</strong> | <a href="README_EN.md">English</a> | <a href="README_JA.md">日本語</a>
 </p>
 
 </div>
 
 <div align="center">
-  <img src="frontend/public/DeepAudit.gif" alt="DeepAudit Demo" width="90%">
+  <img src="docs/assets/DeepAudit.gif" alt="DeepAudit Demo" width="90%">
 </div>
 
 ---
 
+## 📰 News
 
+**2026-11-30 — DeepAudit v4.0.0 发布**
+
+- **确定性代码智能与六阶段对抗式多智能体引擎。** Tree-sitter AST、SQLite FTS5、调用图和离线 SAST 取代了旧版的代码分块检索。可选的 Joern CPG 或 CodeQL 补充跨文件证据，HardGate 校验源码引用，各角色通过 Shared Blackboard 共享审计进度。
+- **OWASP BenchmarkJava v1.2。** 在严格分层、移除答案线索的 274 个用例中，OWASP 得分 **93.0%**，召回率 **93.0%**，误报率 **0.0%**，精确率 **100.0%**，F1 **96.4%**。11 个 CWE 类别中有 8 个得分为 **100.0%**。
+- **全仓聚合深扫、V3 终端工作台与两级恢复。** 默认全仓深扫按风险聚合切片，各档位的切片数由仓库中识别出的相关文件和信号决定。引擎增量写入 `blackboard_delta`，原位更新实时和复核检查点。可恢复错误最多自动重试一次，也可一键**断点续跑**。报告支持 Markdown / JSON / HTML / PDF。
+- **v4.0.0 将默认分支切换为 `master`。** 下方部署命令均指向该分支。
+
+---
 
 ## 📸 界面预览
 
@@ -39,7 +48,7 @@
 
 ### 🤖 Agent 审计入口
 
-<img src="frontend/public/images/README-show/Agent审计入口（首页）.png" alt="Agent审计入口" width="90%">
+<img src="docs/assets/README-show/Agent审计入口（首页）.png" alt="Agent审计入口" width="90%">
 
 *首页快速进入 Multi-Agent 深度审计*
 
@@ -49,24 +58,24 @@
 <tr>
 <td width="50%" align="center">
 <strong>📋 审计流日志</strong><br/><br/>
-<img src="frontend/public/images/README-show/审计流日志.png" alt="审计流日志" width="95%"><br/>
+<img src="docs/assets/README-show/审计流日志.png" alt="审计流日志" width="95%"><br/>
 <em>实时查看 Agent 思考与执行过程</em>
 </td>
 <td width="50%" align="center">
 <strong>🎛️ 智能仪表盘</strong><br/><br/>
-<img src="frontend/public/images/README-show/仪表盘.png" alt="仪表盘" width="95%"><br/>
+<img src="docs/assets/README-show/仪表盘.png" alt="仪表盘" width="95%"><br/>
 <em>一眼掌握项目安全态势</em>
 </td>
 </tr>
 <tr>
 <td width="50%" align="center">
 <strong>⚡ 即时分析</strong><br/><br/>
-<img src="frontend/public/images/README-show/即时分析.png" alt="即时分析" width="95%"><br/>
+<img src="docs/assets/README-show/即时分析.png" alt="即时分析" width="95%"><br/>
 <em>粘贴代码 / 上传文件，秒出结果</em>
 </td>
 <td width="50%" align="center">
 <strong>🗂️ 项目管理</strong><br/><br/>
-<img src="frontend/public/images/README-show/项目管理.png" alt="项目管理" width="95%"><br/>
+<img src="docs/assets/README-show/项目管理.png" alt="项目管理" width="95%"><br/>
 <em>GitHub/GitLab/Gitea 导入，多项目协同管理</em>
 </td>
 </tr>
@@ -76,9 +85,9 @@
 
 ### 📊 专业报告
 
-<img src="frontend/public/images/README-show/审计报告示例.png" alt="审计报告" width="90%">
+<img src="docs/assets/README-show/审计报告示例.png" alt="审计报告" width="90%">
 
-*一键导出 PDF / Markdown / JSON*（图中为快速模式，非Agent模式报告）
+*Agent 审计报告支持 Markdown / JSON / HTML / PDF*（图中为快速模式，非Agent模式报告）
 
 </div>
 
@@ -165,29 +174,54 @@ DeepAudit 内测版本对 [OpenClaw](https://github.com/openclaw/openclaw) 项�
 
 ---
 
+## 📊 基准评测表现
+
+**OWASP BenchmarkJava v1.2 — 274 个用例**
+
+| 指标 | 结果 | 统计口径 |
+| :--- | ---: | :--- |
+| OWASP Benchmark 得分 | **93.0%** | 11 类等权平均（Macro Youden’s J） |
+| 真阳性率（TPR / 召回率） | **93.0%** | 132 / 142 |
+| 假阳性率（FPR） | **0.0%** | 0 / 132 |
+| 精确率（Precision） | **100.0%** | 132 / 132 |
+| F1 分数 | **96.4%** | 按全部用例汇总 |
+| 满分类别 | **8 / 11** | CWE 类别得分为 100.0% |
+
+| 用例类别 | CWE | TP | FN | FP | TN | TPR | FPR | 得分 |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `ldapi` | CWE-90 | 3 | 0 | 0 | 3 | 100.0% | 0.0% | **100.0%** |
+| `pathtraver` | CWE-22 | 13 | 0 | 0 | 13 | 100.0% | 0.0% | **100.0%** |
+| `securecookie` | CWE-614 | 4 | 0 | 0 | 3 | 100.0% | 0.0% | **100.0%** |
+| `sqli` | CWE-89 | 27 | 0 | 0 | 23 | 100.0% | 0.0% | **100.0%** |
+| `trustbound` | CWE-501 | 8 | 0 | 0 | 4 | 100.0% | 0.0% | **100.0%** |
+| `weakrand` | CWE-330 | 22 | 0 | 0 | 27 | 100.0% | 0.0% | **100.0%** |
+| `xpathi` | CWE-643 | 1 | 0 | 0 | 2 | 100.0% | 0.0% | **100.0%** |
+| `xss` | CWE-79 | 25 | 0 | 0 | 21 | 100.0% | 0.0% | **100.0%** |
+| `cmdi` | CWE-78 | 12 | 1 | 0 | 13 | 92.3% | 0.0% | **92.3%** |
+| `crypto` | CWE-327 | 10 | 3 | 0 | 12 | 76.9% | 0.0% | **76.9%** |
+| `hash` | CWE-328 | 7 | 6 | 0 | 11 | 53.8% | 0.0% | **53.8%** |
+| **总体（宏平均 / 微平均）** |  | **132** | **10** | **0** | **132** | **93.0%** | **0.0%** | **93.0%** |
+
+> **样本与计分。** 从 OWASP BenchmarkJava v1.2 的 2,740 个用例中，用 Hamilton 最大余数法分层抽取 10%（274 例，`seed=42`），其中 142 例预期为阳性、132 例预期为阴性。审计输入剔除了标注答案的 `.xml` 元数据、`expectedresults-1.2.csv` 和 webapp 提示，保留完整 `helpers/` 与 `pom.xml`。类别得分为 TPR − FPR，总得分按类别等权平均，其余总体指标按用例汇总。[OWASP Benchmark](https://owasp.org/www-project-benchmark/)
+>
+> **实测配置。** v4.0.0 端到端运行 `standard` 引擎，`max_concurrency=12`，完整启用 Critic 和 Verifier。完成 35/35 个切片、207/207 条 SAST 信号分诊和 313/313 个子智能体。活跃耗时 35 分 49 秒（35m 49s），用量 48.2M tokens，Prompt 缓存命中率 82.8%。通过 OpenRouter 调用 `deepseek/deepseek-v4.1-flash-1017`，本次费用约 US$2.44。
+
+---
+
 ## ⚡ 项目概述
 
-**DeepAudit** 是一个基于 **Multi-Agent 协作架构**的下一代代码安全审计平台。它不仅仅是一个静态扫描工具，而是模拟安全专家的思维模式，通过多个智能体（**Orchestrator**, **Recon**, **Analysis**, **Verification**）的自主协作，实现对代码的深度理解、漏洞挖掘和 **自动化沙箱 PoC 验证**。
-
-我们致力于解决传统 SAST 工具的三大痛点：
-- **误报率高** — 缺乏语义理解，大量误报消耗人力
-- **业务逻辑盲点** — 无法理解跨文件调用和复杂逻辑
-- **缺乏验证手段** — 不知道漏洞是否真实可利用
-
-用户只需导入项目，DeepAudit 便全自动开始工作：识别技术栈 → 分析潜在风险 → 生成脚本 → 沙箱验证 → 生成报告，最终输出一份专业审计报告。
-
-> **核心理念**: 让 AI 像黑客一样攻击，像专家一样防御。
+**DeepAudit v4.0.0** 把静态扫描告警还原到具体的文件、符号和调用关系。导入仓库或 ZIP 后，平台为审计范围建立索引，分配审查切片，再对候选发现独立复核和验证。报告保留证据链、修复建议、覆盖率与实际用量。
 
 ## 💡 为什么选择 DeepAudit？
 
 <div align="center">
 
-| 😫 传统审计的痛点 | 💡 DeepAudit 解决方案 |
+| 审计中的问题 | v4.0.0 的处理方式 |
 | :--- | :--- |
-| **人工审计效率低**<br>跨不上 CI/CD 代码迭代速度，拖慢发布流程 | **🤖 Multi-Agent 自主审计**<br>AI 自动编排审计策略，全天候自动化执行 |
-| **传统工具误报多**<br>缺乏语义理解，每天花费大量时间清洗噪音 | **🧠 RAG 知识库增强**<br>结合代码语义与上下文，大幅降低误报率 |
-| **数据隐私担忧**<br>担心核心源码泄露给云端 AI，无法满足合规要求 | **🔒 支持 Ollama 本地部署**<br>数据不出内网，支持 Llama3/DeepSeek 等本地模型 |
-| **无法确认真实性**<br>外包项目漏洞多，不知道哪些漏洞真实可被利用 | **💥 沙箱 PoC 验证**<br>自动生成并执行攻击脚本，确认漏洞真实危害 |
+| 如何追踪跨文件调用？ | **确定性代码智能（Layer A + Layer B）**。从索引定位符号、调用方和引用，必要时用 Joern 或 CodeQL 补充数据流路径。 |
+| 如何核对模型的判断？ | **六阶段对抗式多智能体**。HardGate 将引文与源码逐项核对，Critic 和 Verifier 独立判断。Shared Blackboard 保存候选、证据和裁决。 |
+| 大仓库中断后从哪里继续？ | **全仓聚合深扫与细粒度检查点**。相关文件合并审查，已完成的切片和复核可在续跑时复用。 |
+| 如何控制代码流向和费用？ | **本地部署、多模型路由与 Prompt 缓存**。可选内网 Ollama 或云端模型，按任务查看缓存命中和预估费用。 |
 
 </div>
 
@@ -197,47 +231,41 @@ DeepAudit 内测版本对 [OpenClaw](https://github.com/openclaw/openclaw) 项�
 
 ### 整体架构图
 
-DeepAudit 采用微服务架构，核心由 Multi-Agent 引擎驱动。
-
 <div align="center">
-<img src="frontend/public/images/README-show/架构图.png" alt="DeepAudit 架构图" width="90%">
+<img src="docs/assets/README-show/架构图.png" alt="DeepAudit v4.0.0 架构图" width="90%">
 </div>
 
 ### 🔄 审计工作流
 
-| 步骤 | 阶段 | 负责 Agent | 主要动作 |
-|:---:|:---:|:---:|:---|
-| 1 | **策略规划** | **Orchestrator** | 接收审计任务，分析项目类型，制定审计计划，下发任务给子 Agent |
-| 2 | **信息收集** | **Recon Agent** | 扫描项目结构，识别框架/库/API，提取攻击面（Entry Points） |
-| 3 | **漏洞挖掘** | **Analysis Agent** | 结合 RAG 知识库与 AST 分析，深度审查代码，发现潜在漏洞 |
-| 4 | **PoC 验证** | **Verification Agent** | **(关键)** 编写 PoC 脚本，在 Docker 沙箱中执行。如失败则自我修正重试 |
-| 5 | **报告生成** | **Orchestrator** | 汇总所有发现，剔除被验证为误报的漏洞，生成最终报告 |
+| 阶段 | 输入、处理与输出 |
+| :--- | :--- |
+| 1. **Baseline** | CodeIndex 用 Tree-sitter 和 SQLite FTS5 建立 AST、符号索引与调用图。Docker 沙箱按语言和可用工具运行离线 SAST（Semgrep、Bandit、Gitleaks、OSV-Scanner、Gosec、Cppcheck、PHPStan），可选 Joern CPG 或 CodeQL。 |
+| 2. **Architect** | 识别外部入口与鉴权、校验等防御机制，记录项目污点规范，提出优先审查的跨文件调用链切片。 |
+| 3. **Parallel Hunt** | 按风险聚合切片，将范围内 100% 已识别的安全相关文件和 SAST 信号纳入计划。Hunter 并行使用 `submit_candidate_finding` 和 `complete_slice` 提交证据与分诊结果，经 HardGate 校验，并用自定义规则扩查变体。 |
+| 4. **Critic** | 使用独立上下文复核候选，排除误报并校准严重性。同一文件的候选按顺序审查，避免并发复核时互判为重复项。 |
+| 5. **Verifier** | 独立运行相关的沙箱回归测试（Tier B），或核对可跨文件追溯的静态证据链（Tier C）。确认时给出修复指南与最小修复 diff。 |
+| 6. **Report** | 汇总安全评分、切片覆盖率和费用。导出 Markdown / JSON / HTML / PDF，HTML 转义不可信内容，PDF 由 WeasyPrint 渲染。 |
 
 ### 📂 项目代码结构
 
 ```text
 DeepAudit/
-├── backend/                        # Python FastAPI 后端
-│   ├── app/
-│   │   ├── agents/                 # Multi-Agent 核心逻辑
-│   │   │   ├── orchestrator.py     # 总指挥：任务编排
-│   │   │   ├── recon.py            # 侦察兵：资产识别
-│   │   │   ├── analysis.py         # 分析师：漏洞挖掘
-│   │   │   └── verification.py     # 验证者：沙箱 PoC
-│   │   ├── core/                   # 核心配置与沙箱接口
-│   │   ├── models/                 # 数据库模型
-│   │   └── services/               # RAG, LLM 服务封装
-│   └── tests/                      # 单元测试
-├── frontend/                       # React + TypeScript 前端
-│   ├── src/
-│   │   ├── components/             # UI 组件库
-│   │   ├── pages/                  # 页面路由
-│   │   └── stores/                 # Zustand 状态管理
-├── docker/                         # Docker 部署配置
-│   ├── sandbox/                    # 安全沙箱镜像构建
-│   └── postgres/                   # 数据库初始化
-└── docs/                           # 详细文档
+├── backend/app/services/
+│   ├── audit_engine/
+│   │   ├── agents/                  # 角色分工与切片
+│   │   ├── blackboard/              # 共享黑板与证据校验
+│   │   ├── intelligence/            # 代码索引、LSP 与 Layer B
+│   │   ├── runtime/                 # 模型调用、工具协议与事件
+│   │   ├── sandbox/                 # 任务容器与镜像路由
+│   │   ├── sast/                    # 离线扫描与信号归一化
+│   │   └── tools/                   # 按角色提供的审计工具
+│   └── llm/                         # 模型适配、路由与缓存
+├── frontend/src/pages/AgentAudit/   # V3 终端工作台
+├── docker/sandbox/                  # 模块化沙箱镜像
+└── docs/                            # 用户、开发与运维文档
 ```
+
+[系统架构与文档索引](docs/ARCHITECTURE.md) / [引擎实现](docs/AGENT_AUDIT_ARCHITECTURE.md)
 
 ---
 
@@ -251,8 +279,10 @@ DeepAudit/
 
 首次部署还需用 `openssl rand -hex 32` 生成 `SECRET_KEY`，保存并传给 Compose，每次启动都使用同一个值。升级时请先阅读[签名密钥配置](docs/DEPLOYMENT.md#配置签名密钥)。
 
+在启动 Compose 的 shell 中设置 `LLM_PROVIDER`、`LLM_MODEL` 和 `LLM_API_KEY`，或在登录后通过系统配置选择模型。完整的离线扫描还需在后端使用的 Docker 主机上准备模块化沙箱镜像。[沙箱镜像与构建命令](docs/DEPLOYMENT.md#模块化沙箱镜像)
+
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lintsinghua/DeepAudit/v3.0.0/docker-compose.prod.yml | docker compose -f - up -d
+curl -fsSL https://raw.githubusercontent.com/lintsinghua/DeepAudit/master/docker-compose.prod.yml | docker compose -f - up -d
 ```
 
 ## 🇨🇳 国内加速部署（作者亲测非常无敌之快）
@@ -261,7 +291,7 @@ curl -fsSL https://raw.githubusercontent.com/lintsinghua/DeepAudit/v3.0.0/docker
 
 ```bash
 # 国内加速版 - 使用南京大学 GHCR 镜像站
-curl -fsSL https://raw.githubusercontent.com/lintsinghua/DeepAudit/v3.0.0/docker-compose.prod.cn.yml | docker compose -f - up -d
+curl -fsSL https://raw.githubusercontent.com/lintsinghua/DeepAudit/master/docker-compose.prod.cn.yml | docker compose -f - up -d
 ```
 <details>
 <summary>手动拉取镜像（如需单独拉取）（点击展开）</summary>
@@ -321,7 +351,7 @@ sudo systemctl restart docker
 
 ```bash
 # 1. 克隆项目
-git clone https://github.com/lintsinghua/DeepAudit.git && cd DeepAudit
+git clone --branch master https://github.com/lintsinghua/DeepAudit.git && cd DeepAudit
 
 # 2. 配置环境变量
 cp backend/env.example backend/.env
@@ -382,16 +412,12 @@ pnpm install
 pnpm dev
 ```
 
-### 3. 沙箱环境
+### 4. 沙箱环境
 
-开发模式下需要本地 Docker 拉取沙箱镜像：
+在仓库根目录为本地 Docker 守护进程构建基础镜像。Java、Go、C/C++ 等语言可按需添加扩展镜像。
 
 ```bash
-# 标准拉取
-docker pull ghcr.io/lintsinghua/deepaudit-sandbox:latest
-
-# 国内加速（南京大学镜像站）
-docker pull ghcr.nju.edu.cn/lintsinghua/deepaudit-sandbox:latest
+bash docker/sandbox/build.sh base
 ```
 
 ---
@@ -437,68 +463,66 @@ docker pull ghcr.nju.edu.cn/lintsinghua/deepaudit-sandbox:latest
 
 <table>
 <tr>
-<td align="center" width="33%">
+<td align="center" valign="top" width="33%">
 <h3>🌍 国际平台</h3>
 <p>
-OpenAI GPT-4o / GPT-4<br/>
-Claude 3.5 Sonnet / Opus<br/>
-Google Gemini Pro<br/>
-DeepSeek V3
+OpenAI GPT-6.2 Astra / Sol / Luna<br/>
+Anthropic Claude Opus 5.5 / Sonnet 5.5 / Fable 5.2<br/>
+Google Gemini 4 (Carbon / Argon / Neon)<br/>
+DeepSeek-V4-Pro / DeepSeek-V4.1-Flash<br/>
+OpenRouter — 多模型聚合与 Auto Router
 </p>
 </td>
-<td align="center" width="33%">
+<td align="center" valign="top" width="33%">
 <h3>🇨🇳 国内平台</h3>
 <p>
-通义千问 Qwen<br/>
-智谱 GLM-4<br/>
-Moonshot Kimi<br/>
-文心一言 · MiniMax · 豆包
+通义千问 Qwen4-Max / Qwen3.8<br/>
+智谱 GLM-5.4 / GLM-5.3<br/>
+Moonshot Kimi K3.1 Pro / K3<br/>
+文心一言 / MiniMax / 豆包
 </p>
 </td>
-<td align="center" width="33%">
+<td align="center" valign="top" width="33%">
 <h3>🏠 本地部署</h3>
 <p>
 <strong>Ollama</strong><br/>
-Llama3 · Qwen2.5 · CodeLlama<br/>
-DeepSeek-Coder · Codestral<br/>
-<em>代码不出内网</em>
+DeepSeek-V4 / Qwen3.8 / GLM-5 / Llama<br/>
+<em>使用内网模型时，源码留在内网</em>
 </p>
 </td>
 </tr>
 </table>
 
-💡 支持 API 中转站，解决网络访问问题 | 详细配置 → [LLM 平台支持](docs/LLM_PROVIDERS.md)
+OpenRouter 支持原生推理强度与 Prompt 缓存。发布评测记录的命中率为 80%–92%，本次 Java 基准为 82.8%。模型 ID 以所选端点为准。[平台与配置](docs/LLM_PROVIDERS.md)
 
 ---
 
 ## 🎯 功能矩阵
 
 | 功能 | 说明 | 模式 |
-|------|------|------|
-| 🤖 **Agent 深度审计** | Multi-Agent 协作，自主编排审计策略 | Agent |
-| 🧠 **RAG 知识增强** | 代码语义理解，CWE/CVE 知识库检索 | Agent |
-| 🔒 **沙箱 PoC 验证** | Docker 隔离执行，验证漏洞有效性 | Agent |
+| :--- | :--- | :--- |
+| **确定性代码智能** | Tree-sitter、FTS5、调用图与 LSP 导航，可选 Joern / CodeQL | Agent |
+| **六阶段对抗式 Multi-Agent + HardGate** | 证据校验、独立复核与分层验证 | Agent |
+| **全仓深扫与定向范围** | 默认聚合全仓风险，支持目标文件与排除模式 | Agent |
+| **细粒度检查点与断点续跑** | 切片与复核状态持久化，自动重试或手动恢复 | Agent |
+| **四格式报告导出** | Markdown / JSON / HTML / PDF | Agent |
 | 🗂️ **项目管理** | GitHub/GitLab/Gitea 导入，ZIP 上传，10+ 语言支持 | 通用 |
 | ⚡ **即时分析** | 代码片段秒级分析，粘贴即用 | 通用 |
-| 🔍 **五维检测** | Bug · 安全 · 性能 · 风格 · 可维护性 | 通用 |
+| 🔍 **五维检测** | Bug / 安全 / 性能 / 风格 / 可维护性 | 通用 |
 | 💡 **What-Why-How** | 精准定位 + 原因解释 + 修复建议 | 通用 |
 | 📋 **审计规则** | 内置 OWASP Top 10，支持自定义规则集 | 通用 |
 | 📝 **提示词模板** | 可视化管理，支持中英文双语 | 通用 |
-| 📊 **报告导出** | PDF / Markdown / JSON 一键导出 | 通用 |
 | ⚙️ **运行时配置** | 浏览器配置 LLM，无需重启服务 | 通用 |
 
 ## 🦖 发展路线图
 
-我们正在持续演进，未来将支持更多语言和更强大的 Agent 能力。
-
-- [x] 基础静态分析，集成 Semgrep
-- [x] 引入 RAG 知识库，支持 Docker 安全沙箱
-- [x] **Multi-Agent 协作架构** (Current)
-- [ ] 支持更真实的模拟服务环境，进行更真实漏洞验证流程
-- [ ] 沙箱从function_call优化集成为稳定MCP服务
-- [ ] **自动修复 (Auto-Fix)**: Agent 直接提交 PR 修复漏洞
-- [ ] **增量PR审计**: 持续跟踪 PR 变更，智能分析漏洞，并集成CI/CD流程
-- [ ] **优化RAG**: 支持自定义知识库
+- [x] 确定性索引、离线 SAST 与可选 Layer B
+- [x] 六阶段审计、HardGate 与共享黑板
+- [x] 全仓聚合深扫、检查点续跑、V3 工作台与四格式报告
+- [ ] PR 增量审计与 CI 集成
+- [ ] 生成带最小修复的 Auto-Fix PR
+- [ ] 覆盖多语言的完整基准评测套件
+- [ ] MCP 工具集成
 
 ---
 
@@ -545,9 +569,9 @@ DeepSeek-Coder · Codestral<br/>
 
 ## 致谢
 
-感谢以下开源项目的支持：
-
-[FastAPI](https://fastapi.tiangolo.com/) · [LangChain](https://langchain.com/) · [LangGraph](https://langchain-ai.github.io/langgraph/) · [ChromaDB](https://www.trychroma.com/) · [LiteLLM](https://litellm.ai/) · [Tree-sitter](https://tree-sitter.github.io/) · [Kunlun-M](https://github.com/LoRexxar/Kunlun-M) · [Strix](https://github.com/usestrix/strix) · [React](https://react.dev/) · [Vite](https://vitejs.dev/) · [Radix UI](https://www.radix-ui.com/) · [TailwindCSS](https://tailwindcss.com/) · [shadcn/ui](https://ui.shadcn.com/)
+- **后端与模型** — [FastAPI](https://fastapi.tiangolo.com/), [LiteLLM](https://litellm.ai/)
+- **代码分析** — [Tree-sitter](https://tree-sitter.github.io/tree-sitter/), [Semgrep](https://semgrep.dev/), [Bandit](https://bandit.readthedocs.io/), [Gitleaks](https://github.com/gitleaks/gitleaks), [OSV-Scanner](https://google.github.io/osv-scanner/), [ast-grep](https://ast-grep.github.io/), [Joern](https://joern.io/), [CodeQL](https://codeql.github.com/)
+- **报告与前端** — [WeasyPrint](https://weasyprint.org/), [React](https://react.dev/), [Vite](https://vite.dev/), [Radix UI](https://www.radix-ui.com/), [TailwindCSS](https://tailwindcss.com/), [shadcn/ui](https://ui.shadcn.com/)
 
 ---
 

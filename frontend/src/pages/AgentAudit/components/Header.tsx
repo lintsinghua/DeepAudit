@@ -1,131 +1,57 @@
-/**
- * Header Component
- * Minimalist mechanical terminal header
- * Features: Enhanced glow effects, refined controls, premium feel
- */
-
-import { Square, Download, Play, Loader2, Radio, Cpu, Sparkles } from "lucide-react";
+import { ArrowLeft, Cpu, Download, Loader2, Plus, RotateCcw, Square } from "lucide-react";
+import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
-import { StatusBadge } from "./StatusBadge";
+import { isV2Task } from "../workbench";
+import { formatTitle } from "../utils";
 import type { HeaderProps } from "../types";
+import { StatusBadge } from "./StatusBadge";
 
-export function Header({
-  task,
-  isRunning,
-  isCancelling,
-  onCancel,
-  onExport,
-  onNewAudit
-}: HeaderProps) {
-  return (
-    <header className="flex-shrink-0 h-16 border-b border-border/50 flex items-center justify-between px-6 bg-card/80 backdrop-blur-md relative overflow-hidden">
-      {/* Animated gradient line at top */}
-      <div className="absolute top-0 left-0 right-0 h-px bg-gradient-to-r from-transparent via-primary/50 to-transparent" />
-      {/* Subtle glow effect */}
-      <div className="absolute inset-0 bg-gradient-to-r from-primary/5 via-transparent to-primary/5 pointer-events-none" />
+const control = "h-8 gap-1.5 rounded-md px-2 text-[11px] shadow-none sm:px-2.5 sm:text-xs [&_svg]:size-3.5";
 
-      {/* Left side - Brand and task info */}
-      <div className="flex items-center gap-5 relative z-10">
-        {/* Logo section with enhanced styling */}
-        <div className="flex items-center gap-3 pr-5 border-r border-border/50">
-          <div className="relative group">
-            {/* Logo background glow */}
-            <div className="absolute inset-0 bg-primary/20 rounded-lg blur-lg opacity-0 group-hover:opacity-100 transition-opacity duration-500" />
-            <div className="relative p-2 rounded-lg bg-gradient-to-br from-primary/20 to-primary/5 border border-primary/30">
-              <Cpu className="w-5 h-5 text-primary" />
-              {isRunning && (
-                <>
-                  <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-emerald-400 rounded-full animate-pulse shadow-[0_0_10px_rgba(52,211,153,0.6)]" />
-                  <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-emerald-400 rounded-full animate-ping opacity-75" />
-                </>
-              )}
-            </div>
-          </div>
-          <div className="flex flex-col">
-            <span className="font-bold text-foreground tracking-wider text-base leading-tight">
-              DEEP<span className="text-primary">AUDIT</span>
-            </span>
-            <span className="text-[10px] text-muted-foreground tracking-[0.2em] uppercase">Security Agent</span>
-          </div>
-        </div>
-
-        {/* Task info with enhanced styling */}
-        {task && (
-          <div className="flex items-center gap-4">
-            <div className="flex items-center gap-2 px-2.5 py-1 rounded-md bg-muted/50 border border-border/50">
-              <Radio className="w-3 h-3 text-muted-foreground" />
-              <span className="text-xs font-mono uppercase tracking-wider text-muted-foreground">Task</span>
-            </div>
-            <div className="flex items-center gap-3">
-              <span className="text-foreground text-sm font-mono truncate max-w-[200px] font-medium">
-                {task.name || task.id.slice(0, 8)}
-              </span>
-              <StatusBadge status={task.status} />
-            </div>
-          </div>
-        )}
+export function Header({ task, isRunning, isCancelling, onCancel, canResume, isResuming, onResume, onExport, onNewAudit }: HeaderProps) {
+  if (!task) return null;
+  const v2 = isV2Task(task);
+  const engineLabel = { standard: "标准引擎", deep_joern: "Joern", deep_codeql: "CodeQL" }[task.engine_mode];
+  const name = formatTitle(task.name || "") || task.id.slice(0, 8);
+  return <header className="relative flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border bg-card px-4 py-2 lg:flex-nowrap lg:px-5">
+    <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-primary/50 to-transparent" />
+    <div className="flex min-w-0 basis-full items-center gap-2.5 pl-16 md:pl-0 lg:flex-1">
+      <Link to="/audit-tasks" aria-label="返回审计任务" title="返回审计任务" className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground">
+        <ArrowLeft className="size-4" />
+      </Link>
+      <div className="flex shrink-0 items-center gap-2 border-r border-border pr-2.5">
+        <span className="relative rounded-lg border border-primary/35 bg-primary/10 p-1.5 text-primary">
+          <Cpu className="size-4" aria-label="DeepAudit" />
+          {isRunning && <span className="absolute -right-1 -top-1 size-2 rounded-full bg-emerald-500"><span className="absolute inset-0 rounded-full bg-emerald-500 motion-safe:animate-ping" /></span>}
+        </span>
+        <span className="hidden flex-col leading-none xl:flex">
+          <strong className="text-sm tracking-widest">DEEP<span className="text-primary">AUDIT</span></strong>
+          <span className="mt-0.5 text-[9px] uppercase tracking-[0.16em] text-muted-foreground">Security Agent</span>
+        </span>
       </div>
-
-      {/* Right side - Controls */}
-      <div className="flex items-center gap-3 relative z-10">
-        {isRunning && (
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={onCancel}
-            disabled={isCancelling}
-            className="h-9 px-4 text-xs font-mono uppercase tracking-wider text-rose-400 hover:text-rose-300 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 hover:border-rose-500/50 transition-all duration-300 disabled:opacity-50 rounded-md shadow-[0_0_15px_rgba(244,63,94,0.1)] hover:shadow-[0_0_20px_rgba(244,63,94,0.2)]"
-          >
-            {isCancelling ? (
-              <>
-                <Loader2 className="w-3.5 h-3.5 mr-2 animate-spin" />
-                <span>Stopping</span>
-              </>
-            ) : (
-              <>
-                <Square className="w-3.5 h-3.5 mr-2" />
-                <span>Abort</span>
-              </>
-            )}
-          </Button>
-        )}
-
-        <div className="h-8 w-px bg-border/50 mx-1" />
-
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={onExport}
-          disabled={!task}
-          className="h-9 px-4 text-xs font-mono uppercase tracking-wider text-cyan-400 hover:text-cyan-300 bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 hover:border-cyan-500/50 transition-all duration-300 disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:border-transparent rounded-md shadow-[0_0_15px_rgba(6,182,212,0.1)] hover:shadow-[0_0_20px_rgba(6,182,212,0.2)]"
-        >
-          <Download className="w-3.5 h-3.5 mr-2" />
-          <span>Export</span>
-        </Button>
-
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={onNewAudit}
-          className="h-9 px-4 text-xs font-mono uppercase tracking-wider text-primary hover:text-primary/90 bg-primary/10 hover:bg-primary/20 border border-primary/30 hover:border-primary/50 transition-all duration-300 rounded-md shadow-[0_0_15px_rgba(255,107,44,0.15)] hover:shadow-[0_0_25px_rgba(255,107,44,0.25)]"
-        >
-          <Sparkles className="w-3.5 h-3.5 mr-2" />
-          <span>New Audit</span>
-        </Button>
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 lg:flex-nowrap">
+        <span className="rounded border border-border bg-background px-1.5 py-0.5 text-[10px] tracking-wider text-muted-foreground">TASK</span>
+        <h1 className="min-w-0 truncate font-mono text-sm font-semibold" title={name}>{name}</h1>
+        <StatusBadge status={task.status} size="sm" />
+        <span className="shrink-0 text-[11px] text-muted-foreground">{v2
+          ? `${engineLabel} / ${task.target_files?.length ? `定向深扫 (${task.target_files.length} 文件)` : "全仓深扫"}`
+          : "历史 v1 记录 (只读)"}</span>
       </div>
-
-      {/* Bottom accent line */}
-      <div className="absolute bottom-0 left-0 right-0 h-px bg-gradient-to-r from-transparent via-border/50 to-transparent" />
-
-      {/* Enhanced bottom glow when running */}
-      {isRunning && (
-        <>
-          <div className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1/2 h-px bg-gradient-to-r from-transparent via-emerald-500/60 to-transparent" />
-          <div className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1/3 h-4 bg-gradient-to-t from-emerald-500/10 to-transparent pointer-events-none" />
-        </>
-      )}
-    </header>
-  );
+    </div>
+    <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+      {v2 && canResume && <Button size="sm" variant="outline" disabled={isResuming} onClick={onResume}
+        className={`${control} border-emerald-500/35 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300`}>
+        {isResuming ? <Loader2 className="motion-safe:animate-spin" /> : <RotateCcw />}断点续跑
+      </Button>}
+      {v2 && isRunning && <Button size="sm" variant="outline" disabled={isCancelling} onClick={onCancel}
+        className={`${control} border-rose-500/35 bg-rose-500/10 text-rose-700 hover:bg-rose-500/20 dark:text-rose-300`}>
+        {isCancelling ? <Loader2 className="motion-safe:animate-spin" /> : <Square />}停止任务
+      </Button>}
+      <Button size="sm" variant="outline" onClick={onExport} className={`${control} border-cyan-500/35 bg-cyan-500/10 text-cyan-700 hover:bg-cyan-500/20 dark:text-cyan-300`}>
+        <Download />导出报告
+      </Button>
+      <Button size="sm" onClick={onNewAudit} className={`${control} border-primary/40 bg-primary/15 text-primary hover:bg-primary/25`}><Plus />新建审计</Button>
+    </div>
+    {isRunning && <div className="pointer-events-none absolute inset-x-1/4 bottom-0 h-px bg-gradient-to-r from-transparent via-emerald-500/60 to-transparent" />}
+  </header>;
 }
-
-export default Header;

@@ -1,6 +1,6 @@
 [project]
 name = "deepaudit-backend"
-version = "3.8.5"
+version = "4.0.0"
 description = "DeepAudit Backend API - AI-Powered Code Security Audit Platform"
 requires-python = ">=3.11"
 readme = "README.md"
@@ -42,22 +42,13 @@ dependencies = [
     "tiktoken>=0.5.2",
 
     # ============ Report Generation ============
-    "reportlab>=4.0.0",
     "weasyprint>=70.0",
     "jinja2>=3.1.6",
 
     # ============ Utilities ============
     "json-repair>=0.30.0",
     "aiofiles>=23.2.1",
-
-    # ============ LangChain & LangGraph ============
-    "langchain>=0.1.0",
-    "langchain-community>=0.0.20",
-    "langchain-openai>=0.0.5",
-    "langgraph>=0.0.40",
-
-    # ============ Vector Database ============
-    "chromadb>=0.4.22",
+    "defusedxml>=0.7.1",
 
     # ============ Code Parsing ============
     # 使用 tree-sitter-language-pack 替代已弃用的 tree-sitter-languages
@@ -67,35 +58,15 @@ dependencies = [
 
     # ============ Docker Sandbox ============
     "docker>=7.0.0",
-
-    # ============ Security Tools ============
-    "bandit>=1.7.0",
-    "safety>=2.3.0",
-    "pip-audit>=2.6.0",
-
-    # ============ Kunlun-M Dependencies (MIT License) ============
-    # https://github.com/LoRexxar/Kunlun-M
-    "pyjsparser>=2.7.1",
-    "phply>=1.2.6",
-    "esprima>=4.0.1",
-    "jsbeautifier>=1.14.0",
-    "colorlog>=6.0.0",
-    "portalocker>=2.0.0",
-    "prettytable>=3.0.0",
-    "rarfile>=4.0",
-    "beautifulsoup4>=4.12.0",
-    "django>=4.2.0",
 ]
 
 [project.optional-dependencies]
-# MySQL support for Kunlun-M web mode
-mysql = ["mysqlclient>=2.2.0"]
-
 # Development tools
 dev = [
     "pytest>=7.4.0",
     "pytest-asyncio>=0.21.0",
     "pytest-cov>=4.1.0",
+    "aiosqlite>=0.20.0",
     "black>=23.0.0",
     "ruff>=0.1.0",
     "mypy>=1.5.0",
@@ -111,10 +82,10 @@ docs = [
 
 [project.urls]
 Homepage = "https://github.com/lintsinghua/DeepAudit"
-Documentation = "https://github.com/lintsinghua/DeepAudit/tree/main/docs"
+Documentation = "https://github.com/lintsinghua/DeepAudit/tree/master/docs"
 Repository = "https://github.com/lintsinghua/DeepAudit"
 Issues = "https://github.com/lintsinghua/DeepAudit/issues"
-Changelog = "https://github.com/lintsinghua/DeepAudit/blob/main/CHANGELOG.md"
+Changelog = "https://github.com/lintsinghua/DeepAudit/blob/master/CHANGELOG.md"
 
 [build-system]
 requires = ["hatchling"]
@@ -209,6 +180,7 @@ dev = [
     "pytest>=7.4.0",
     "pytest-asyncio>=0.21.0",
     "pytest-cov>=4.1.0",
+    "aiosqlite>=0.20.0",
     "black>=23.0.0",
     "ruff>=0.1.0",
     "mypy>=1.5.0",

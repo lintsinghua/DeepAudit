@@ -108,6 +108,7 @@ class LLMFactory:
     def get_available_models(cls, provider: LLMProvider) -> List[str]:
         """获取提供商的可用模型列表 (2025年最新)"""
         models = {
+            LLMProvider.OPENROUTER: [DEFAULT_MODELS[LLMProvider.OPENROUTER]],
             LLMProvider.GEMINI: [
                 "gemini-3-pro",
                 "gemini-3.0-deep-think",

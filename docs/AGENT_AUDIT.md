@@ -1,333 +1,47 @@
-# DeepAudit Agent 审计模块 v3.0.0
+# DeepAudit v4.0.0 Agent 审计用户指南
 
-## 概述
+## 创建任务与选择范围
 
-Agent 审计模块是 DeepAudit v3.0.0 的核心功能，基于 **Multi-Agent 架构** 实现自主代码安全分析和漏洞验证。
+1. 在项目管理中导入要审查的 Git 仓库或上传 ZIP。从首页 Agent 审计入口新建任务，选择项目。仓库项目可选择分支。
+2. **全仓深扫**保持「目标文件」为空。默认以 `deep` 档位索引项目，将入口、风险代码和 SAST 信号按风险聚合成切片，计划不会因项目较大而按档位截断。
+3. **定向深扫**在「目标文件」中每行填写一个相对仓库根目录的文件路径，也可通过可用的文件选择器指定。API 对应 `target_files`。在「排除模式」中每行填写一个模式，例如 `generated/**` 或 `*.min.js`，对应 `exclude_patterns`。显式选择空列表与不指定目标文件均表示全仓。
+4. 选择引擎和任务上限后提交。任务创建后会自动开始。文件索引数、计划切片数和实际完成数可分别在工作台查看。
 
-### 核心特性
+| 引擎 | API 值 | 适用场景 |
+| :--- | :--- | :--- |
+| Standard | `standard` | 默认。使用 Tree-sitter、调用图、FTS5、按需 LSP 与可用的离线扫描器。 |
+| Joern | `deep_joern` | 需要在支持的语言上补充 CPG 数据流路径，使用含 Joern 的深度镜像。 |
+| CodeQL | `deep_codeql` | 使用单独许可的 CLI、查询包与 CodeQL 数据库分析。先准备含 CodeQL 的深度镜像。 |
 
-- 🤖 **Multi-Agent 协作**: Orchestrator 编排决策，多智能体协作审计
-- 🧠 **RAG 知识库增强**: 代码语义理解 + CWE/CVE 漏洞知识库
-- 🔒 **沙箱漏洞验证**: Docker 安全容器自动执行 PoC
-- 🛠️ **专业工具集成**: Semgrep、Bandit、Gitleaks、OSV-Scanner 等
+每个任务的 `max_concurrency` 为 1–16，默认 6。`token_budget` 和 `timeout_seconds` 均以 0 表示本项不限。超时单位为秒，模型请求和工具调用另有各自上限。[配置说明](CONFIGURATION.md)、[镜像与工具](SECURITY_TOOLS_SETUP.md)
 
----
+## V3 经典终端工作台
 
-## 架构设计
+工作台顶部显示引擎、全仓或定向范围和任务状态。阶段依次为 Baseline、Architect、Parallel Hunt、Critic、Verifier（界面标为 Verify）和 Report。
 
-### Multi-Agent 工作流
+| 视图 | 操作与读法 |
+| :--- | :--- |
+| 实时执行流 | 查看带时间的模型、工具和进度事件。选择执行树中的节点可聚焦一个 Agent 的轨迹。浏览器重连会从上次事件序号继续读取。 |
+| 执行树 / 切片 | 按角色查看当前工作，或按切片查看优先级、覆盖文件和完成状态。「已重跑」对应 `superseded`，表示这次旧尝试的工作已由后续尝试接手并完成。 |
+| 漏洞与证据链 | 跳转到文件和行号，核对证据步骤、Critic 裁决和 Verifier 的确认状态。已确认发现附修复说明与最小 diff。 |
+| 攻击面与安全黑板 | 查看入口、防御机制和共享笔记，了解不同角色依据哪些项目事实开展审查。 |
+| SAST 信号消化池 | 按信号查看来源、位置和分诊状态。结合切片完成数判断审计是否覆盖了全部计划范围。 |
 
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                     DeepAudit Agent 审计工作流                        │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                     │
-│    START                                                            │
-│      │                                                              │
-│      ▼                                                              │
-│  ┌────────────────────────────────────────────────────────────────┐ │
-│  │               Orchestrator Agent (编排决策)                      │ │
-│  │  • 分析审计目标          • 制定审计策略                          │ │
-│  │  • 分配子任务            • 汇总审计结果                          │ │
-│  └────────────────────────────┬───────────────────────────────────┘ │
-│                               │                                     │
-│              ┌────────────────┼────────────────┐                    │
-│              ▼                ▼                ▼                    │
-│  ┌──────────────────┐ ┌──────────────────┐ ┌──────────────────┐    │
-│  │   Recon Agent    │ │  Analysis Agent  │ │Verification Agent│    │
-│  │  (信息收集)      │ │  (漏洞分析)      │ │  (漏洞验证)      │    │
-│  │                  │ │                  │ │                  │    │
-│  │ • 项目结构分析   │ │ • Semgrep 扫描   │ │ • 沙箱测试      │    │
-│  │ • 技术栈识别     │ │ • RAG 语义搜索   │ │ • PoC 生成      │    │
-│  │ • 入口点发现     │ │ • LLM 深度分析   │ │ • 误报过滤      │    │
-│  │ • 依赖扫描       │ │ • 数据流追踪     │ │ • 置信度评估    │    │
-│  └────────┬─────────┘ └────────┬─────────┘ └────────┬─────────┘    │
-│           │                    │                    │               │
-│           └────────────────────┴────────────────────┘               │
-│                               │                                     │
-│                               ▼                                     │
-│  ┌────────────────────────────────────────────────────────────────┐ │
-│  │                     Report Generation                           │ │
-│  │  • 漏洞汇总              • 安全评分                            │ │
-│  │  • 修复建议              • 统计分析                            │ │
-│  └────────────────────────────┬───────────────────────────────────┘ │
-│                               │                                     │
-│                               ▼                                     │
-│                              END                                    │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-```
+统计栏显示 Token、Prompt 缓存命中率和可用的预估费用。v2 的活跃耗时累计各次实际执行的时段，中断等待手动恢复的时间单独排除。
 
-### Agent 职责
+## 中断后继续
 
-| Agent | 职责 | 使用工具 |
-|-------|------|----------|
-| **Orchestrator** | 统筹编排，自主决策审计策略 | 任务分配、结果汇总 |
-| **Recon** | 信息收集，识别技术栈和入口点 | list_files, npm_audit, safety_scan, gitleaks |
-| **Analysis** | 深度分析，挖掘潜在安全漏洞 | semgrep, bandit, rag_query, code_analysis |
-| **Verification** | 沙箱验证，确认漏洞真实有效 | sandbox_exec, vulnerability_validation |
+可恢复的模型或工具执行中断，默认会在相应层级自动重试一次。若任务中断、已停止或仍有待处理的失败切片，打开原任务，检查最后的错误和未完成切片，点击右上角 **断点续跑**。系统在同一任务内从最近检查点恢复，保留已保存的发现和裁决。旧版 v3 创建的 v1 引擎任务只能查看历史。如需重新审计，请为原项目新建任务。
 
----
+使用 API 的客户端可以通过 `GET /api/v1/agent-tasks/{id}/checkpoints` 查看检查点，向 `POST /api/v1/agent-tasks/{id}/resume` 提交可选的 `checkpoint_id`、新预算或超时。工作台按钮默认使用最近的可恢复进度。
 
-## 快速开始
+## 导出报告
 
-### 1. 部署 Agent 模式
+| 格式 | 获取方式 | 用途 |
+| :--- | :--- | :--- |
+| Markdown | 工作台「导出报告」选择 Markdown，或请求 `report?format=markdown` | 阅读、编辑或加入代码评审。 |
+| JSON | 同一对话框选择 JSON，或请求 `report?format=json` | 机器读取任务元数据和结构化发现。 |
+| HTML | 同一对话框选择 HTML 并下载。浏览器从 Markdown 生成独立页面，转义原始 HTML 并过滤危险 URL。 | 分享带样式的报告。 |
+| PDF | 使用已授权账户调用 `GET /api/v1/agent-tasks/{id}/report?format=pdf`，后端用 WeasyPrint 返回 PDF 附件。 | 打印或归档。 |
 
-```bash
-# 配置环境变量
-cp backend/env.example backend/.env
-# 编辑 .env，设置 AGENT_ENABLED=true
-
-# 启动完整服务
-docker compose up -d
-```
-
-### 2. 构建沙箱镜像
-
-```bash
-cd docker/sandbox
-./build.sh
-```
-
-### 3. 使用 Agent 审计
-
-1. 在项目详情页点击 "Agent 审计"
-2. 选择目标漏洞类型
-3. 可选：上传知识库文件增强检测
-4. 启动审计，实时查看 Agent 执行日志
-
----
-
-## 工具集
-
-### 内置工具
-
-| 工具 | 功能 | Agent |
-|------|------|-------|
-| `list_files` | 目录浏览 | Recon |
-| `read_file` | 文件读取 | All |
-| `search_code` | 代码搜索 | Analysis |
-| `rag_query` | 语义检索 | Analysis |
-| `security_search` | 安全代码搜索 | Analysis |
-| `function_context` | 函数上下文 | Analysis |
-| `pattern_match` | 模式匹配 | Analysis |
-| `code_analysis` | LLM 分析 | Analysis |
-| `dataflow_analysis` | 数据流追踪 | Analysis |
-| `vulnerability_validation` | 漏洞验证 | Verification |
-| `sandbox_exec` | 沙箱执行 | Verification |
-| `verify_vulnerability` | 自动验证 | Verification |
-
-### 外部安全工具
-
-| 工具 | 功能 | 适用场景 |
-|------|------|----------|
-| `semgrep_scan` | Semgrep 静态分析 | 多语言快速扫描 |
-| `bandit_scan` | Bandit Python 扫描 | Python 安全分析 |
-| `gitleaks_scan` | Gitleaks 密钥检测 | 密钥泄露检测 |
-| `trufflehog_scan` | TruffleHog 扫描 | 深度密钥扫描 |
-| `npm_audit` | npm 依赖审计 | Node.js 依赖漏洞 |
-| `safety_scan` | Safety Python 审计 | Python 依赖漏洞 |
-| `osv_scan` | OSV 漏洞扫描 | 多语言依赖漏洞 |
-
----
-
-## RAG 系统
-
-### 功能特点
-
-- **代码分块**: 基于 Tree-sitter AST 的智能分块
-- **向量存储**: ChromaDB 持久化
-- **多语言支持**: Python, JavaScript, TypeScript, Java, Go, PHP, Rust 等
-- **知识库增强**: 支持上传自定义漏洞知识库
-
-### 配置
-
-```env
-# 嵌入模型配置
-EMBEDDING_PROVIDER=openai
-EMBEDDING_MODEL=text-embedding-3-small
-
-# 向量数据库配置
-VECTOR_DB_TYPE=chroma
-```
-
----
-
-## 安全沙箱
-
-### 功能特点
-
-- **Docker 隔离**: 安全容器执行 PoC
-- **资源限制**: 内存、CPU 限制
-- **网络隔离**: 可配置网络访问
-- **seccomp 策略**: 系统调用白名单
-
-### 配置
-
-```env
-SANDBOX_ENABLED=true
-SANDBOX_IMAGE=deepaudit-sandbox:latest
-SANDBOX_MEMORY_LIMIT=512m
-SANDBOX_CPU_LIMIT=1.0
-SANDBOX_NETWORK_DISABLED=true
-```
-
-### 沙箱镜像内置工具
-
-- Python 3.11 + Semgrep, Bandit, Safety
-- Node.js 20 + npm audit
-- Go 1.21 + OSV-Scanner
-- Rust + cargo-audit
-- Gitleaks, TruffleHog
-
----
-
-## API 接口
-
-### 创建任务
-
-```http
-POST /api/v1/agent-tasks/
-Content-Type: application/json
-
-{
-  "project_id": "xxx",
-  "name": "安全审计",
-  "target_vulnerabilities": ["sql_injection", "xss"],
-  "verification_level": "sandbox",
-  "max_iterations": 3
-}
-```
-
-### 事件流
-
-```http
-GET /api/v1/agent-tasks/{task_id}/events
-Accept: text/event-stream
-```
-
-### 获取发现
-
-```http
-GET /api/v1/agent-tasks/{task_id}/findings?verified_only=true
-```
-
-### 任务摘要
-
-```http
-GET /api/v1/agent-tasks/{task_id}/summary
-```
-
-### 导出报告
-
-```http
-GET /api/v1/agent-tasks/{task_id}/report?format=markdown
-```
-
----
-
-## 支持的漏洞类型
-
-| 类型 | 说明 |
-|------|------|
-| `sql_injection` | SQL 注入 |
-| `xss` | 跨站脚本 |
-| `command_injection` | 命令注入 |
-| `path_traversal` | 路径遍历 |
-| `ssrf` | 服务端请求伪造 |
-| `xxe` | XML 外部实体 |
-| `insecure_deserialization` | 不安全反序列化 |
-| `hardcoded_secret` | 硬编码密钥 |
-| `weak_crypto` | 弱加密 |
-| `authentication_bypass` | 认证绕过 |
-| `authorization_bypass` | 授权绕过 |
-| `idor` | 不安全直接对象引用 |
-
----
-
-## 目录结构
-
-```
-backend/app/services/agent/
-├── __init__.py              # 模块导出
-├── event_manager.py         # 事件管理
-├── agents/                  # Agent 实现
-│   ├── __init__.py
-│   ├── base.py             # Agent 基类
-│   ├── recon.py            # 信息收集 Agent
-│   ├── analysis.py         # 漏洞分析 Agent
-│   ├── verification.py     # 漏洞验证 Agent
-│   └── orchestrator.py     # 编排 Agent
-├── tools/                   # Agent 工具
-│   ├── __init__.py
-│   ├── base.py             # 工具基类
-│   ├── rag_tool.py         # RAG 工具
-│   ├── pattern_tool.py     # 模式匹配工具
-│   ├── code_analysis_tool.py
-│   ├── file_tool.py        # 文件操作
-│   ├── sandbox_tool.py     # 沙箱工具
-│   └── external_tools.py   # 外部安全工具
-└── prompts/                 # 系统提示词
-    ├── __init__.py
-    └── system_prompts.py
-```
-
----
-
-## 故障排除
-
-### 常见问题
-
-**Q: Agent 审计启动失败**
-
-```bash
-# 检查服务状态
-docker compose ps
-
-# 查看后端日志
-docker compose logs backend | grep -i agent
-```
-
-**Q: RAG 初始化失败**
-
-```bash
-# 检查嵌入模型配置
-# 确保 EMBEDDING_API_KEY 正确设置
-```
-
-**Q: 沙箱执行失败**
-
-```bash
-# 检查沙箱镜像
-docker images | grep deepaudit-sandbox
-
-# 重新构建沙箱
-cd docker/sandbox && ./build.sh
-```
-
-**Q: 外部工具不可用**
-
-```bash
-# 检查工具安装（本地开发时）
-which semgrep bandit gitleaks
-
-# 或使用 Docker 沙箱执行
-```
-
-### 日志查看
-
-```bash
-# 查看 Agent 日志
-docker compose logs -f backend | grep -E "(agent|Agent)"
-
-# 查看详细日志
-tail -f logs/agent.log
-```
-
----
-
-## 更多资源
-
-- [部署指南](DEPLOYMENT.md) - 完整部署说明
-- [配置说明](CONFIGURATION.md) - 详细配置参数
-- [架构详解](AGENT_AUDIT_ARCHITECTURE.md) - 深度架构文档
+表中的 `report?format=…` 相对路径以 `/api/v1/agent-tasks/{id}/` 为前缀。所有任务 API 复用登录凭据，并检查项目归属。[引擎架构](AGENT_AUDIT_ARCHITECTURE.md)
