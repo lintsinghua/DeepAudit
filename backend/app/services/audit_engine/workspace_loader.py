@@ -305,7 +305,7 @@ async def load_project_workspace(
     real_items = [item for item in items if item not in {"__MACOSX", ".DS_Store"}]
     if ".git" not in items and len(real_items) == 1:
         single_item = os.path.join(base_path, real_items[0])
-        if os.path.isdir(single_item):
+        if not os.path.islink(single_item) and os.path.isdir(single_item):
             base_path = single_item
 
     return base_path

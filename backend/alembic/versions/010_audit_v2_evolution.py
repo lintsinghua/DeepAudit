@@ -1,7 +1,7 @@
 """Extend the existing agent audit tables and add task-scoped v2 records.
 
-Revision ID: 009_audit_v2_evolution
-Revises: 008_add_files_with_findings
+Revision ID: 010_audit_v2_evolution
+Revises: 009_encrypt_embedding_keys
 """
 
 import sqlalchemy as sa
@@ -9,8 +9,8 @@ from alembic.util import CommandError
 
 from alembic import op
 
-revision = "009_audit_v2_evolution"
-down_revision = "008_add_files_with_findings"
+revision = "010_audit_v2_evolution"
+down_revision = "009_encrypt_embedding_keys"
 branch_labels = None
 depends_on = None
 

@@ -26,8 +26,8 @@ from app.models import (
     VerificationTier,
 )
 
-V1 = "008_add_files_with_findings"
-V2 = "009_audit_v2_evolution"
+V1 = "009_encrypt_embedding_keys"
+V2 = "010_audit_v2_evolution"
 LEGACY_TABLES = (
     "agent_tasks",
     "agent_findings",
