@@ -126,6 +126,26 @@ def runtime_event_to_sse_dict(event: RuntimeEvent) -> dict[str, Any]:
     }
 
 
+def _clean_pg_value(value: Any) -> Any:
+    """Recursively strip NUL bytes which PostgreSQL TEXT/JSON reject."""
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, dict):
+        return {str(k).replace("\x00", ""): _clean_pg_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_clean_pg_value(v) for v in value]
+    if isinstance(value, tuple):
+        return [_clean_pg_value(v) for v in value]
+    return value
+
+
+def _clamp(value: Optional[str], limit: int) -> Optional[str]:
+    if value is None:
+        return None
+    cleaned = str(value).replace("\x00", "")
+    return cleaned[:limit] if len(cleaned) > limit else cleaned
+
+
 async def persist_runtime_event(session_factory: Callable, event: RuntimeEvent) -> None:
     """Persist durable runtime events to agent_events (skipping high-volume token deltas)."""
     if event.event_type in _LIVE_ONLY_EVENTS:
@@ -137,18 +157,18 @@ async def persist_runtime_event(session_factory: Callable, event: RuntimeEvent) 
                 AgentEvent(
                     id=str(uuid4()),
                     task_id=event.task_id,
-                    event_type=frame["event_type"],
-                    phase=frame["phase"],
-                    message=frame["message"],
-                    agent_id=frame["agent_id"],
-                    payload=frame["payload"],
-                    tool_name=frame["tool_name"],
-                    tool_input=frame["tool_input"],
-                    tool_output=frame["tool_output"],
+                    event_type=_clamp(frame["event_type"], 50) or "info",
+                    phase=_clamp(frame["phase"], 50),
+                    message=_clean_pg_value(frame["message"]),
+                    agent_id=_clamp(frame["agent_id"], 64),
+                    payload=_clean_pg_value(frame["payload"]),
+                    tool_name=_clamp(frame["tool_name"], 100),
+                    tool_input=_clean_pg_value(frame["tool_input"]),
+                    tool_output=_clean_pg_value(frame["tool_output"]),
                     tool_duration_ms=frame["tool_duration_ms"],
-                    finding_id=frame["finding_id"],
+                    finding_id=_clamp(frame["finding_id"], 36),
                     tokens_used=int(frame["tokens_used"] or 0),
-                    event_metadata={"agent_role": event.agent_role, **(frame["payload"] or {})},
+                    event_metadata=_clean_pg_value({"agent_role": event.agent_role, **(frame["payload"] or {})}),
                     sequence=event.sequence,
                 )
             )
@@ -177,25 +197,26 @@ async def sync_pipeline_state(
         }
         slice_id_map: dict[str, str] = {}
         for s in snapshot.slices:
-            row = existing_slices.get(s.slice_id)
+            slice_key = _clamp(s.slice_id, 255) or s.slice_id[:255]
+            row = existing_slices.get(slice_key)
             if row is None:
                 row = AuditSlice(
                     id=str(uuid4()),
                     task_id=task_id,
-                    slice_key=s.slice_id,
-                    slice_type=s.slice_type,
-                    title=s.title,
+                    slice_key=slice_key,
+                    slice_type=_clamp(s.slice_type, 32) or "module",
+                    title=_clamp(s.title, 500) or slice_key,
                 )
                 db.add(row)
-                existing_slices[s.slice_id] = row
-            row.slice_type = s.slice_type
-            row.title = s.title
-            row.priority = s.priority
-            row.target_files = list(s.target_files)
-            row.entry_points = list(s.entry_points)
-            row.signal_ids = list(s.signal_ids)
-            row.status = s.status
-            row.assigned_agent_id = s.assigned_agent_id
+                existing_slices[slice_key] = row
+            row.slice_type = _clamp(s.slice_type, 32) or "module"
+            row.title = _clamp(s.title, 500) or slice_key
+            row.priority = _clamp(s.priority, 2) or "P1"
+            row.target_files = _clean_pg_value(list(s.target_files))
+            row.entry_points = _clean_pg_value(list(s.entry_points))
+            row.signal_ids = _clean_pg_value(list(s.signal_ids))
+            row.status = _clamp(s.status, 32) or "pending"
+            row.assigned_agent_id = _clamp(s.assigned_agent_id, 64)
             row.findings_count = int(s.findings_count or 0)
             row.duration_ms = int(s.duration_ms or 0)
             if s.status == "completed" and row.completed_at is None:
@@ -218,23 +239,23 @@ async def sync_pipeline_state(
                 row = AuditSastSignal(
                     id=str(uuid4()),
                     task_id=task_id,
-                    tool_name=sig.tool_name,
-                    rule_id=sig.rule_id,
-                    severity=sig.severity,
-                    file_path=sig.file_path,
-                    message=sig.message,
+                    tool_name=_clamp(sig.tool_name, 100) or "sast",
+                    rule_id=_clamp(sig.rule_id, 255) or "unknown",
+                    severity=_clamp(sig.severity, 20) or "medium",
+                    file_path=_clamp(sig.file_path, 500) or "",
+                    message=_clean_pg_value(sig.message) or "",
                 )
                 db.add(row)
                 existing_signals[sig.signal_id] = row
-            row.cwe_id = sig.cwe_id
-            row.severity = sig.severity
+            row.cwe_id = _clamp(sig.cwe_id, 32)
+            row.severity = _clamp(sig.severity, 20) or "medium"
             row.line_start = sig.line_start
             row.line_end = sig.line_end
-            row.message = sig.message
-            row.snippet = sig.snippet
-            row.cluster_key = sig.cluster_key
-            row.triage_status = sig.triage_status
-            row.raw_metadata = {"signal_id": sig.signal_id, "linked_candidate_id": sig.linked_finding_id}
+            row.message = _clean_pg_value(sig.message) or ""
+            row.snippet = _clean_pg_value(sig.snippet)
+            row.cluster_key = _clamp(sig.cluster_key, 500)
+            row.triage_status = _clamp(sig.triage_status, 32) or "pending"
+            row.raw_metadata = _clean_pg_value({"signal_id": sig.signal_id, "linked_candidate_id": sig.linked_finding_id})
             signal_id_map[sig.signal_id] = row.id
 
         await db.flush()
@@ -255,14 +276,14 @@ async def sync_pipeline_state(
                 row = AgentFinding(
                     id=str(uuid4()),
                     task_id=task_id,
-                    vulnerability_type=cand.vulnerability_type,
-                    severity=cand.severity.lower(),
-                    title=cand.title,
+                    vulnerability_type=_clamp(cand.vulnerability_type, 100) or "other",
+                    severity=_clamp(cand.severity.lower(), 20) or "medium",
+                    title=_clamp(cand.title, 500) or "Untitled finding",
                 )
                 db.add(row)
                 existing_findings[cand.finding_id] = row
 
-            chain_dicts = [step.model_dump() for step in cand.evidence_chain]
+            chain_dicts = _clean_pg_value([step.model_dump() for step in cand.evidence_chain])
             primary_snippet = chain_dicts[-1].get("code_snippet") if chain_dicts else None
             preconditions = (
                 "\n".join(cand.attack_preconditions)
@@ -277,43 +298,43 @@ async def sync_pipeline_state(
             else:
                 status = row.status if row.status in {FindingStatus.FIXED, FindingStatus.WONT_FIX} else FindingStatus.NEW
 
-            row.vulnerability_type = cand.vulnerability_type
-            row.severity = cand.severity.lower()
-            row.original_severity = (cand.original_severity or cand.severity).lower()
-            row.title = cand.title
-            row.description = cand.summary or cand.title
-            row.file_path = cand.file_path
+            row.vulnerability_type = _clamp(cand.vulnerability_type, 100) or "other"
+            row.severity = _clamp(cand.severity.lower(), 20) or "medium"
+            row.original_severity = _clamp((cand.original_severity or cand.severity).lower(), 20)
+            row.title = _clamp(cand.title, 500) or "Untitled finding"
+            row.description = _clean_pg_value(cand.summary or cand.title)
+            row.file_path = _clamp(cand.file_path, 500)
             row.line_start = cand.line_start
             row.line_end = cand.line_end
-            row.function_name = cand.symbol_name
-            row.code_snippet = primary_snippet
-            row.cwe_id = cand.cwe_id
+            row.function_name = _clamp(cand.symbol_name, 255)
+            row.code_snippet = _clean_pg_value(primary_snippet)
+            row.cwe_id = _clamp(cand.cwe_id, 32)
             row.evidence_chain = chain_dicts
             row.hard_gate_passed = cand.hard_gate_passed
-            row.critic_verdict = cand.critic_verdict
+            row.critic_verdict = _clamp(cand.critic_verdict, 32)
             row.critic_confidence = cand.critic_confidence
-            row.critic_reasoning = cand.critic_reasoning
-            row.counter_evidence = list(cand.counter_evidence)
-            row.attack_preconditions = preconditions or None
-            row.verification_tier = cand.verification_tier or VerificationTier.UNVERIFIED
+            row.critic_reasoning = _clean_pg_value(cand.critic_reasoning)
+            row.counter_evidence = _clean_pg_value(list(cand.counter_evidence))
+            row.attack_preconditions = _clean_pg_value(preconditions) or None
+            row.verification_tier = _clamp(cand.verification_tier or VerificationTier.UNVERIFIED, 32) or VerificationTier.UNVERIFIED
             row.is_verified = is_verified
-            row.status = status
+            row.status = _clamp(status, 30) or FindingStatus.NEW
             row.has_poc = bool(cand.poc_script)
-            row.poc_code = cand.poc_script
-            row.poc_output = cand.poc_output
-            row.poc_steps = list(cand.reproduction_steps) if cand.reproduction_steps else None
-            row.suggestion = cand.remediation_guide
-            row.fix_description = cand.remediation_guide
-            row.fix_code = cand.fix_diff
+            row.poc_code = _clean_pg_value(cand.poc_script)
+            row.poc_output = _clean_pg_value(cand.poc_output)
+            row.poc_steps = _clean_pg_value(list(cand.reproduction_steps)) if cand.reproduction_steps else None
+            row.suggestion = _clean_pg_value(cand.remediation_guide)
+            row.fix_description = _clean_pg_value(cand.remediation_guide)
+            row.fix_code = _clean_pg_value(cand.fix_diff)
             row.slice_id = slice_id_map.get(cand.slice_id) if cand.slice_id else None
             row.signal_id = signal_id_map.get(cand.signal_id) if cand.signal_id else None
-            row.fingerprint = cand.fingerprint or row.generate_fingerprint()
-            row.finding_metadata = {
+            row.fingerprint = _clamp(cand.fingerprint or row.generate_fingerprint(), 64)
+            row.finding_metadata = _clean_pg_value({
                 "candidate_id": cand.finding_id,
                 "author_agent_id": cand.author_agent_id,
                 "verification_status": cand.verification_status,
                 "hard_gate_errors": list(cand.hard_gate_errors),
-            }
+            })
             if is_verified and row.verified_at is None:
                 row.verified_at = datetime.now(timezone.utc)
             finding_id_map[cand.finding_id] = row.id
@@ -335,9 +356,9 @@ async def sync_pipeline_state(
                     id=str(uuid4()),
                     task_id=task_id,
                     note_type="defense",
-                    note_key=str(defense_id),
-                    payload=defense,
-                    author_agent_id=defense.get("author_agent_id") if isinstance(defense, dict) else None,
+                    note_key=_clamp(str(defense_id), 500) or "defense",
+                    payload=_clean_pg_value(defense),
+                    author_agent_id=_clamp(defense.get("author_agent_id"), 64) if isinstance(defense, dict) else None,
                 )
             )
         taint_spec = notes.get("taint_spec") or {}
@@ -348,7 +369,7 @@ async def sync_pipeline_state(
                     task_id=task_id,
                     note_type="taint_spec",
                     note_key="project_taint_spec",
-                    payload=taint_spec,
+                    payload=_clean_pg_value(taint_spec),
                 )
             )
         for fn_key, summary in (notes.get("function_summaries") or {}).items():
@@ -357,9 +378,9 @@ async def sync_pipeline_state(
                     id=str(uuid4()),
                     task_id=task_id,
                     note_type="function_summary",
-                    note_key=str(fn_key),
-                    payload=summary,
-                    author_agent_id=summary.get("author_agent_id") if isinstance(summary, dict) else None,
+                    note_key=_clamp(str(fn_key), 500) or "fn",
+                    payload=_clean_pg_value(summary),
+                    author_agent_id=_clamp(summary.get("author_agent_id"), 64) if isinstance(summary, dict) else None,
                 )
             )
         for idx, rule_note in enumerate(notes.get("custom_rules") or []):
@@ -369,9 +390,9 @@ async def sync_pipeline_state(
                     id=str(uuid4()),
                     task_id=task_id,
                     note_type="custom_rule",
-                    note_key=str(payload.get("rule_name") or f"rule-{idx}"),
-                    payload=payload,
-                    author_agent_id=rule_note.get("author_agent_id") if isinstance(rule_note, dict) else None,
+                    note_key=_clamp(str(payload.get("rule_name") or f"rule-{idx}"), 500) or f"rule-{idx}",
+                    payload=_clean_pg_value(payload),
+                    author_agent_id=_clamp(rule_note.get("author_agent_id"), 64) if isinstance(rule_note, dict) else None,
                 )
             )
 
@@ -385,31 +406,32 @@ async def sync_pipeline_state(
             .all()
         }
         for node in snapshot.agent_nodes:
-            row = existing_nodes.get(node.agent_id)
+            aid = _clamp(node.agent_id, 50) or node.agent_id[:50]
+            row = existing_nodes.get(aid)
             if row is None:
                 row = AgentTreeNode(
                     id=str(uuid4()),
                     task_id=task_id,
-                    agent_id=node.agent_id,
-                    agent_name=node.name,
-                    agent_type=node.role,
+                    agent_id=aid,
+                    agent_name=_clamp(node.name, 255) or aid,
+                    agent_type=_clamp(node.role, 50) or "agent",
                 )
                 db.add(row)
-                existing_nodes[node.agent_id] = row
-            row.agent_name = node.name
-            row.agent_type = node.role
-            row.role = node.role
-            row.parent_agent_id = node.parent_agent_id
+                existing_nodes[aid] = row
+            row.agent_name = _clamp(node.name, 255) or aid
+            row.agent_type = _clamp(node.role, 50) or "agent"
+            row.role = _clamp(node.role, 50)
+            row.parent_agent_id = _clamp(node.parent_agent_id, 50)
             row.depth = node.depth
             row.slice_id = slice_id_map.get(node.slice_id) if node.slice_id else None
-            row.status = node.status
-            row.result_summary = node.result_summary
+            row.status = _clamp(node.status, 30) or "running"
+            row.result_summary = _clean_pg_value(node.result_summary)
             row.findings_count = node.findings_count
             row.iterations = node.iterations
             row.tool_calls = node.tool_calls
             row.tokens_used = node.tokens_used
             row.duration_ms = node.duration_ms
-            row.checkpoint_state = node.checkpoint_state
+            row.checkpoint_state = _clean_pg_value(node.checkpoint_state)
 
         # 6. Update AgentTask aggregates
         active_findings = [

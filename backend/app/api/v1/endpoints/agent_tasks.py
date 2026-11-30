@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any, Literal, Optional
 from uuid import uuid4
@@ -344,6 +345,7 @@ async def _get_project_root(
     gitea_token: Optional[str] = None,
     ssh_private_key: Optional[str] = None,
     event_emitter: Optional[Any] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
 ) -> str:
     """Resolve and stage a project workspace cleanly (tested directly by security regressions)."""
     del event_emitter
@@ -355,7 +357,7 @@ async def _get_project_root(
         gitlab_token=gitlab_token,
         gitea_token=gitea_token,
         ssh_private_key=ssh_private_key,
-        cancel_check=lambda: is_task_cancelled(task_id),
+        cancel_check=cancel_check or (lambda: is_task_cancelled(task_id)),
         git_clone_fn=run_git_clone,
     )
 

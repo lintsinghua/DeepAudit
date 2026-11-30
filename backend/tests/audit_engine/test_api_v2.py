@@ -632,3 +632,43 @@ async def test_legacy_v1_readonly_compatibility(api_env):
     restart = await client.post(f"/api/v1/agent-tasks/{v1_task_id}/start")
     assert restart.status_code == 400
     assert "v1" in restart.json()["detail"]
+
+
+async def test_get_project_root_accepts_cancel_check_from_worker(monkeypatch):
+    """Ensure _get_project_root matches run_v2_task_worker's workspace_loader call contract."""
+    from types import SimpleNamespace
+    from app.api.v1.endpoints import agent_tasks as agent_tasks_ep
+
+    captured = {}
+
+    async def _fake_loader(project, task_id, **kwargs):
+        captured["project"] = project
+        captured["task_id"] = task_id
+        captured["kwargs"] = kwargs
+        return "/tmp/fake-workspace"
+
+    monkeypatch.setattr(agent_tasks_ep, "load_project_workspace", _fake_loader)
+    cancel_fn = lambda: False  # noqa: E731
+    project = SimpleNamespace(id="proj-1", source_type="repository")
+
+    root = await agent_tasks_ep._get_project_root(
+        project,
+        "task-123",
+        branch_name="main",
+        github_token="ghp_x",
+        gitlab_token=None,
+        gitea_token=None,
+        cancel_check=cancel_fn,
+    )
+    assert root == "/tmp/fake-workspace"
+    assert captured["kwargs"]["cancel_check"] is cancel_fn
+
+
+def test_pg_sanitization_helpers():
+    from app.services.audit_engine.persistence import _clamp, _clean_pg_value
+
+    assert _clean_pg_value({"a\x00b": ["hello\x00world", ("x\x00y", 1)]}) == {
+        "ab": ["helloworld", ["xy", 1]]
+    }
+    assert _clamp("abc\x00defgh", 5) == "abcde"
+    assert _clamp(None, 5) is None
