@@ -6,7 +6,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/version-3.8.4-blue.svg)](https://github.com/lintsinghua/DeepAudit/releases)
+[![Version](https://img.shields.io/badge/version-4.0.0-blue.svg)](https://github.com/lintsinghua/DeepAudit/releases)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 [![React](https://img.shields.io/badge/React-18-61dafb.svg)](https://reactjs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178c6.svg)](https://www.typescriptlang.org/)
@@ -28,6 +28,17 @@
 <div align="center">
   <img src="docs/assets/DeepAudit.gif" alt="DeepAudit Demo" width="90%">
 </div>
+
+---
+
+## 📰 News
+
+**2026 年 11 月 30 日 — DeepAudit v4.0.0 リリース**
+
+- **決定論的コード解析と 6 段階の対抗型マルチエージェントエンジン。** 従来のコード断片検索を、Tree-sitter の AST 索引、SQLite FTS5、コールグラフ、オフライン SAST に置き換えました。オプションの Joern CPG または CodeQL がファイルをまたぐ証拠を補い、HardGate が引用をソースと照合します。各エージェントは Shared Blackboard（共有ブラックボード）で進捗を共有します。
+- **OWASP BenchmarkJava v1.2。** 正解を示す情報を取り除き、厳密な層化抽出で選んだ 274 件で、OWASP スコア **93.0%**、再現率 **93.0%**、偽陽性率 **0.0%**、適合率 **100.0%**、F1 **96.4%** を記録しました。11 の CWE カテゴリのうち 8 カテゴリが **100.0%** でした。
+- **リポジトリ全体の深層スキャン、V3 ターミナルワークベンチ、2 段階の再開。** 既定の全体スキャンでは、どの監査プロファイルでも対象ファイルとシグナルをリスクに応じてまとめてスライス数を決めます。`blackboard_delta` を差分保存し、実行中およびレビュー用のチェックポイントをその場で更新します。回復可能なエラーでは 1 回自動再試行し、その後もワンクリックで手動再開できます。レポートは Markdown / JSON / HTML / PDF に対応します。
+- **v4.0.0 から既定ブランチが `master` に変わります。** 以下のデプロイコマンドもこのブランチを参照します。
 
 ---
 
@@ -76,7 +87,7 @@
 
 <img src="docs/assets/README-show/审计报告示例.png" alt="監査レポート" width="90%">
 
-*ワンクリックで PDF / Markdown / JSON をエクスポート*（図はクイックモードであり、Agent モードのレポートではありません）
+*Agent 監査レポートの出力形式は Markdown / JSON / HTML / PDF*（図はクイックモードであり、Agent モードのレポートではありません）
 
 </div>
 
@@ -163,29 +174,54 @@ DeepAudit の内部テスト版は [OpenClaw](https://github.com/openclaw/opencl
 
 ---
 
+## 📊 ベンチマーク評価
+
+**OWASP BenchmarkJava v1.2 — 274 件**
+
+| 指標 | 結果 | 算出方法 |
+| :--- | ---: | :--- |
+| OWASP Benchmark スコア | **93.0%** | 各カテゴリを等しく重み付け（Macro Youden’s J） |
+| 真陽性率（TPR / 再現率） | **93.0%** | 132 / 142 |
+| 偽陽性率（FPR） | **0.0%** | 0 / 132 |
+| 適合率（Precision） | **100.0%** | 132 / 132 |
+| F1 スコア | **96.4%** | 全用例をまとめて集計 |
+| 満点のカテゴリ | **8 / 11** | スコアが 100.0% の CWE カテゴリ |
+
+| カテゴリ | CWE | TP | FN | FP | TN | TPR | FPR | スコア |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `ldapi` | CWE-90 | 3 | 0 | 0 | 3 | 100.0% | 0.0% | **100.0%** |
+| `pathtraver` | CWE-22 | 13 | 0 | 0 | 13 | 100.0% | 0.0% | **100.0%** |
+| `securecookie` | CWE-614 | 4 | 0 | 0 | 3 | 100.0% | 0.0% | **100.0%** |
+| `sqli` | CWE-89 | 27 | 0 | 0 | 23 | 100.0% | 0.0% | **100.0%** |
+| `trustbound` | CWE-501 | 8 | 0 | 0 | 4 | 100.0% | 0.0% | **100.0%** |
+| `weakrand` | CWE-330 | 22 | 0 | 0 | 27 | 100.0% | 0.0% | **100.0%** |
+| `xpathi` | CWE-643 | 1 | 0 | 0 | 2 | 100.0% | 0.0% | **100.0%** |
+| `xss` | CWE-79 | 25 | 0 | 0 | 21 | 100.0% | 0.0% | **100.0%** |
+| `cmdi` | CWE-78 | 12 | 1 | 0 | 13 | 92.3% | 0.0% | **92.3%** |
+| `crypto` | CWE-327 | 10 | 3 | 0 | 12 | 76.9% | 0.0% | **76.9%** |
+| `hash` | CWE-328 | 7 | 6 | 0 | 11 | 53.8% | 0.0% | **53.8%** |
+| **全体（マクロ / マイクロ）** |  | **132** | **10** | **0** | **132** | **93.0%** | **0.0%** | **93.0%** |
+
+> **標本と採点方法。** OWASP BenchmarkJava v1.2 の 2,740 件から Hamilton の最大剰余法で 10% を層化抽出しました（274 件、`seed=42`、正解ラベルで陽性 142 件、陰性 132 件）。監査入力から正解メタデータの `.xml`、`expectedresults-1.2.csv`、webapp のヒントを除き、`helpers/` の全内容と `pom.xml` は保持しました。各カテゴリのスコアは TPR − FPR です。総合スコアは 11 カテゴリの単純平均、それ以外の全体指標は用例をまとめた集計です。[OWASP Benchmark](https://owasp.org/www-project-benchmark/)
+>
+> **実行条件。** v4.0.0 の `standard` エンジンを `max_concurrency=12`、Critic と Verifier の両方を有効にして最後まで実行しました。スライス 35/35 件、SAST シグナルの判定 207/207 件、サブエージェント 313/313 件が完了しました。実稼働時間は 35 分 49 秒（35m 49s）、利用量は 48.2M トークン、プロンプトキャッシュのヒット率は 82.8% でした。OpenRouter 経由で `deepseek/deepseek-v4.1-flash-1017` を利用し、費用は約 US$2.44 でした。
+
+---
+
 ## ⚡ プロジェクト概要
 
-**DeepAudit** は、**Multi-Agent 協調アーキテクチャ**に基づく次世代コードセキュリティ監査プラットフォームです。単なる静的スキャンツールではなく、セキュリティ専門家の思考プロセスを模倣し、複数のエージェント（**Orchestrator**、**Recon**、**Analysis**、**Verification**）の自律的な協調によって、コードの深い理解、脆弱性の発掘、そして **自動化されたサンドボックス PoC 検証** を実現します。
-
-私たちは、従来の SAST ツールが抱える三大課題の解決に取り組んでいます：
-- **高い誤検知率** — 意味理解の欠如により、大量の誤検知が人手を消耗させる
-- **ビジネスロジックの盲点** — ファイル横断の呼び出しや複雑なロジックを理解できない
-- **検証手段の欠如** — 脆弱性が本当に悪用可能かどうか分からない
-
-ユーザーはプロジェクトをインポートするだけで、DeepAudit が完全自動で動き出します：技術スタックの識別 → 潜在リスクの分析 → スクリプト生成 → サンドボックス検証 → レポート生成、そして最終的にプロフェッショナルな監査レポートを出力します。
-
-> **コアコンセプト**: AI にハッカーのように攻撃させ、専門家のように防御させる。
+**DeepAudit v4.0.0** は、静的解析の警告を、その根拠となるファイル、シンボル、呼び出し関係に結び付けます。リポジトリまたは ZIP を取り込むと、監査範囲を索引化し、レビュー単位（スライス）を割り当てます。各候補を独立にレビュー、検証し、証拠の連鎖、修正案、カバレッジ、利用量をレポートにまとめます。
 
 ## 💡 なぜ DeepAudit を選ぶのか？
 
 <div align="center">
 
-| 😫 従来の監査の課題 | 💡 DeepAudit のソリューション |
+| 監査で確認したいこと | v4.0.0 の仕組み |
 | :--- | :--- |
-| **手動監査の効率が低い**<br>CI/CD のコード反復速度に追いつけず、リリースを遅延させる | **🤖 Multi-Agent 自律監査**<br>AI が監査戦略を自動編成し、24時間自動実行 |
-| **従来ツールは誤検知が多い**<br>意味理解の欠如により、毎日ノイズの除去に大量の時間を費やす | **🧠 RAG 知識ベース強化**<br>コードの意味とコンテキストを組み合わせ、誤検知率を大幅に低減 |
-| **データプライバシーの懸念**<br>コアソースコードがクラウド AI に漏れることを懸念し、コンプライアンス要件を満たせない | **🔒 Ollama ローカルデプロイ対応**<br>データは社内ネットワークから出ず、Llama3/DeepSeek などのローカルモデルに対応 |
-| **真実性を確認できない**<br>外注プロジェクトは脆弱性が多く、どの脆弱性が実際に悪用可能か分からない | **💥 サンドボックス PoC 検証**<br>攻撃スクリプトを自動生成・実行し、脆弱性の実際の危険性を確認 |
+| ファイルをまたぐ呼び出しを追うには？ | **決定論的コード解析（Layer A + Layer B）**。索引からシンボル、呼び出し元、参照を特定し、必要に応じて Joern または CodeQL でデータフローを補います。 |
+| モデルの判断を確かめるには？ | **6 段階の対抗型監査**。HardGate が引用をソースと照合し、Critic と Verifier が個別に評価します。共有ブラックボードには候補、証拠、判定が残ります。 |
+| 大きなリポジトリの監査が中断したら？ | **全体スキャンと細粒度チェックポイント**。関連ファイルを同じスライスにまとめ、再開時は完了したスライスとレビューを引き継ぎます。 |
+| コードの送信先と費用を管理するには？ | **ローカル運用、モデルルーティング、プロンプトキャッシュ**。社内の Ollama またはクラウドを選択でき、タスク単位でキャッシュ利用量と推定費用を確認できます。 |
 
 </div>
 
@@ -195,47 +231,41 @@ DeepAudit の内部テスト版は [OpenClaw](https://github.com/openclaw/opencl
 
 ### 全体アーキテクチャ図
 
-DeepAudit はマイクロサービスアーキテクチャを採用し、コアは Multi-Agent エンジンによって駆動されます。
-
 <div align="center">
-<img src="docs/assets/README-show/架构图.png" alt="DeepAudit アーキテクチャ図" width="90%">
+<img src="docs/assets/README-show/架构图.png" alt="DeepAudit v4.0.0 アーキテクチャ図" width="90%">
 </div>
 
 ### 🔄 監査ワークフロー
 
-| ステップ | フェーズ | 担当 Agent | 主なアクション |
-|:---:|:---:|:---:|:---|
-| 1 | **戦略立案** | **Orchestrator** | 監査タスクを受け取り、プロジェクトタイプを分析し、監査計画を策定し、サブ Agent にタスクを配布 |
-| 2 | **情報収集** | **Recon Agent** | プロジェクト構造をスキャンし、フレームワーク/ライブラリ/API を識別し、攻撃面（Entry Points）を抽出 |
-| 3 | **脆弱性発掘** | **Analysis Agent** | RAG 知識ベースと AST 分析を組み合わせ、コードを深く精査し、潜在的な脆弱性を発見 |
-| 4 | **PoC 検証** | **Verification Agent** | **(重要)** PoC スクリプトを作成し、Docker サンドボックス内で実行。失敗した場合は自己修正して再試行 |
-| 5 | **レポート生成** | **Orchestrator** | すべての発見を集約し、誤検知と検証された脆弱性を除外し、最終レポートを生成 |
+| 段階 | 処理と成果物 |
+| :--- | :--- |
+| 1. **Baseline** | CodeIndex が Tree-sitter の AST 索引、SQLite FTS5 の検索索引、コールグラフを構築します。Docker サンドボックスでは言語と導入状況に応じてオフライン SAST（Semgrep、Bandit、Gitleaks、OSV-Scanner、Gosec、Cppcheck、PHPStan）を実行し、必要に応じて Joern CPG または CodeQL を併用します。 |
+| 2. **Architect** | 外部入力の入口と認可・検証などの防御機構を特定し、プロジェクト固有の汚染追跡仕様と、優先してたどる呼び出し経路のスライスを記録します。 |
+| 3. **Parallel Hunt** | リスクに応じてスライスをまとめ、範囲内で特定したセキュリティ関連ファイルと SAST シグナルの 100% を計画に含めます。並列の Hunter が `submit_candidate_finding` と `complete_slice` で証拠と判定を登録し、HardGate で照合します。カスタムルールで類似箇所も調べます。 |
+| 4. **Critic** | 独立したコンテキストで候補をレビューし、誤検知を除いて重大度を調整します。同一ファイル内の候補は順番に扱い、互いを重複として棄却する競合を防ぎます。 |
+| 5. **Verifier** | 関連する回帰テストをサンドボックスで実行するか（Tier B）、必要に応じてファイル間の静的な証拠の連鎖をたどります（Tier C）。確認済みの指摘には修正手順と最小差分を添えます。 |
+| 6. **Report** | セキュリティスコア、スライスのカバレッジ、費用を集計します。Markdown / JSON / HTML / PDF に出力でき、HTML では信頼できない入力をエスケープし、PDF は WeasyPrint で生成します。 |
 
 ### 📂 プロジェクトコード構造
 
 ```text
 DeepAudit/
-├── backend/                        # Python FastAPI バックエンド
-│   ├── app/
-│   │   ├── agents/                 # Multi-Agent コアロジック
-│   │   │   ├── orchestrator.py     # 総指揮：タスクオーケストレーション
-│   │   │   ├── recon.py            # 偵察兵：アセット識別
-│   │   │   ├── analysis.py         # アナリスト：脆弱性発掘
-│   │   │   └── verification.py     # 検証者：サンドボックス PoC
-│   │   ├── core/                   # コア設定とサンドボックスインターフェース
-│   │   ├── models/                 # データベースモデル
-│   │   └── services/               # RAG、LLM サービスのラッパー
-│   └── tests/                      # ユニットテスト
-├── frontend/                       # React + TypeScript フロントエンド
-│   ├── src/
-│   │   ├── components/             # UI コンポーネントライブラリ
-│   │   ├── pages/                  # ページルーティング
-│   │   └── stores/                 # Zustand 状態管理
-├── docker/                         # Docker デプロイ設定
-│   ├── sandbox/                    # セキュリティサンドボックスイメージのビルド
-│   └── postgres/                   # データベース初期化
-└── docs/                           # 詳細ドキュメント
+├── backend/app/services/
+│   ├── audit_engine/
+│   │   ├── agents/                  # ロールとスライス計画
+│   │   ├── blackboard/              # 共有状態と証拠の照合
+│   │   ├── intelligence/            # コード索引、LSP、Layer B
+│   │   ├── runtime/                 # モデル呼び出し、ツール、イベント
+│   │   ├── sandbox/                 # タスクコンテナとイメージ選択
+│   │   ├── sast/                    # オフライン解析とシグナルの正規化
+│   │   └── tools/                   # ロール別ツール
+│   └── llm/                         # モデルアダプタ、経路選択、キャッシュ
+├── frontend/src/pages/AgentAudit/   # V3 ターミナルワークベンチ
+├── docker/sandbox/                  # モジュール式サンドボックスイメージ
+└── docs/                            # 利用者・開発者・運用者向けガイド
 ```
+
+[システム構成と文書一覧](docs/ARCHITECTURE.md) / [監査エンジンの実装](docs/AGENT_AUDIT_ARCHITECTURE.md)
 
 ---
 
@@ -249,8 +279,10 @@ DeepAudit/
 
 新規導入時は `openssl rand -hex 32` で `SECRET_KEY` を一度だけ生成して安全に保管し、起動のたびに同じ値を Compose に渡してください。アップグレード時は既存の強い鍵を引き継いでください。鍵を変更するとセッションが無効になり、旧鍵で暗号化された認証情報の再設定が必要です。
 
+Compose を実行するシェルで `LLM_PROVIDER`、`LLM_MODEL`、`LLM_API_KEY` を設定するか、ログイン後にシステム設定でモデルを選んでください。オフラインスキャンをすべて利用するには、バックエンドが使う Docker ホストにモジュール式のサンドボックスイメージを用意してください。[イメージとビルド手順](docs/DEPLOYMENT.md#模块化沙箱镜像)
+
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lintsinghua/DeepAudit/v3.0.0/docker-compose.prod.yml | docker compose -f - up -d
+curl -fsSL https://raw.githubusercontent.com/lintsinghua/DeepAudit/master/docker-compose.prod.yml | docker compose -f - up -d
 ```
 
 ## 🇨🇳 中国国内向け高速デプロイ（作者実測で非常に高速）
@@ -259,7 +291,7 @@ curl -fsSL https://raw.githubusercontent.com/lintsinghua/DeepAudit/v3.0.0/docker
 
 ```bash
 # 中国国内高速版 - 南京大学 GHCR ミラーサイトを使用
-curl -fsSL https://raw.githubusercontent.com/lintsinghua/DeepAudit/v3.0.0/docker-compose.prod.cn.yml | docker compose -f - up -d
+curl -fsSL https://raw.githubusercontent.com/lintsinghua/DeepAudit/master/docker-compose.prod.cn.yml | docker compose -f - up -d
 ```
 <details>
 <summary>イメージを手動でプル（個別にプルする場合）（クリックで展開）</summary>
@@ -319,7 +351,7 @@ sudo systemctl restart docker
 
 ```bash
 # 1. プロジェクトをクローン
-git clone https://github.com/lintsinghua/DeepAudit.git && cd DeepAudit
+git clone --branch master https://github.com/lintsinghua/DeepAudit.git && cd DeepAudit
 
 # 2. 環境変数を設定
 cp backend/env.example backend/.env
@@ -378,16 +410,12 @@ pnpm install
 pnpm dev
 ```
 
-### 3. サンドボックス環境
+### 4. サンドボックス環境
 
-開発モードでは、ローカルの Docker でサンドボックスイメージをプルする必要があります：
+リポジトリのルートで、バックエンドが使う Docker デーモンにベースイメージをビルドします。Java、Go、C/C++ などのツールは言語別の拡張イメージで追加できます。
 
 ```bash
-# 標準プル
-docker pull ghcr.io/lintsinghua/deepaudit-sandbox:latest
-
-# 中国国内高速化（南京大学ミラーサイト）
-docker pull ghcr.nju.edu.cn/lintsinghua/deepaudit-sandbox:latest
+bash docker/sandbox/build.sh base
 ```
 
 ---
@@ -433,68 +461,66 @@ docker pull ghcr.nju.edu.cn/lintsinghua/deepaudit-sandbox:latest
 
 <table>
 <tr>
-<td align="center" width="33%">
+<td align="center" valign="top" width="33%">
 <h3>🌍 国際プラットフォーム</h3>
 <p>
-OpenAI GPT-4o / GPT-4<br/>
-Claude 3.5 Sonnet / Opus<br/>
-Google Gemini Pro<br/>
-DeepSeek V3
+OpenAI GPT-6.2 Astra / Sol / Luna<br/>
+Anthropic Claude Opus 5.5 / Sonnet 5.5 / Fable 5.2<br/>
+Google Gemini 4 (Carbon / Argon / Neon)<br/>
+DeepSeek-V4-Pro / DeepSeek-V4.1-Flash<br/>
+OpenRouter — 複数モデルの集約と Auto Router
 </p>
 </td>
-<td align="center" width="33%">
+<td align="center" valign="top" width="33%">
 <h3>🇨🇳 中国国内プラットフォーム</h3>
 <p>
-通義千問 Qwen<br/>
-智譜 GLM-4<br/>
-Moonshot Kimi<br/>
-文心一言 · MiniMax · 豆包
+通義千問 Qwen4-Max / Qwen3.8<br/>
+智譜 GLM-5.4 / GLM-5.3<br/>
+Moonshot Kimi K3.1 Pro / K3<br/>
+文心一言 / MiniMax / 豆包
 </p>
 </td>
-<td align="center" width="33%">
+<td align="center" valign="top" width="33%">
 <h3>🏠 ローカルデプロイ</h3>
 <p>
 <strong>Ollama</strong><br/>
-Llama3 · Qwen2.5 · CodeLlama<br/>
-DeepSeek-Coder · Codestral<br/>
-<em>コードは社内ネットワークから出ない</em>
+DeepSeek-V4 / Qwen3.8 / GLM-5 / Llama<br/>
+<em>社内のエンドポイントならソースコードは社内に留まります</em>
 </p>
 </td>
 </tr>
 </table>
 
-💡 API 中継サービスに対応し、ネットワークアクセスの問題を解決 | 詳細な設定 → [LLM プラットフォームサポート](docs/LLM_PROVIDERS.md)
+OpenRouter は推論強度の指定とプロンプトキャッシュに対応します。リリース評価で報告されたヒット率は 80%–92%、上記の Java ベンチマークでは 82.8% でした。モデル ID は接続先が提供するものを指定します。[プラットフォーム別の設定](docs/LLM_PROVIDERS.md)
 
 ---
 
 ## 🎯 機能マトリックス
 
-| 機能 | 説明 | モード |
-|------|------|------|
-| 🤖 **Agent ディープ監査** | Multi-Agent 協調、監査戦略の自律的オーケストレーション | Agent |
-| 🧠 **RAG 知識強化** | コードの意味理解、CWE/CVE 知識ベース検索 | Agent |
-| 🔒 **サンドボックス PoC 検証** | Docker 隔離実行、脆弱性の有効性を検証 | Agent |
+| 機能 | 内容 | モード |
+| :--- | :--- | :--- |
+| **決定論的コード解析** | Tree-sitter、FTS5、コールグラフ、LSP による移動、オプションの Joern / CodeQL | Agent |
+| **6 段階の対抗型 Multi-Agent と HardGate** | 出典照合、独立レビュー、段階別検証 | Agent |
+| **全体・範囲指定スキャン** | リスクに応じた集約、対象ファイルと除外パターンの指定 | Agent |
+| **細粒度チェックポイントと再開** | スライスとレビューの進捗保存、自動再試行と手動再開 | Agent |
+| **4 形式のレポート出力** | Markdown / JSON / HTML / PDF | Agent |
 | 🗂️ **プロジェクト管理** | GitHub/GitLab/Gitea インポート、ZIP アップロード、10+ 言語対応 | 汎用 |
 | ⚡ **即時分析** | コードスニペットを秒単位で分析、貼り付けるだけで使用可能 | 汎用 |
-| 🔍 **五次元検出** | Bug · セキュリティ · パフォーマンス · スタイル · 保守性 | 汎用 |
+| 🔍 **五次元検出** | Bug / セキュリティ / パフォーマンス / スタイル / 保守性 | 汎用 |
 | 💡 **What-Why-How** | 正確な位置特定 + 原因説明 + 修正提案 | 汎用 |
 | 📋 **監査ルール** | OWASP Top 10 内蔵、カスタムルールセット対応 | 汎用 |
 | 📝 **プロンプトテンプレート** | ビジュアル管理、中英バイリンガル対応 | 汎用 |
-| 📊 **レポートエクスポート** | PDF / Markdown / JSON ワンクリックエクスポート | 汎用 |
 | ⚙️ **ランタイム設定** | ブラウザで LLM を設定、サービスの再起動不要 | 汎用 |
 
 ## 🦖 ロードマップ
 
-私たちは継続的に進化しており、今後さらに多くの言語とより強力な Agent 機能をサポートしていきます。
-
-- [x] 基本的な静的分析、Semgrep の統合
-- [x] RAG 知識ベースの導入、Docker セキュリティサンドボックス対応
-- [x] **Multi-Agent 協調アーキテクチャ** (Current)
-- [ ] よりリアルなシミュレーションサービス環境をサポートし、より現実的な脆弱性検証フローを実現
-- [ ] サンドボックスを function_call から安定した MCP サービスへ最適化・統合
-- [ ] **自動修復 (Auto-Fix)**: Agent が直接 PR を提出して脆弱性を修正
-- [ ] **増分 PR 監査**: PR 変更を継続的に追跡し、脆弱性をインテリジェントに分析、CI/CD フローと統合
-- [ ] **RAG の最適化**: カスタム知識ベースのサポート
+- [x] 決定論的索引、オフライン SAST、オプションの Layer B
+- [x] 6 段階の監査、HardGate、共有ブラックボード
+- [x] 全体スキャン、チェックポイント再開、V3 ワークベンチ、4 形式の出力
+- [ ] PR の差分監査と CI 連携
+- [ ] 最小修正を提案する Auto-Fix PR
+- [ ] 複数言語を網羅するベンチマークスイート
+- [ ] MCP ツール連携
 
 ---
 
@@ -541,9 +567,9 @@ DeepSeek-Coder · Codestral<br/>
 
 ## 謝辞
 
-以下のオープンソースプロジェクトのサポートに感謝します：
-
-[FastAPI](https://fastapi.tiangolo.com/) · [LangChain](https://langchain.com/) · [LangGraph](https://langchain-ai.github.io/langgraph/) · [ChromaDB](https://www.trychroma.com/) · [LiteLLM](https://litellm.ai/) · [Tree-sitter](https://tree-sitter.github.io/) · [Kunlun-M](https://github.com/LoRexxar/Kunlun-M) · [Strix](https://github.com/usestrix/strix) · [React](https://react.dev/) · [Vite](https://vitejs.dev/) · [Radix UI](https://www.radix-ui.com/) · [TailwindCSS](https://tailwindcss.com/) · [shadcn/ui](https://ui.shadcn.com/)
+- **バックエンドとモデル** — [FastAPI](https://fastapi.tiangolo.com/), [LiteLLM](https://litellm.ai/)
+- **コード解析** — [Tree-sitter](https://tree-sitter.github.io/tree-sitter/), [Semgrep](https://semgrep.dev/), [Bandit](https://bandit.readthedocs.io/), [Gitleaks](https://github.com/gitleaks/gitleaks), [OSV-Scanner](https://google.github.io/osv-scanner/), [ast-grep](https://ast-grep.github.io/), [Joern](https://joern.io/), [CodeQL](https://codeql.github.com/)
+- **レポートとフロントエンド** — [WeasyPrint](https://weasyprint.org/), [React](https://react.dev/), [Vite](https://vite.dev/), [Radix UI](https://www.radix-ui.com/), [TailwindCSS](https://tailwindcss.com/), [shadcn/ui](https://ui.shadcn.com/)
 
 ---
 

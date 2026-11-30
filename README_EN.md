@@ -6,7 +6,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/version-3.8.4-blue.svg)](https://github.com/lintsinghua/DeepAudit/releases)
+[![Version](https://img.shields.io/badge/version-4.0.0-blue.svg)](https://github.com/lintsinghua/DeepAudit/releases)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 [![React](https://img.shields.io/badge/React-18-61dafb.svg)](https://reactjs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178c6.svg)](https://www.typescriptlang.org/)
@@ -20,7 +20,7 @@
 <a href="https://trendshift.io/repositories/15634" target="_blank"><img src="https://trendshift.io/api/badge/repositories/15634" alt="lintsinghua%2FDeepAudit | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
 
 <p align="center">
-  <a href="README.md">简体中文</a> | <strong>English</strong>
+  <a href="README.md">简体中文</a> | <strong>English</strong> | <a href="README_JA.md">日本語</a>
 </p>
 
 </div>
@@ -28,6 +28,17 @@
 <div align="center">
   <img src="docs/assets/DeepAudit.gif" alt="DeepAudit Demo" width="90%">
 </div>
+
+---
+
+## 📰 News
+
+**November 30, 2026 — DeepAudit v4.0.0**
+
+- **Deterministic Code Intelligence and a 6-Phase Adversarial Multi-Agent Engine.** A Tree-sitter AST index, SQLite FTS5, a call graph and offline SAST replace the previous chunk-retrieval pipeline. Optional Joern CPG or CodeQL adds cross-file evidence. HardGate checks source citations and the roles coordinate through a Shared Blackboard.
+- **OWASP BenchmarkJava v1.2.** On 274 strictly stratified cases with ground-truth hints removed, DeepAudit scored **93.0%** with **93.0%** recall, **0.0%** FPR, **100.0%** precision and **96.4%** F1. Eight of 11 CWE categories scored **100.0%**.
+- **Full-repo coalescing scan, V3 terminal workbench and two-tier checkpoint resume.** The default deep scan groups related files across the whole repository by risk. The files and signals in scope determine the slice count for every audit profile. The engine saves `blackboard_delta` and updates live and review checkpoints in place. Recoverable failures get one automatic retry, with one-click manual resume available afterward. Reports export to Markdown / JSON / HTML / PDF.
+- **v4.0.0 moves the default branch to `master`.** The deployment commands below follow that branch.
 
 ---
 
@@ -76,7 +87,7 @@
 
 <img src="docs/assets/README-show/审计报告示例.png" alt="Audit Report" width="90%">
 
-*One-click export to PDF / Markdown / JSON* (the screenshot shows quick mode, not an Agent-mode report)
+*Agent audit reports support Markdown / JSON / HTML / PDF* (the screenshot shows quick mode, not an Agent-mode report)
 
 [View the full Agent audit report example](https://lintsinghua.github.io/)
 
@@ -166,29 +177,54 @@ The internal preview version of DeepAudit performed a deep security audit on the
 
 ---
 
+## 📊 Benchmark Evaluation
+
+**OWASP BenchmarkJava v1.2 — 274 cases**
+
+| Metric | Result | Basis |
+| :--- | ---: | :--- |
+| OWASP Benchmark Score | **93.0%** | Equal weight per category (Macro Youden’s J) |
+| True positive rate (TPR / Recall) | **93.0%** | 132 / 142 |
+| False positive rate (FPR) | **0.0%** | 0 / 132 |
+| Precision | **100.0%** | 132 / 132 |
+| F1 score | **96.4%** | Pooled across cases |
+| Perfect categories | **8 / 11** | CWE categories scoring 100.0% |
+
+| Category | CWE | TP | FN | FP | TN | TPR | FPR | Score |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `ldapi` | CWE-90 | 3 | 0 | 0 | 3 | 100.0% | 0.0% | **100.0%** |
+| `pathtraver` | CWE-22 | 13 | 0 | 0 | 13 | 100.0% | 0.0% | **100.0%** |
+| `securecookie` | CWE-614 | 4 | 0 | 0 | 3 | 100.0% | 0.0% | **100.0%** |
+| `sqli` | CWE-89 | 27 | 0 | 0 | 23 | 100.0% | 0.0% | **100.0%** |
+| `trustbound` | CWE-501 | 8 | 0 | 0 | 4 | 100.0% | 0.0% | **100.0%** |
+| `weakrand` | CWE-330 | 22 | 0 | 0 | 27 | 100.0% | 0.0% | **100.0%** |
+| `xpathi` | CWE-643 | 1 | 0 | 0 | 2 | 100.0% | 0.0% | **100.0%** |
+| `xss` | CWE-79 | 25 | 0 | 0 | 21 | 100.0% | 0.0% | **100.0%** |
+| `cmdi` | CWE-78 | 12 | 1 | 0 | 13 | 92.3% | 0.0% | **92.3%** |
+| `crypto` | CWE-327 | 10 | 3 | 0 | 12 | 76.9% | 0.0% | **76.9%** |
+| `hash` | CWE-328 | 7 | 6 | 0 | 11 | 53.8% | 0.0% | **53.8%** |
+| **Overall (macro / micro)** |  | **132** | **10** | **0** | **132** | **93.0%** | **0.0%** | **93.0%** |
+
+> **Sample and scoring.** Hamilton’s largest-remainder method selected a leak-free 10% stratified sample of OWASP BenchmarkJava v1.2 (274 of 2,740 cases, `seed=42`), with 142 ground-truth positives and 132 negatives. The audit input omitted all ground-truth `.xml` metadata, `expectedresults-1.2.csv` and webapp hints. It retained the complete `helpers/` directory and `pom.xml`. Each category scores TPR − FPR. The overall score averages the 11 categories equally. Overall counts, recall, FPR, precision and F1 pool all cases. [OWASP Benchmark](https://owasp.org/www-project-benchmark/)
+>
+> **Run conditions.** The v4.0.0 stack ran end to end with the `standard` engine, `max_concurrency=12` and both Critic and Verifier enabled. It completed 35/35 slices, triaged 207/207 SAST signals and finished 313/313 sub-agents in 35m 49s of active time. The run used 48.2M tokens at an 82.8% prompt cache hit rate and cost approximately US$2.44 through OpenRouter with `deepseek/deepseek-v4.1-flash-1017`.
+
+---
+
 ## Overview
 
-**DeepAudit** is a next-generation code security auditing platform built on a **Multi-Agent collaborative architecture**. It is not just a static scanner. Instead, it simulates the reasoning model of security experts through autonomous collaboration among multiple intelligent agents (**Orchestrator**, **Recon**, **Analysis**, **Verification**) to achieve deep code understanding, vulnerability discovery, and **automated sandboxed PoC verification**.
-
-We are committed to solving three major pain points of traditional SAST tools:
-- **High false-positive rates**: lack of semantic understanding leads to large amounts of noisy findings and wasted review effort
-- **Business-logic blind spots**: inability to understand cross-file calls and complex logic flows
-- **Lack of verification**: no way to determine whether a vulnerability is actually exploitable
-
-Users only need to import a project, and DeepAudit automatically starts the workflow: identify the technology stack, analyze potential risks, generate exploit scripts, verify them in a sandbox, and then produce a professional audit report.
-
-> **Core philosophy**: Let AI attack like a hacker and defend like an expert.
+**DeepAudit v4.0.0** connects static scanner alerts to the files, symbols and calls that explain them. Import a repository or ZIP to index the audit scope, distribute review slices and send candidate findings through independent review and verification. The report includes evidence chains, remediation, coverage and usage.
 
 ## Why Choose DeepAudit?
 
 <div align="center">
 
-| Traditional Audit Pain Points | DeepAudit Solutions |
+| Audit question | How v4.0.0 answers it |
 | :--- | :--- |
-| **Low manual audit efficiency**<br>Cannot keep up with CI/CD iteration speed and slows down releases | **Multi-Agent autonomous auditing**<br>AI automatically orchestrates auditing strategies and runs them around the clock |
-| **Too many false positives**<br>Lack of semantic understanding means a lot of time is wasted cleaning noisy findings | **RAG knowledge enhancement**<br>Combines code semantics with project context to significantly reduce false positives |
-| **Data privacy concerns**<br>Worried about core source code leaking to cloud AI services and failing compliance requirements | **Ollama local deployment support**<br>Data stays inside your environment and supports local models such as Llama3 and DeepSeek |
-| **Cannot confirm real exploitability**<br>Too many findings in outsourced projects and no clear way to know which are real | **Sandboxed PoC verification**<br>Automatically generates and runs attack scripts to confirm real impact |
+| How do I follow a call across files? | **Deterministic code intelligence (Layer A + Layer B).** Look up symbols, callers and references in the index, then use optional Joern or CodeQL data-flow paths where available. |
+| How can I check a model’s finding? | **Six adversarial phases.** HardGate matches citations to source. The Critic and Verifier assess the evidence independently, and the Shared Blackboard records candidates and verdicts. |
+| Where does an interrupted scan pick up? | **Full-repo coalescing and fine-grained checkpoints.** Related files share a review slice. Resume reuses completed slices and reviews. |
+| How do I control cost and where code goes? | **Local deployment, model routing and prompt caching.** Choose an on-premises Ollama endpoint or a cloud route and inspect cache usage and estimated cost per task. |
 
 </div>
 
@@ -198,47 +234,41 @@ Users only need to import a project, and DeepAudit automatically starts the work
 
 ### Architecture Diagram
 
-DeepAudit uses a microservice architecture driven by a Multi-Agent engine at its core.
-
 <div align="center">
-<img src="docs/assets/README-show/架构图.png" alt="DeepAudit Architecture Diagram" width="90%">
+<img src="docs/assets/README-show/架构图.png" alt="DeepAudit v4.0.0 Architecture Diagram" width="90%">
 </div>
 
 ### Audit Workflow
 
-| Step | Phase | Responsible Agent | Main Actions |
-|:---:|:---:|:---:|:---|
-| 1 | **Strategy Planning** | **Orchestrator** | Receives the audit task, analyzes the project type, creates an audit plan, and dispatches tasks to sub-agents |
-| 2 | **Information Gathering** | **Recon Agent** | Scans the project structure, identifies frameworks, libraries, and APIs, and extracts entry points |
-| 3 | **Vulnerability Discovery** | **Analysis Agent** | Combines RAG knowledge and AST analysis to deeply inspect the code and find potential vulnerabilities |
-| 4 | **PoC Verification** | **Verification Agent** | **(Critical)** Writes PoC scripts and executes them in a Docker sandbox, with self-correction and retries on failure |
-| 5 | **Report Generation** | **Orchestrator** | Aggregates all findings, removes false positives disproven by verification, and generates the final report |
+| Phase | Work and output |
+| :--- | :--- |
+| 1. **Baseline** | CodeIndex builds a Tree-sitter AST index, SQLite FTS5 search and a call graph. The Docker sandbox runs available offline SAST tools by language (Semgrep, Bandit, Gitleaks, OSV-Scanner, Gosec, Cppcheck, PHPStan), with optional Joern CPG or CodeQL. |
+| 2. **Architect** | Map external entrypoints and defenses such as access checks and validators. Record the project taint specification and propose high-priority slices along related call chains. |
+| 3. **Parallel Hunt** | Coalesce slices by risk to schedule 100% of identified security-relevant files and SAST signals in scope. Parallel Hunters use `submit_candidate_finding` and `complete_slice` to record evidence and triage. HardGate validates citations, and custom rules extend the search to variants. |
+| 4. **Critic** | Review candidates in a fresh context, eliminate false positives and calibrate severity. Candidates in the same file are reviewed sequentially so two reviewers cannot discard each other’s findings as duplicates. |
+| 5. **Verifier** | Independently run a relevant sandbox regression test (Tier B) or substantiate a static evidence chain across files where needed (Tier C). Confirmed findings include remediation guidance and a minimal fix diff. |
+| 6. **Report** | Summarize security score, slice coverage and cost. Export Markdown / JSON / HTML / PDF. HTML escapes untrusted content and WeasyPrint renders the PDF. |
 
 ### Project Structure
 
 ```text
 DeepAudit/
-├── backend/                        # Python FastAPI backend
-│   ├── app/
-│   │   ├── agents/                 # Multi-Agent core logic
-│   │   │   ├── orchestrator.py     # Command center: task orchestration
-│   │   │   ├── recon.py            # Reconnaissance: asset identification
-│   │   │   ├── analysis.py         # Analyst: vulnerability discovery
-│   │   │   └── verification.py     # Verifier: sandbox PoC
-│   │   ├── core/                   # Core configuration and sandbox interfaces
-│   │   ├── models/                 # Database models
-│   │   └── services/               # RAG and LLM service wrappers
-│   └── tests/                      # Unit tests
-├── frontend/                       # React + TypeScript frontend
-│   └── src/
-│       ├── components/             # UI component library
-│       ├── pages/                  # Page routes
-│       └── stores/                 # Zustand state management
-├── docker/                         # Docker deployment configuration
-│   ├── sandbox/                    # Secure sandbox image build
-│   └── postgres/                   # Database initialization
-└── docs/                           # Detailed documentation
+├── backend/app/services/
+│   ├── audit_engine/
+│   │   ├── agents/                  # Roles and slice planning
+│   │   ├── blackboard/              # Shared state and evidence validation
+│   │   ├── intelligence/            # Code index, LSP and Layer B
+│   │   ├── runtime/                 # Model calls, tool protocol and events
+│   │   ├── sandbox/                 # Task containers and image routing
+│   │   ├── sast/                    # Offline scanners and signal normalization
+│   │   └── tools/                   # Role-scoped tools
+│   └── llm/                         # Model adapters, routing and caching
+├── frontend/src/pages/AgentAudit/   # V3 terminal workbench
+├── docker/sandbox/                  # Modular sandbox images
+└── docs/                            # User, developer and operator guides
 ```
+
+[System architecture and documentation index](docs/ARCHITECTURE.md) / [Audit engine internals](docs/AGENT_AUDIT_ARCHITECTURE.md)
 
 ---
 
@@ -252,8 +282,10 @@ Before the first launch, export `BOOTSTRAP_ADMIN_EMAIL` and `BOOTSTRAP_ADMIN_PAS
 
 For a new deployment, generate `SECRET_KEY` once with `openssl rand -hex 32`, store it securely, and pass the same value to Compose on every start. When upgrading, preserve the existing strong key. Replacing it invalidates sessions and requires reconfiguring credentials encrypted with the old key.
 
+Set `LLM_PROVIDER`, `LLM_MODEL` and `LLM_API_KEY` in the Compose shell, or configure the model after signing in. For the full offline scan, prepare the modular sandbox image on the backend’s Docker host. [Sandbox images and build commands](docs/DEPLOYMENT.md#模块化沙箱镜像)
+
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lintsinghua/DeepAudit/v3.0.0/docker-compose.prod.yml | docker compose -f - up -d
+curl -fsSL https://raw.githubusercontent.com/lintsinghua/DeepAudit/master/docker-compose.prod.yml | docker compose -f - up -d
 ```
 
 ## China-Accelerated Deployment
@@ -262,7 +294,7 @@ Use the Nanjing University mirror site to accelerate pulling Docker images by re
 
 ```bash
 # China-accelerated version using the Nanjing University GHCR mirror
-curl -fsSL https://raw.githubusercontent.com/lintsinghua/DeepAudit/v3.0.0/docker-compose.prod.cn.yml | docker compose -f - up -d
+curl -fsSL https://raw.githubusercontent.com/lintsinghua/DeepAudit/master/docker-compose.prod.cn.yml | docker compose -f - up -d
 ```
 
 <details>
@@ -324,7 +356,7 @@ Suitable if you need custom configuration or want to develop on top of the proje
 
 ```bash
 # 1. Clone the project
-git clone https://github.com/lintsinghua/DeepAudit.git && cd DeepAudit
+git clone --branch master https://github.com/lintsinghua/DeepAudit.git && cd DeepAudit
 
 # 2. Configure environment variables
 cp backend/env.example backend/.env
@@ -384,14 +416,10 @@ pnpm dev
 
 ### 4. Sandbox environment
 
-In development mode, you need to pull the sandbox image locally:
+From the repository root, build the base image on the Docker daemon used by the backend. Language-specific extensions add tools for Java, Go, C/C++ and other stacks.
 
 ```bash
-# Standard pull
-docker pull ghcr.io/lintsinghua/deepaudit-sandbox:latest
-
-# China-accelerated pull (Nanjing University mirror)
-docker pull ghcr.nju.edu.cn/lintsinghua/deepaudit-sandbox:latest
+bash docker/sandbox/build.sh base
 ```
 
 ---
@@ -437,68 +465,66 @@ docker pull ghcr.nju.edu.cn/lintsinghua/deepaudit-sandbox:latest
 
 <table>
 <tr>
-<td align="center" width="33%">
-<h3>International Platforms</h3>
+<td align="center" valign="top" width="33%">
+<h3>International platforms</h3>
 <p>
-OpenAI GPT-4o / GPT-4<br/>
-Claude 3.5 Sonnet / Opus<br/>
-Google Gemini Pro<br/>
-DeepSeek V3
+OpenAI GPT-6.2 Astra / Sol / Luna<br/>
+Anthropic Claude Opus 5.5 / Sonnet 5.5 / Fable 5.2<br/>
+Google Gemini 4 (Carbon / Argon / Neon)<br/>
+DeepSeek-V4-Pro / DeepSeek-V4.1-Flash<br/>
+OpenRouter — Multi-model aggregation and Auto Router
 </p>
 </td>
-<td align="center" width="33%">
-<h3>China Platforms</h3>
+<td align="center" valign="top" width="33%">
+<h3>China platforms</h3>
 <p>
-Tongyi Qwen<br/>
-Zhipu GLM-4<br/>
-Moonshot Kimi<br/>
+Tongyi Qwen4-Max / Qwen3.8<br/>
+Zhipu GLM-5.4 / GLM-5.3<br/>
+Moonshot Kimi K3.1 Pro / K3<br/>
 Wenxin Yiyan / MiniMax / Doubao
 </p>
 </td>
-<td align="center" width="33%">
-<h3>Local Deployment</h3>
+<td align="center" valign="top" width="33%">
+<h3>Local deployment</h3>
 <p>
 <strong>Ollama</strong><br/>
-Llama3 / Qwen2.5 / CodeLlama<br/>
-DeepSeek-Coder / Codestral<br/>
-<em>Your code stays on-premises</em>
+DeepSeek-V4 / Qwen3.8 / GLM-5 / Llama<br/>
+<em>With a local endpoint, source code stays on-premises</em>
 </p>
 </td>
 </tr>
 </table>
 
-Supports API relay/proxy endpoints to address network access issues. See [LLM Platform Support](docs/LLM_PROVIDERS.md) for details.
+OpenRouter supports native reasoning effort and prompt caching. Reported cache hit rates span 80%–92%, including 82.8% on the Java benchmark above. Use the model ID served by your endpoint. [Provider configuration](docs/LLM_PROVIDERS.md)
 
 ---
 
 ## Feature Matrix
 
 | Feature | Description | Mode |
-|------|------|------|
-| **Agent deep audit** | Multi-Agent collaboration with autonomous audit strategy orchestration | Agent |
-| **RAG knowledge enhancement** | Code semantic understanding with CWE/CVE knowledge-base retrieval | Agent |
-| **Sandbox PoC verification** | Docker-isolated execution to verify exploitability | Agent |
+| :--- | :--- | :--- |
+| **Deterministic code intelligence** | Tree-sitter, FTS5, a call graph and LSP navigation, with optional Joern / CodeQL | Agent |
+| **6-phase adversarial Multi-Agent engine and HardGate** | Source validation, independent review and tiered verification | Agent |
+| **Full-repo or scoped deep scans** | Risk-weighted coalescing with target files and exclusion patterns | Agent |
+| **Fine-grained checkpoints and resume** | Durable slice and review progress, automatic retry and manual resume | Agent |
+| **Four report formats** | Markdown / JSON / HTML / PDF | Agent |
 | **Project management** | GitHub/GitLab/Gitea import, ZIP upload, 10+ language support | General |
 | **Instant analysis** | Analyze code snippets in seconds by pasting them directly | General |
 | **Five-dimensional inspection** | Bug / Security / Performance / Style / Maintainability | General |
 | **What-Why-How** | Precise issue location, root-cause explanation, and remediation suggestions | General |
 | **Audit rules** | Built-in OWASP Top 10 with support for custom rule sets | General |
 | **Prompt templates** | Visual management with bilingual support | General |
-| **Report export** | One-click export to PDF / Markdown / JSON | General |
 | **Runtime configuration** | Configure LLM settings in the browser without restarting services | General |
 
 ## Roadmap
 
-We are continuing to evolve the platform with support for more languages and stronger agent capabilities.
-
-- [x] Basic static analysis with Semgrep integration
-- [x] RAG knowledge base and Docker security sandbox support
-- [x] **Multi-Agent collaborative architecture** (current)
-- [ ] Support more realistic simulated service environments for more realistic vulnerability verification workflows
-- [ ] Upgrade the sandbox integration from `function_call` to a stable MCP service
-- [ ] **Auto-Fix**: allow agents to directly submit PRs to fix vulnerabilities
-- [ ] **Incremental PR audit**: continuously track PR changes, intelligently analyze vulnerabilities, and integrate with CI/CD pipelines
-- [ ] **Optimize RAG**: support custom knowledge bases
+- [x] Deterministic indexing, offline SAST and optional Layer B
+- [x] Six audit phases, HardGate and the Shared Blackboard
+- [x] Full-repo coalescing, checkpoint resume, V3 workbench and four report formats
+- [ ] Incremental PR audits and CI integration
+- [ ] Auto-Fix PRs with minimal patches
+- [ ] A full multi-language benchmark suite
+- [ ] MCP tool integration
 
 ---
 
@@ -547,9 +573,9 @@ This project is open-source under the [AGPL-3.0 License](LICENSE).
 
 ## Acknowledgements
 
-Thanks to the following open-source projects for their support:
-
-[FastAPI](https://fastapi.tiangolo.com/) / [LangChain](https://langchain.com/) / [LangGraph](https://langchain-ai.github.io/langgraph/) / [ChromaDB](https://www.trychroma.com/) / [LiteLLM](https://litellm.ai/) / [Tree-sitter](https://tree-sitter.github.io/) / [Kunlun-M](https://github.com/LoRexxar/Kunlun-M) / [Strix](https://github.com/usestrix/strix) / [React](https://react.dev/) / [Vite](https://vitejs.dev/) / [Radix UI](https://www.radix-ui.com/) / [TailwindCSS](https://tailwindcss.com/) / [shadcn/ui](https://ui.shadcn.com/)
+- **Backend and models** — [FastAPI](https://fastapi.tiangolo.com/), [LiteLLM](https://litellm.ai/)
+- **Code analysis** — [Tree-sitter](https://tree-sitter.github.io/tree-sitter/), [Semgrep](https://semgrep.dev/), [Bandit](https://bandit.readthedocs.io/), [Gitleaks](https://github.com/gitleaks/gitleaks), [OSV-Scanner](https://google.github.io/osv-scanner/), [ast-grep](https://ast-grep.github.io/), [Joern](https://joern.io/), [CodeQL](https://codeql.github.com/)
+- **Reporting and frontend** — [WeasyPrint](https://weasyprint.org/), [React](https://react.dev/), [Vite](https://vite.dev/), [Radix UI](https://www.radix-ui.com/), [TailwindCSS](https://tailwindcss.com/), [shadcn/ui](https://ui.shadcn.com/)
 
 ---
 

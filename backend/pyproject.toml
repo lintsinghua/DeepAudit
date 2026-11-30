@@ -1,6 +1,6 @@
 [project]
 name = "deepaudit-backend"
-version = "3.8.4"
+version = "4.0.0"
 description = "DeepAudit Backend API - AI-Powered Code Security Audit Platform"
 requires-python = ">=3.11"
 readme = "README.md"
@@ -82,10 +82,10 @@ docs = [
 
 [project.urls]
 Homepage = "https://github.com/lintsinghua/DeepAudit"
-Documentation = "https://github.com/lintsinghua/DeepAudit/tree/main/docs"
+Documentation = "https://github.com/lintsinghua/DeepAudit/tree/master/docs"
 Repository = "https://github.com/lintsinghua/DeepAudit"
 Issues = "https://github.com/lintsinghua/DeepAudit/issues"
-Changelog = "https://github.com/lintsinghua/DeepAudit/blob/main/CHANGELOG.md"
+Changelog = "https://github.com/lintsinghua/DeepAudit/blob/master/CHANGELOG.md"
 
 [build-system]
 requires = ["hatchling"]
