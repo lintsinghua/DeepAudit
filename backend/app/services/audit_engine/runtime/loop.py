@@ -68,6 +68,19 @@ class _RunState(BaseModel):
     duration_ms: int = 0
 
 
+def blackboard_arguments(call: dict) -> dict:
+    function = call["function"]
+    if function["name"] != "blackboard_ops":
+        return {}
+    args = function.get("arguments")
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except (ValueError, RecursionError):
+            return {}
+    return args if isinstance(args, dict) else {}
+
+
 def _preview_tool_args(raw: object) -> object:
     if raw is None:
         return None
@@ -264,6 +277,8 @@ class AgentRunner:
 
     def _read_only(self, call: dict) -> bool:
         name = call["function"]["name"]
+        if name == "blackboard_ops":
+            return blackboard_arguments(call).get("action") in ("read_digest", "get_function_summary")
         tool = self._tools.get(name)
         return name not in {
             "submit_artifact", "submit_candidate_finding", "complete_slice", "sandbox_exec", "sandbox_http",

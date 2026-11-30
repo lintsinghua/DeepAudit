@@ -124,6 +124,8 @@ export interface AgentTask {
   created_at: string;
   started_at: string | null;
   completed_at: string | null;
+  active_duration_ms?: number | null;
+  run_started_at?: string | null;
 
   // 进度
   progress_percentage: number;

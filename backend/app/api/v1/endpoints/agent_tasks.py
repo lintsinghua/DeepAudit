@@ -5,14 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from typing import Any, Literal, Optional
 from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import case, func, null, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
@@ -165,6 +165,12 @@ class AgentTaskResponse(BaseModel):
     created_at: datetime
     started_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
+    active_duration_ms: Optional[int] = Field(None, validation_alias=AliasChoices(
+        "active_duration_ms", AliasPath("audit_plan", "active_duration_ms")))
+    run_started_at: Optional[datetime] = Field(
+        None, validation_alias=AliasChoices("run_started_at", AliasPath("audit_plan", "run_started_at")),
+        description="UTC anchor for advancing active_duration_ms between running snapshots.",
+    )
     audit_scope: Optional[dict[str, Any]] = None
     target_vulnerabilities: Optional[list[str]] = None
     verification_level: Optional[str] = None
@@ -625,6 +631,17 @@ async def create_agent_task(
     return task
 
 
+async def _task_responses(db: AsyncSession, tasks: Sequence[AgentTask]) -> list[AgentTaskResponse]:
+    responses = [AgentTaskResponse.model_validate(task) for task in tasks]
+    missing = {r.id: r for r in responses if r.engine_version == "v2" and r.active_duration_ms is None}
+    if missing:
+        durations = await db.execute(select(AgentTreeNode.task_id, AgentTreeNode.duration_ms).where(
+            AgentTreeNode.task_id.in_(missing), AgentTreeNode.agent_id == "orchestrator"))
+        for task_id, duration in durations:
+            missing[task_id].active_duration_ms = duration
+    return responses
+
+
 @router.get("/", response_model=list[AgentTaskResponse])
 async def list_agent_tasks(
     project_id: Optional[str] = None,
@@ -644,7 +661,7 @@ async def list_agent_tasks(
     if status:
         stmt = stmt.where(AgentTask.status == status)
     stmt = stmt.order_by(AgentTask.created_at.desc()).offset(skip).limit(limit)
-    return (await db.execute(stmt)).scalars().all()
+    return await _task_responses(db, (await db.scalars(stmt)).all())
 
 
 @router.get("/{task_id}", response_model=AgentTaskResponse)
@@ -654,7 +671,8 @@ async def get_agent_task(
     current_user: User = Depends(deps.get_current_user),
 ) -> Any:
     task, _ = await _get_authorized_task(db, task_id, current_user)
-    return task
+    response, = await _task_responses(db, [task])
+    return response
 
 
 @router.post("/{task_id}/start")
@@ -728,7 +746,8 @@ async def resume_agent_task(
         task.timeout_seconds = body.timeout_seconds or None
     task.error_message = task.completed_at = None
     task.status = AgentTaskStatus.RUNNING
-    task.audit_plan = {**plan, "auto_retry_count": 0, "worker_instance": worker_instance_id()}
+    task.audit_plan = {**plan, "auto_retry_count": 0, "worker_instance": worker_instance_id(),
+                       "run_started_at": datetime.now(timezone.utc).isoformat()}
     await db.commit()
     _cancel_events.pop(task_id, None)
     background_tasks.add_task(_execute_agent_task, task_id, resume=True, checkpoint_id=body.checkpoint_id)

@@ -35,6 +35,7 @@ export const statusLabels: Record<string, string> = {
   created: "已创建", pending: "待处理", initializing: "初始化中", running: "执行中", waiting: "等待中",
   indexing: "索引中", planning: "规划中", analyzing: "分析中", verifying: "验证中", reporting: "生成报告",
   completed: "已完成", failed: "失败", cancelled: "已取消", paused: "已暂停", skipped_budget: "预算不足，已跳过",
+  superseded: "已重跑",
   confirmed: "已确认", false_positive: "误报", duplicate: "重复", skipped: "已跳过", new: "新发现",
   fixed: "已修复", verified: "已验证", needs_review: "待复核", wont_fix: "暂不修复",
 };
@@ -68,11 +69,20 @@ export const groupLabels: Record<FindingGroup, string> = {
   confirmed: "已确证高置信", review: "待复核", rejected: "Critic 已拦截误报 (FP)",
 };
 
-export function elapsedTime(task: Pick<AgentTask, "status" | "started_at" | "completed_at">, now: number) {
-  if (!task.started_at) return "—";
-  const end = task.completed_at ? Date.parse(task.completed_at) : now;
-  if (!task.completed_at && ["completed", "cancelled", "failed"].includes(task.status)) return "—";
-  const seconds = Math.floor((end - Date.parse(task.started_at)) / 1000);
+export function elapsedTime(task: Pick<AgentTask, "status" | "started_at" | "completed_at" | "active_duration_ms" | "run_started_at">, now: number) {
+  let duration: number;
+  const anchor = task.run_started_at ? Date.parse(task.run_started_at) : NaN;
+  if (task.active_duration_ms != null && ["completed", "cancelled", "failed", "paused"].includes(task.status)) {
+    duration = task.active_duration_ms;
+  } else if (task.active_duration_ms != null && task.status === "running" && Number.isFinite(anchor)) {
+    duration = task.active_duration_ms + Math.max(0, now - anchor);
+  } else {
+    if (!task.started_at) return "—";
+    const end = task.completed_at ? Date.parse(task.completed_at) : now;
+    if (!task.completed_at && ["completed", "cancelled", "failed"].includes(task.status)) return "—";
+    duration = end - Date.parse(task.started_at);
+  }
+  const seconds = Math.floor(duration / 1000);
   if (!Number.isFinite(seconds) || seconds < 0) return "—";
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor(seconds / 60) % 60;

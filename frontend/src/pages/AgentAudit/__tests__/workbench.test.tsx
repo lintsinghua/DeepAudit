@@ -66,6 +66,21 @@ describe("audit presentation", () => {
     expect(within(entries[1]).getByText("13")).toBeVisible();
     expect(entries[1].querySelector("input")).toBeNull();
   });
+
+  it("adds only the unsampled part of an active run and freezes the clock while paused", () => {
+    const resumed = task({ status: "running", completed_at: null, active_duration_ms: 65_750,
+      run_started_at: "2026-01-03T00:00:00Z" });
+    const start = Date.parse(resumed.run_started_at!);
+    expect(elapsedTime(resumed, start - 1000)).toBe("1m 5s");
+    expect(elapsedTime(resumed, start + 2500)).toBe("1m 8s");
+    const sampled = { ...resumed, active_duration_ms: 68_250, run_started_at: new Date(start + 2500).toISOString() };
+    expect(elapsedTime(sampled, start + 3250)).toBe("1m 9s");
+    for (const status of ["paused", "cancelled", "completed", "failed"]) {
+      expect(elapsedTime({ ...sampled, status }, start + 86_400_000)).toBe("1m 8s");
+    }
+    expect(elapsedTime(task({ active_duration_ms: 0 }), start)).toBe("0s");
+    expect(elapsedTime(task({ engine_version: "v1", active_duration_ms: null }), start)).toBe("1m 5s");
+  });
 });
 
 const renderTask = () => render(<MemoryRouter initialEntries={["/agent-audit/task"]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
@@ -97,6 +112,15 @@ describe("workbench route", () => {
     for (const path of ["/agent-audit", "/agent-audit/task"]) {
       expect(matchRoutes(routes, path)?.[0].route.element).toEqual(<AgentAuditPage />);
     }
+  });
+
+  it("shows the rerun label on a superseded tree node", async () => {
+    vi.mocked(api.getAgentTree).mockResolvedValue({
+      task_id: "task", root_agent_id: "old", total_agents: 1, running_agents: 0, completed_agents: 0,
+      failed_agents: 0, total_findings: 0, nodes: treeNodes([{ agent_id: "old", agent_name: "Hunter", status: "superseded" }]),
+    });
+    renderTask();
+    expect(within(await screen.findByRole("button", { name: /Hunter.*已重跑/ })).getByText("已重跑")).toBeVisible();
   });
 
   it.each([

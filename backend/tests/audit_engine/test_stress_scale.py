@@ -95,8 +95,8 @@ def test_5000_file_multilang_index_and_slicing_scale(tmp_path):
         files = index.file_paths()
         signals = [make_signal("semgrep", "review", path, 1, 1, "Review input handling", "medium") for path in files]
         slices = RiskWeightedSlicer().plan(index, signals)
-        assert len(files) == 5001 and len(slices) <= 8 * 50 + 1
-        assert all(s.status == "pending" and len(s.target_files) <= 15 and len(s.signal_ids) <= 30 for s in slices)
+        assert len(files) == 5001 and len(slices) <= 10 * 50 + 1
+        assert all(s.status == "pending" and len(s.target_files) <= 10 and len(s.signal_ids) <= 30 for s in slices)
         assert all(len({p.split("/")[0] for p in s.target_files}) == 1 for s in slices)
         assert sorted(p for s in slices for p in s.target_files) == sorted(files)
         assert sorted(key for s in slices for key in s.signal_ids) == sorted(s.signal_id for s in signals)

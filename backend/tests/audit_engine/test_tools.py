@@ -178,6 +178,58 @@ async def test_hunter_flat_submissions_share_assignment_and_triage_checks(ctx):
     assert (await ctx.blackboard.to_snapshot())["signals"][other.signal_id]["triage_status"] == "pending"
 
 
+async def test_blackboard_reads_skip_write_intents_and_unknown_arguments_are_conservative(ctx):
+    ops = assigned_tools(ctx)["blackboard_ops"]
+    calls = [call("digest", ops.name, '{"action":"read_digest"}'),
+             call("summary", ops.name, {"action": "get_function_summary", "symbol_key": "missing"}),
+             call("write", ops.name, '{"action":"update_signal_triage"}')]
+    service = ScriptedService(turn(*calls), turn(text="Done"))
+    checkpoint = AsyncMock()
+    runner = AgentRunner(config(), LLMGateway(service), TaskEventBus("t"), [ops], on_checkpoint=checkpoint)
+    assert [runner._read_only(c) for c in calls] == [True, True, False]
+    for args in ('{"action":', "null", [], {"action": []}, {"action": "record_function_summary"},
+                 {"action": "record_defense"}, {"action": "record_taint_spec"}):
+        assert not runner._read_only(call("unsafe", ops.name, args))
+    assert (await runner.run()).status == "completed"
+    intents = [c.args[0]["state"]["in_flight_write"] for c in checkpoint.await_args_list]
+    assert [intent for intent in intents if intent] == ["write"]
+
+
+@pytest.mark.parametrize(("distance", "cwe", "verdict", "hint"), [
+    (40, "cwe-89", None, "earlier"), (41, "CWE-89", None, None),
+    (0, "", None, None), (0, "CWE-89", "rejected_fp", None), (0, "CWE-79", None, None),
+])
+async def test_submit_candidate_hints_at_nearby_distinct_findings(ctx, distance, cwe, verdict, hint):
+    current = candidate()
+    await ctx.blackboard.add_finding(current.model_copy(update={
+        "finding_id": "earlier", "slice_id": "other", "file_path": "/workspace/" + current.file_path,
+        "line_start": current.line_start + distance, "cwe_id": cwe, "symbol_name": "other_root", "critic_verdict": verdict,
+    }))
+    slice_ = AuditSlice(slice_id=current.slice_id, title="Review", priority="P1", slice_type="entrypoint_module")
+    result = await assigned_tools(ctx, slice_)["submit_candidate_finding"].run(current.model_dump())
+    assert not result.is_error and result.artifact["finding_id"] == current.finding_id
+    assert result.artifact.get("possible_duplicate_of") == hint
+    assert set((await ctx.blackboard.to_snapshot())["findings"]) == {"earlier", current.finding_id}
+
+
+async def test_rejecting_a_duplicate_can_only_raise_retained_severity(ctx):
+    retained = candidate().model_copy(update={"severity": "medium", "critic_verdict": "accepted"})
+    await ctx.blackboard.add_finding(retained)
+    duplicate = retained.model_copy(update={"finding_id": "second", "symbol_name": "other_root", "critic_verdict": None})
+    await ctx.blackboard.add_finding(duplicate)
+    review = {"finding_id": "second", "verdict": "rejected_fp", "confidence": 1, "reasoning": "Same root cause.",
+              "duplicate_of_finding_id": retained.finding_id}
+    for calibrated, expected in [("HIGH", "high"), ("low", "high"), ("critical", "critical"), ("critical", "critical")]:
+        result = await submit(ctx, "critic", "critic_review", {**review, "calibrated_severity": calibrated})
+        assert not result.is_error
+        saved = await ctx.blackboard.get_finding(retained.finding_id)
+        assert (saved.severity, saved.original_severity, saved.critic_verdict) == (expected, "medium", "accepted")
+        assert (await ctx.blackboard.get_finding("second")).critic_verdict == "rejected_fp"
+    await ctx.blackboard.add_finding(retained.model_copy(update={"critic_verdict": "rejected_fp"}))
+    await submit(ctx, "critic", "critic_review", {**review, "calibrated_severity": "critical"})
+    assert (await ctx.blackboard.get_finding(retained.finding_id)).severity == "medium"
+
+
 async def test_map_numbered_source_outline_and_fallback_navigation(ctx):
     registry = tools(ctx)
     summary = data(await registry["repo_map"].run({"top_risk_limit": 2}))

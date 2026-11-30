@@ -27,6 +27,7 @@ export function StatsPanel({ task, findings, onFindings }: { task: AgentTask; fi
   const running = v2 && isTaskRunning(task.status);
   useEffect(() => {
     if (!running) return;
+    setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [running]);

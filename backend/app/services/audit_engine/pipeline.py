@@ -58,10 +58,10 @@ class AuditPipelineConfig(BaseModel):
         return value or None
 
 
-def _compact_completed_checkpoint(ckpt: dict) -> dict:
+def _compact_agent_checkpoint(ckpt: dict, status: str = "completed") -> dict:
     return {
         "version": ckpt.get("version", 1), "task_id": ckpt.get("task_id"),
-        "agent_id": ckpt.get("agent_id"), "role": ckpt.get("role"), "status": "completed",
+        "agent_id": ckpt.get("agent_id"), "role": ckpt.get("role"), "status": status,
         "slice_id": ckpt.get("slice_id"), "finding_ids": ckpt.get("finding_ids", []),
         "auto_retry_count": ckpt.get("auto_retry_count", 0),
     }
@@ -82,6 +82,14 @@ class AgentTreeNodeRecord(BaseModel):
     duration_ms: int = 0
     result_summary: str = ""
     checkpoint_state: dict = Field(default_factory=dict)
+
+    def orchestrator_checkpoint(self) -> dict:
+        ckpt = self.checkpoint_state
+        if self.agent_id != "orchestrator" and (
+            (self.role == "hunter" and self.slice_id is not None) or self.status in {"running", "completed", "superseded"}
+        ):
+            ckpt = _compact_agent_checkpoint(ckpt, self.status)
+        return {**self.model_dump(exclude={"checkpoint_state"}), "checkpoint_state": ckpt}
 
 
 class AuditCoverage(BaseModel):

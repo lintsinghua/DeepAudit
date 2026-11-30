@@ -22,6 +22,7 @@ from app.utils.async_utils import prepare_in_thread
 
 from ..blackboard import AuditBlackboard, AuditSlice, CustomTaintSpec, HardGateValidator, SastSignal
 from ..blackboard.artifacts import MAX_INLINE_CHARS, MAX_INLINE_LINES
+from ..blackboard.store import blackboard_delta
 from ..intelligence import CodeIndex, CodeIntelligenceService, LSPBridge
 from ..intelligence._detection import TEST_PATH
 from ..intelligence.backends import ProjectTaintSpec, TaintBackendResult, create_taint_backend
@@ -33,7 +34,7 @@ from ..pipeline import (
     CheckpointSaver,
     Phase,
     StateSync,
-    _compact_completed_checkpoint,
+    _compact_agent_checkpoint,
 )
 from ..runtime import (
     AgentConfig,
@@ -45,6 +46,7 @@ from ..runtime import (
 )
 from ..sandbox import PersistentSandbox, SandboxImageRouter, SandboxSpec
 from ..runtime.gateway import is_recoverable_error
+from ..runtime.loop import blackboard_arguments
 from ..sast import BaselineSastRunner, CustomRuleRunner
 from ..tools import AuditToolContext
 from .assignments import _AssignedSubmission, assignment_tools
@@ -56,6 +58,10 @@ from .prompts import (
     VERIFIER_SYSTEM_PROMPT,
 )
 from .slicer import RiskWeightedSlicer
+
+
+_FAILED_ATTEMPTS = {"failed", "max_iterations", "budget_exhausted", "cancelled"}
+_TEST_FILENAME = re.compile(r"^(?:tests?|specs?)(?:[._-]|$)|[._-](?:tests?|specs?)$|(?:Tests?|Specs?)$")
 
 
 class TaskCompleteEvent(RuntimeEvent):
@@ -77,8 +83,14 @@ def _candidate_test_files(file_path: str | None, tests: list[PurePosixPath]) -> 
     stem, module = source.stem.casefold(), source.parent.name.casefold()
     matches = []
     for test in tests:
-        name = re.sub(r"^(?:tests?|specs?)[_.-]|[_.-]?(?:tests?|specs?)$", "", test.stem, flags=re.I).casefold()
+        path = test.as_posix()
+        if (test.suffix not in {".py", ".js", ".cjs", ".mjs"} or not TEST_PATH.search(path)
+                or "/components/debug/" in f"/{path.casefold()}"):
+            continue
         folders = {part.casefold() for part in test.parent.parts}
+        if folders.isdisjoint({"test", "tests", "spec", "specs", "__tests__"}) and not _TEST_FILENAME.search(test.stem):
+            continue
+        name = re.sub(r"^(?:tests?|specs?)[_.-]|[_.-]?(?:tests?|specs?)$", "", test.stem, flags=re.I).casefold()
         if name in (stem, f"test{stem}", f"spec{stem}"):
             rank = 0
         elif stem in folders or re.search(rf"(?:^|[_.-]){re.escape(stem)}(?:[_.-]|$)", name):
@@ -89,7 +101,7 @@ def _candidate_test_files(file_path: str | None, tests: list[PurePosixPath]) -> 
             continue
         common = PurePosixPath(posixpath.commonpath((source.parent, test.parent)))
         distance = len(source.parent.parts) + len(test.parent.parts) - 2 * len(common.parts)
-        matches.append((rank, distance, test.as_posix()))
+        matches.append((rank, distance, path))
     return [path for _, _, path in sorted(matches)[:5]]
 
 
@@ -113,6 +125,7 @@ class AuditOrchestrator:
         self.on_state_sync = on_state_sync
         self.on_checkpoint = on_checkpoint
         self.checkpoint_lock = asyncio.Lock()
+        self._last_checkpoint_board: dict | None = None
         self.agent_checkpoints: dict[str, dict] = {}
         self.slice_checkpoints: dict[str, dict] = {}
         self.finding_checkpoints: dict[tuple[str, str], dict] = {}
@@ -141,6 +154,8 @@ class AuditOrchestrator:
         self.budget_limited = False
         self.partial = False
         self.started = False
+        self._run_started: float | None = None
+        self._prior_duration_ms = 0
 
     async def _event(self, kind, message, **payload):
         await self.bus.publish(
@@ -159,9 +174,32 @@ class AuditOrchestrator:
         self.warnings.append(text)
         await self._event("warning", text)
 
+    def _mark_superseded(self, slices: list[dict]) -> None:
+        if not any(node.status in _FAILED_ATTEMPTS for node in self.nodes.values()):
+            return
+        completed_slices = {s["slice_id"]: s["assigned_agent_id"] for s in slices if s["status"] == "completed"}
+        reviewed = {"critic": set(), "verifier": set()}
+        # A later failed re-verification of an inconclusive result is still outstanding.
+        for node in reversed(self.nodes.values()):
+            if node.role in reviewed and node.status == "completed":
+                reviewed[node.role].update(node.checkpoint_state.get("finding_ids", ()))
+            if node.status not in _FAILED_ATTEMPTS:
+                continue
+            if node.role == "hunter":
+                covered = node.slice_id in completed_slices and completed_slices[node.slice_id] != node.agent_id
+            else:
+                ids = node.checkpoint_state.get("finding_ids", ())
+                covered = node.role in reviewed and ids and reviewed[node.role].issuperset(ids)
+            if covered:
+                node.status = "superseded"
+                node.checkpoint_state = _compact_agent_checkpoint(node.checkpoint_state, node.status)
+
     async def _snapshot(self, board: dict | None = None) -> AuditPipelineResult:
         board = board.copy() if board is not None else await self.board.to_snapshot()
         slices = list(board.pop("slices").values())
+        self._mark_superseded(slices)
+        if self._run_started is not None:
+            self.root_node.duration_ms = self._prior_duration_ms + round((monotonic() - self._run_started) * 1000)
         signals = list(board.pop("signals").values())
         findings = list(board.pop("findings").values())
         coverage = AuditCoverage(
@@ -201,7 +239,7 @@ class AuditOrchestrator:
             security_score=score,
             usage=usage,
             agent_nodes=[
-                node.model_copy(update={"checkpoint_state": _compact_completed_checkpoint(node.checkpoint_state)})
+                node.model_copy(update={"checkpoint_state": _compact_agent_checkpoint(node.checkpoint_state)})
                 if node.status == "completed" and node is not self.root_node else node.model_copy(deep=True)
                 for node in self.nodes.values()
             ],
@@ -227,9 +265,10 @@ class AuditOrchestrator:
                 "repo_stats": deepcopy(self.repo_stats), "blackboard": board,
                 "p0_signals": sorted(self.p0_signals), "warnings": list(self.warnings),
                 "budget": self.budget.snapshot(),
-                "nodes": {n.agent_id: n.model_dump() for n in result.agent_nodes},
+                "nodes": {n.agent_id: n.orchestrator_checkpoint() for n in result.agent_nodes},
                 "slice_checkpoints": {key: ckpt for key, ckpt in self.slice_checkpoints.items()
-                                      if board["slices"].get(key, {}).get("status") != "completed"},
+                                      if board["slices"].get(key, {}).get("status") != "completed"
+                                      and (self.status != "running" or ckpt.get("status") != "running")},
                 "architect_completed": self.architect_completed,
                 "baseline_completed": self.baseline_completed,
             }
@@ -240,6 +279,7 @@ class AuditOrchestrator:
                 "tool_calls": sum(n.tool_calls for n in self.nodes.values()), "findings_count": len(board["findings"]),
                 "checkpoint_type": checkpoint_type, "checkpoint_name": checkpoint_name, "state_data": state,
             })
+            self._last_checkpoint_board = board
             return result
 
     async def _restore(self, state: dict):
@@ -256,22 +296,26 @@ class AuditOrchestrator:
         self.architect_completed = bool(state.get("architect_completed"))
         if state.get("budget"):
             self.budget.restore(state["budget"], allow_cap_increase=True)
+        self.slice_checkpoints = {key: ckpt for key, ckpt in state.get("slice_checkpoints", {}).items()
+                                  if ckpt.get("state") and ckpt.get("status") != "completed"}
         for aid, node in self.nodes.items():
             ckpt = node.checkpoint_state
+            if node.slice_id and not ckpt.get("state"):
+                saved = self.slice_checkpoints.get(node.slice_id)
+                if saved and saved.get("agent_id") == aid:
+                    ckpt = node.checkpoint_state = saved
             if node is self.root_node:
                 continue
             if ckpt.get("budget"):
                 self.budget.restore(ckpt["budget"], allow_cap_increase=True)
-            if node.status == "completed":
-                node.checkpoint_state = _compact_completed_checkpoint(ckpt)
+            if node.status in {"completed", "superseded"}:
+                node.checkpoint_state = _compact_agent_checkpoint(ckpt, node.status)
                 continue
             if ckpt.get("version") == 1 and ckpt.get("state"):
                 self.agent_checkpoints[aid] = ckpt
                 for fid in ckpt.get("finding_ids", []):
                     self.finding_checkpoints[node.role, fid] = ckpt
         self.budget.account_interrupted_calls()
-        self.slice_checkpoints = {key: ckpt for key, ckpt in state.get("slice_checkpoints", {}).items()
-                                  if ckpt.get("state") and ckpt.get("status") != "completed"}
 
     async def _baseline(self, stack: AsyncExitStack, scratch: Path):
         database = scratch / "index.sqlite"
@@ -414,6 +458,9 @@ class AuditOrchestrator:
             depth=self.nodes[parent].depth + 1,
             slice_id=slice_.slice_id if slice_ else None,
         )
+        if previous:
+            # A resumed ID represents the latest attempt for supersession ordering.
+            del self.nodes[agent_id]
         self.nodes[agent_id] = node
         ctx = AuditToolContext(
             task_id=self.config.task_id,
@@ -446,9 +493,10 @@ class AuditOrchestrator:
             if resume_checkpoint.get("status") in {"failed", "max_iterations"}:
                 attempt = 1
         last_point = None
+        write_action = None
 
         async def save(ckpt: dict, *, final: bool = False):
-            nonlocal last_point
+            nonlocal last_point, write_action
             # The runner can finish with text alone. Validate the required submission
             # before replacing the last resumable conversation with a completion marker.
             status = ckpt.get("status", "running")
@@ -461,10 +509,12 @@ class AuditOrchestrator:
                 if point == last_point:
                     return
                 wrote = last_point is not None and last_point[2] and not state["in_flight_write"]
+                if state["in_flight_write"] and state["pending"]:
+                    write_action = blackboard_arguments(state["pending"][0]).get("action")
                 ckpt.update(status=status, slice_id=node.slice_id, finding_ids=list(finding_ids),
                             auto_retry_count=attempt)
                 if status == "completed":
-                    ckpt = _compact_completed_checkpoint(ckpt)
+                    ckpt = _compact_agent_checkpoint(ckpt)
                 elif shared := self.board.artifacts.referenced_outputs(ckpt["context"]):
                     ckpt["shared_artifacts"] = shared
                 node.iterations, node.tool_calls = state["iterations"], state["tool_calls"]
@@ -501,9 +551,13 @@ class AuditOrchestrator:
                     if status == "completed":
                         metadata.update(duration_ms=node.duration_ms, result_summary=node.result_summary)
                     if wrote:
-                        # A selected sub-agent checkpoint must include the board effects of the write.
-                        metadata["blackboard"] = await self.board.to_snapshot()
-                        await self._sync(metadata["blackboard"])
+                        board = await self.board.to_snapshot()
+                        if (self._last_checkpoint_board is not None and write_action in
+                                ("record_defense", "record_function_summary", "update_signal_triage")):
+                            metadata["blackboard_delta"] = blackboard_delta(self._last_checkpoint_board, board)
+                        else:
+                            metadata["blackboard"] = board
+                        await self._sync(board)
                     await self.on_checkpoint({
                         "agent_id": agent_id, "agent_name": name, "agent_type": role.value,
                         "parent_agent_id": parent, "iteration": node.iterations, "status": status,
@@ -513,6 +567,8 @@ class AuditOrchestrator:
                         "checkpoint_name": f"{role.value}:{node.iterations}", "state_data": ckpt,
                         "metadata": metadata,
                     })
+                    if wrote:
+                        self._last_checkpoint_board = board
                 last_point = point
 
         runner = AgentRunner(
@@ -907,13 +963,14 @@ class AuditOrchestrator:
         if self.started:
             raise RuntimeError("An audit orchestrator owns a single task run")
         self.started = True
-        started = monotonic()
+        self._run_started = monotonic()
         with TemporaryDirectory(prefix="deepaudit-pipeline-") as temp:
             scratch = Path(temp)
             self.task_dir = self.config.task_dir or scratch
             self.board = AuditBlackboard(self.config.task_id, self.task_dir)
             if self.config.resume_state:
                 await self._restore(self.config.resume_state)
+            self._prior_duration_ms = self.root_node.duration_ms
             if self.on_checkpoint or self.config.resume_state:
                 self.board.artifacts.checkpoint_outputs = {}
             resources = AsyncExitStack()
@@ -944,7 +1001,8 @@ class AuditOrchestrator:
                             )
                 self.phase = "reporting"
                 self.root_node.status = self.status
-                self.root_node.duration_ms += round((monotonic() - started) * 1000)
+                self.root_node.duration_ms = self._prior_duration_ms + round((monotonic() - self._run_started) * 1000)
+                self._run_started = None
                 kind = {"failed": "error", "partial": "error", "timed_out": "error",
                         "budget_exhausted": "budget_exhausted", "cancelled": "cancelled"}.get(self.status, "final")
                 result = await self._save_orchestrator_checkpoint(kind, self.status) or await self._snapshot()

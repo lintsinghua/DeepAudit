@@ -12,7 +12,7 @@ from ..intelligence import CodeIndex
 from ..intelligence._detection import TEST_PATH
 from ..intelligence.search import workspace_path
 
-FILES_PER_SLICE = 15
+FILES_PER_SLICE = 10
 MAX_SIGNALS_PER_SLICE = 30
 MAX_VARIANT_SLICES = 8
 _FAMILIES = {

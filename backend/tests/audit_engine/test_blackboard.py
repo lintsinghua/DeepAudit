@@ -304,6 +304,36 @@ def test_hard_gate_accepts_real_golden_chain_and_returns_source_indentation():
     assert finding.evidence_chain[-1].code_snippet == "cur.execute(sql)"
 
 
+async def test_digest_prioritizes_submitted_candidates_in_scope_and_omits_rejections(tmp_path):
+    board = AuditBlackboard("task", tmp_path)
+    base = candidate()
+    await board.add_finding(base.model_copy(update={"critic_verdict": "rejected_fp"}))
+    assert "Submitted candidates" not in await board.render_prompt_digest()
+    await board.add_finding(base.model_copy(update={"finding_id": "a", "file_path": "other.py", "cwe_id": None}))
+    await board.add_finding(base.model_copy(update={"finding_id": "z", "file_path": "./app.py", "title": "x" * 100}))
+    digest = await board.render_prompt_digest(relevant_files=["/workspace/app.py"])
+    candidates = digest.split("Submitted candidates\n")[1].splitlines()
+    assert [line.strip() for line in candidates] == [
+        f"z [high] CWE-89 ./app.py:22 {'x' * 90}", "a [high] SQL injection other.py:22 Department report query",
+    ]
+
+
+@pytest.mark.parametrize("filename", ["docker-compose.prod.yml", ".env.production", "Dockerfile.dev", "Makefile", "service.PROPERTIES"])
+def test_hard_gate_accepts_descriptive_config_symbols_only_with_verbatim_located_evidence(tmp_path, filename):
+    (tmp_path / filename).write_text("first\nsetting=value\n")
+    step = EvidenceStep(step=1, role="source", file_path=filename, line_start=2, line_end=2,
+                        symbol="production configuration setting", code_snippet="setting=value", explanation="Setting.")
+    finding = candidate().model_copy(update={"file_path": filename, "line_start": 2, "line_end": 2, "evidence_chain": [step]})
+    gate = HardGateValidator(tmp_path)
+    assert gate.validate(finding)[:2] == (True, [])
+    for change, error in [({"code_snippet": "setting = value"}, "snippet"), ({"code_snippet": "setting=val"}, "snippet"),
+                          ({"code_snippet": "first"}, "snippet"),
+                          ({"line_end": 3}, "line range"), ({"file_path": "absent.yml"}, "absent.yml")]:
+        finding.evidence_chain = [step.model_copy(update=change)]
+        passed, errors, _ = gate.validate(finding)
+        assert not passed and any(error in message for message in errors)
+
+
 @pytest.mark.parametrize(
     ("update", "message"),
     [

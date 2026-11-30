@@ -14,6 +14,7 @@ from .models import CandidateFinding
 
 _TOKEN = re.compile(r"[\w$]+|===|!==|==|!=|<=|>=|=>|->|::|&&|\|\||\.\.\.|[^\s]")
 _LAYOUT = {"(", ")", "[", "]", "{", "}", ",", ";", "..."}
+_CONFIG_SUFFIXES = {".yml", ".yaml", ".env", ".toml", ".json", ".ini", ".cfg", ".conf", ".xml", ".properties"}
 _Lexeme = tuple[bool, str]
 
 
@@ -101,6 +102,12 @@ def _has_symbol(symbol: str, lines: list[str], start: int, end: int) -> bool:
     )
 
 
+def _is_config_file(path: Path) -> bool:
+    name = path.name.lower()
+    return (path.suffix.lower() in _CONFIG_SUFFIXES or name in {"dockerfile", "makefile", "procfile", ".env"}
+            or name.startswith((".env.", "dockerfile.")))
+
+
 class HardGateValidator:
     def __init__(self, project_root: Path):
         self.project_root = Path(project_root).resolve(strict=True)
@@ -150,14 +157,17 @@ class HardGateValidator:
             ):
                 primary_covered = True
             source = files[path]
-            matched = _match_snippet(
-                step.code_snippet, source, max(0, step.line_start - 4), step.line_end + 3
-            )
-            if matched is None:
+            config = _is_config_file(path)
+            if config:
+                start, end = step.line_start - 1, step.line_end
+            else:
+                start, end = max(0, step.line_start - 4), step.line_end + 3
+            matched = _match_snippet(step.code_snippet, source, start, end)
+            if matched is None or (config and step.code_snippet.strip() not in matched):
                 errors.append(f"{label}: snippet does not match the cited source")
             elif matched != step.code_snippet:
                 repairs[step.step] = matched
-            if step.symbol is not None and not _has_symbol(
+            if not config and step.symbol is not None and not _has_symbol(
                 step.symbol, source.lines, step.line_start, step.line_end
             ):
                 errors.append(f"{label}: symbol {step.symbol!r} does not occur in the file")

@@ -35,6 +35,39 @@ class _Snapshot(BaseModel):
     custom_rules: list[dict[str, Any]] = Field(default_factory=list)
 
 
+_RECORD_MAPS = {"defense_primitives", "function_summaries", "signals", "slices", "findings"}
+
+
+def blackboard_delta(previous: dict, current: dict) -> dict:
+    """Agent writes can add or replace records. The planner replaces slices at a full checkpoint."""
+    delta = {}
+    for key, value in current.items():
+        if key in _RECORD_MAPS:
+            prior = previous[key]
+            changed = {}
+            for record_id, record in value.items():
+                old = prior.get(record_id)
+                if old is None:
+                    changed[record_id] = record
+                elif record != old:
+                    changed[record_id] = {field: v for field, v in record.items() if v != old.get(field)}
+            if changed:
+                delta[key] = changed
+        elif value != previous.get(key):
+            delta[key] = value
+    return delta
+
+
+def apply_blackboard_delta(board: dict, delta: dict) -> None:
+    for key, value in delta.items():
+        if key in _RECORD_MAPS:
+            records = board.setdefault(key, {})
+            for record_id, fields in value.items():
+                records.setdefault(record_id, {}).update(fields)
+        else:
+            board[key] = value
+
+
 def _normalized_file(path: str | None) -> str:
     return posixpath.normpath((path or "").strip().replace("\\", "/")).removeprefix("/workspace/")
 
@@ -159,6 +192,20 @@ class AuditBlackboard:
             finding = self._state.findings.get(finding_id)
             return finding.model_copy(deep=True) if finding else None
 
+    async def possible_duplicate_of(self, finding: CandidateFinding) -> str | None:
+        cwe = (finding.cwe_id or "").strip().casefold()
+        if not cwe or not finding.file_path:
+            return None
+        path = _normalized_file(finding.file_path)
+        async with self._lock:
+            for other in self._state.findings.values():
+                if (other.finding_id != finding.finding_id and other.critic_verdict != "rejected_fp"
+                        and (other.cwe_id or "").strip().casefold() == cwe
+                        and _normalized_file(other.file_path) == path
+                        and abs((other.line_start or 0) - (finding.line_start or 0)) <= 40):
+                    return other.finding_id
+        return None
+
     async def to_snapshot(self, path: Path | None = None) -> dict[str, Any]:
         async with self._lock:
             snapshot = self._state.model_dump(mode="json")
@@ -226,6 +273,15 @@ class AuditBlackboard:
                 ("Entry points", state.entry_points),
                 ("Function summaries", summaries),
             ]
+            candidates = sorted(
+                (f for f in state.findings.values() if f.critic_verdict != "rejected_fp"),
+                key=lambda f: (files is not None and _normalized_file(f.file_path) not in files, f.finding_id),
+            )
+            if candidates:
+                sections.append(("Submitted candidates", (
+                    f"{f.finding_id} [{f.severity}] {f.cwe_id or f.vulnerability_type} "
+                    f"{f.file_path}:{f.line_start} {f.title[:90]}" for f in candidates
+                )))
             result = ""
             for i, (title, entries) in enumerate(sections):
                 # Reserve space for each remaining section, even after a very large first entry.

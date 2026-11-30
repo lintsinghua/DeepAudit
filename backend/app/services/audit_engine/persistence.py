@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Optional
 from uuid import uuid4
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 
 from app.api.v1.endpoints.config import SENSITIVE_LLM_FIELDS, SENSITIVE_OTHER_FIELDS, decrypt_config
 from app.models.agent_task import (
@@ -37,8 +37,9 @@ from app.services.llm.factory import LLMFactory
 
 from .agents.budget import AuditTokenBudget
 from .blackboard import models as board_models
+from .blackboard.store import apply_blackboard_delta
 from .pipeline import (
-    AgentTreeNodeRecord, AuditPipelineConfig, AuditPipelineResult, _compact_completed_checkpoint,
+    AgentTreeNodeRecord, AuditPipelineConfig, AuditPipelineResult, _compact_agent_checkpoint,
     run_standalone_audit,
 )
 from .runtime import RuntimeEvent, TaskEventBus
@@ -209,7 +210,7 @@ async def _add_checkpoint(db, task: AgentTask, record: dict) -> None:
             live_id = await db.scalar(select(AgentCheckpoint.id).where(*live_scope).order_by(
                 AgentCheckpoint.created_at.desc(), AgentCheckpoint.id.desc()).limit(1))
         elif kind == "completed":
-            state = _compact_completed_checkpoint(state)
+            state = _compact_agent_checkpoint(state)
             await db.execute(delete(AgentCheckpoint).where(*live_scope))
     values = dict(
         iteration=record.get("iteration", 0),
@@ -253,7 +254,7 @@ def _write_node(db, task_id, node: AgentTreeNodeRecord, row, slice_id):
     row.tool_calls, row.tokens_used, row.duration_ms = node.tool_calls, node.tokens_used, node.duration_ms
     state = node.checkpoint_state
     if node.status == "completed" and node.agent_id != "orchestrator":
-        state = _compact_completed_checkpoint(state)
+        state = _compact_agent_checkpoint(state)
     row.checkpoint_state = _clean_pg_value(state)
 
 
@@ -333,6 +334,7 @@ async def sync_pipeline_state(
     session_factory: Callable, task_id: str, snapshot: AuditPipelineResult, *, checkpoint: dict | None = None
 ) -> None:
     """Synchronize an AuditPipelineResult phase snapshot into PostgreSQL tables."""
+    sampled_at = datetime.now(timezone.utc)
     async with session_factory() as db:
         task = await db.get(AgentTask, task_id, with_for_update=True)
         if task is None:
@@ -566,6 +568,13 @@ async def sync_pipeline_state(
         for node in snapshot.agent_nodes:
             aid = _clamp(node.agent_id, 50) or node.agent_id[:50]
             _write_node(db, task_id, node, existing_nodes.get(aid), slice_id_map.get(node.slice_id))
+            if node.agent_id == "orchestrator":
+                plan = task.audit_plan or {}
+                task.audit_plan = {
+                    **plan, "active_duration_ms": max(int(plan.get("active_duration_ms") or 0), int(node.duration_ms or 0)),
+                    # The active total includes this sample. Interpolate only time after it.
+                    "run_started_at": sampled_at.isoformat() if snapshot.status == "running" else plan.get("run_started_at"),
+                }
 
         # 6. Update AgentTask aggregates
         active_findings = [
@@ -760,18 +769,36 @@ async def load_resume_state(session_factory, task_id: str, checkpoint_id: str | 
                                    .order_by(*newest).limit(1))
         if root:
             state = json.loads(root.state_data)
-            scope.append(AgentCheckpoint.created_at > root.created_at)
         else:
             state = await _state_from_tables(db, task)
 
         # A crash may interrupt a slice after a tool write but before its phase/slice checkpoint.
         scope.append(AgentCheckpoint.agent_id != "orchestrator")
-        last_write = await db.scalar(select(AgentCheckpoint.checkpoint_metadata).where(
-            *scope, AgentCheckpoint.checkpoint_type == "write_result").order_by(*newest).limit(1))
-        if last_write and "blackboard" in last_write:
-            state["blackboard"] = last_write["blackboard"]
+        journal_scope = list(scope)
+        writes = select(AgentCheckpoint.checkpoint_metadata).where(*scope, AgentCheckpoint.checkpoint_type == "write_result")
+        if root:
+            after_root = AgentCheckpoint.created_at > root.created_at
+            writes = writes.where(after_root)
+            # A sibling's last live intent/turn can precede the root that omitted its conversation.
+            running = [aid for aid, n in state.get("nodes", {}).items()
+                       if aid != "orchestrator" and n.get("status", "running") == "running"
+                       and not (n.get("checkpoint_state") or {}).get("state")]
+            journal_scope.append(or_(after_root, AgentCheckpoint.agent_id.in_(running)))
+        deltas = []
+        history = await db.stream_scalars(writes.order_by(*newest))
+        try:
+            async for meta in history:
+                if meta and "blackboard" in meta:
+                    state["blackboard"] = meta["blackboard"]
+                    break
+                if meta and "blackboard_delta" in meta:
+                    deltas.append(meta["blackboard_delta"])
+        finally:
+            await history.close()
+        for delta in reversed(deltas):
+            apply_blackboard_delta(state["blackboard"], delta)
         ranked = select(AgentCheckpoint.id, func.row_number().over(
-            partition_by=AgentCheckpoint.agent_id, order_by=newest).label("rank")).where(*scope).subquery()
+            partition_by=AgentCheckpoint.agent_id, order_by=newest).label("rank")).where(*journal_scope).subquery()
         latest = await db.scalars(select(AgentCheckpoint).join(ranked, ranked.c.id == AgentCheckpoint.id)
                                   .where(ranked.c.rank == 1).order_by(AgentCheckpoint.created_at))
         budget = AuditTokenBudget(task.token_budget)
@@ -794,6 +821,11 @@ async def load_resume_state(session_factory, task_id: str, checkpoint_id: str | 
         for key, item in state.get("blackboard", {}).get("slices", {}).items():
             if item["status"] == "completed":
                 slice_checkpoints.pop(key, None)
+        root_node = state.get("nodes", {}).get("orchestrator")
+        if checkpoint_id is None and root_node is not None:
+            # A write result may have synchronized a newer duration than the last root checkpoint.
+            active = (task.audit_plan or {}).get("active_duration_ms") or 0
+            root_node["duration_ms"] = max(root_node.get("duration_ms") or 0, int(active))
         state["budget"] = budget.snapshot()
         return state
 
@@ -802,15 +834,18 @@ def _keep_committed_progress(selected: dict, latest: dict) -> dict:
     """Use the selected conversation where work is outstanding, keeping later writes and charges."""
     for aid, saved in selected.get("nodes", {}).items():
         current = latest["nodes"].get(aid)
-        ckpt = saved.get("checkpoint_state") or {}
-        if not current or ckpt.get("version") != 1 or not ckpt.get("state") or current["status"] == "completed":
+        key = saved.get("slice_id")
+        ckpt = selected.get("slice_checkpoints", {}).get(key) or saved.get("checkpoint_state") or {}
+        if (not current or ckpt.get("agent_id") != aid or ckpt.get("version") != 1 or not ckpt.get("state")
+                or current["status"] in {"completed", "superseded"}):
             continue
         # Never rewind across a completed tool call or an unresolved write intent.
-        current_state = current["checkpoint_state"].get("state", {})
-        if current["tool_calls"] > saved["tool_calls"] or current_state.get("in_flight_write"):
+        current_ckpt = latest["slice_checkpoints"].get(key) or current["checkpoint_state"]
+        current_state = current_ckpt.get("state", {})
+        if (current_ckpt.get("agent_id", aid) != aid or current["tool_calls"] > saved["tool_calls"]
+                or current_state.get("in_flight_write")):
             continue
         latest["nodes"][aid] = saved
-        key = saved.get("slice_id")
         if key in latest["slice_checkpoints"]:
             latest["slice_checkpoints"][key] = ckpt
     return latest
@@ -871,10 +906,16 @@ async def run_v2_task_worker(
                 return
             task.status = AgentTaskStatus.RUNNING
             task.current_phase = "baseline"
-            task.started_at = task.started_at or datetime.now(timezone.utc)
-            auto_retry_count = (task.audit_plan or {}).get("auto_retry_count", 0)
-            task.audit_plan = {**(task.audit_plan or {}), "worker_instance": worker_instance_id(),
-                               "auto_retry_count": auto_retry_count}
+            now = datetime.now(timezone.utc)
+            task.started_at = task.started_at or now
+            plan = task.audit_plan or {}
+            auto_retry_count = plan.get("auto_retry_count", 0)
+            active = plan.get("active_duration_ms")
+            if active is None and resume:
+                active = await db.scalar(select(AgentTreeNode.duration_ms).where(
+                    AgentTreeNode.task_id == task_id, AgentTreeNode.agent_id == "orchestrator"))
+            task.audit_plan = {**plan, "worker_instance": worker_instance_id(), "auto_retry_count": auto_retry_count,
+                               "run_started_at": now.isoformat(), "active_duration_ms": int(active or 0)}
             await db.commit()
 
             task_meta = {
@@ -1004,6 +1045,8 @@ async def run_v2_task_worker(
         state = await load_resume_state(session_factory, task_id)
         if state is not None:
             state.update(status="failed", error=str(exc) or type(exc).__name__)
+            state["nodes"] = {aid: AgentTreeNodeRecord.model_validate(n).orchestrator_checkpoint()
+                              for aid, n in state.get("nodes", {}).items()}
             await persist_checkpoint(session_factory, task_id, {
                 "agent_id": "orchestrator", "agent_name": "Audit orchestrator", "agent_type": "orchestrator",
                 "status": "failed", "checkpoint_type": "error", "checkpoint_name": "worker_error", "state_data": state,

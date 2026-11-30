@@ -379,6 +379,14 @@ async def test_sync_pipeline_state_workbench_endpoints_and_reports(api_env):
     # Task aggregates
     task = (await client.get(f"/api/v1/agent-tasks/{task_id}")).json()
     assert task["status"] == "completed"
+    assert task["active_duration_ms"] == 2500
+    # Older v2 records only have the cumulative root duration.
+    async with session_factory() as db:
+        stored = await db.get(AgentTask, task_id)
+        stored.audit_plan = None
+        await db.commit()
+    assert (await client.get(f"/api/v1/agent-tasks/{task_id}")).json()["active_duration_ms"] == 2500
+    assert (await client.get("/api/v1/agent-tasks/")).json()[0]["active_duration_ms"] == 2500
     assert task["findings_count"] == 1
     assert task["findings_rejected_fp"] == 1
     assert task["verified_count"] == 1
@@ -671,6 +679,7 @@ async def test_legacy_v1_readonly_compatibility(api_env):
     # Read endpoints all succeed cleanly on legacy v1 rows
     task = (await client.get(f"/api/v1/agent-tasks/{v1_task_id}")).json()
     assert task["engine_version"] == "v1"
+    assert task["active_duration_ms"] is task["run_started_at"] is None
 
     findings = (await client.get(f"/api/v1/agent-tasks/{v1_task_id}/findings")).json()
     assert len(findings) == 1 and findings[0]["verification_tier"] == "legacy_verified"
@@ -957,6 +966,10 @@ async def test_worker_resumes_pipeline_once_and_materializes_each_write(api_env,
     assert md.status_code == 200 and "standard / 定向深扫" in md.text
     old = await load_resume_state(factory, task_id, hunter_checkpoints[0])
     assert old["slice_checkpoints"]["main"]["state"]["tool_calls"] == 1
+    assert "review" in old["blackboard"]["function_summaries"]
+    meta = (await client.get(url + "/checkpoints/" + hunter_checkpoints[0])).json()["metadata"]
+    assert "blackboard" not in meta and "signals" not in meta["blackboard_delta"]
+    assert meta["blackboard_delta"]["function_summaries"] == old["blackboard"]["function_summaries"]
     latest = await load_resume_state(factory, task_id)
     assert latest["blackboard"]["slices"]["main"]["status"] == "completed" and not latest["slice_checkpoints"]
     for node in latest["nodes"].values():
@@ -988,6 +1001,120 @@ async def test_worker_resumes_pipeline_once_and_materializes_each_write(api_env,
     async with factory() as db:
         task = await db.get(AgentTask, task_id)
         assert task.tokens_used == 36 and task.slices_completed == 1 and task.security_score == 100
+
+
+async def test_running_sibling_and_ordered_blackboard_deltas_restore_at_historical_checkpoints(api_env, tmp_path):
+    from app.services.audit_engine import AuditPipelineConfig, run_standalone_audit
+    from test_pipeline import ScriptedLLM, submit, tool
+
+    client, factory = api_env["client"], api_env["session_factory"]
+    task_id = (await client.post("/api/v1/agent-tasks/", json={"project_id": api_env["project"].id})).json()["id"]
+    slices = {}
+    for key in ("slow", "fast"):
+        path = f"{key}.py"
+        (tmp_path / path).write_text(f"def {key}():\n    return 1\n")
+        slices[key] = AuditSlice(slice_id=key, title=key, priority="P1", slice_type="entrypoint_module",
+                                 target_files=[path], signal_ids=["0"] if key == "slow" else []).model_dump()
+    signals = {str(i): SastSignal(signal_id=str(i), tool_name="scanner", rule_id="review", severity="low",
+                                  file_path="slow.py", line_start=1, line_end=1, message="Observation. " * 150,
+                                  cluster_key="review").model_dump() for i in range(48)}
+    board = {"task_id": task_id, "slices": slices, "signals": signals}
+    config = AuditPipelineConfig(project_root=tmp_path, task_id=task_id, use_sandbox=False, max_concurrency=2,
+                                 resume_state={"blackboard": board, "architect_completed": True, "baseline_completed": True})
+    read_done, root_saved = asyncio.Event(), asyncio.Event()
+
+    async def script(system, task, turn, messages):
+        key = task["slice"]["slice_id"]
+        if key == "fast":
+            await asyncio.wait_for(read_done.wait(), 5)
+        elif turn == 0:
+            return [tool("read_code", file_path="slow.py", mode="lines")]
+        elif turn == 1:
+            read_done.set()
+            await asyncio.wait_for(root_saved.wait(), 5)
+            return [tool("blackboard_ops", action="update_signal_triage", signal_id="0", triage_status="skipped"),
+                    tool("blackboard_ops", action="record_function_summary", function_summary={
+                        "symbol_key": "slow", "file_path": "slow.py", "signature": "slow()", "taint_propagation": "None."})]
+        return [submit("slice_complete", slice_id=key, summary="Reviewed.")]
+
+    async def save(record):
+        await persist_checkpoint(factory, task_id, record)
+        if record["checkpoint_name"] == "slice:fast":
+            state = record["state_data"]
+            slow = next(n for n in state["nodes"].values() if n["slice_id"] == "slow")
+            assert slow["status"] == slow["checkpoint_state"]["status"] == "running"
+            assert not {"context", "state", "budget", "shared_artifacts"}.intersection(slow["checkpoint_state"])
+            assert "slow" not in state["slice_checkpoints"]
+            live = (await load_resume_state(factory, task_id))["slice_checkpoints"]["slow"]
+            assert live["state"]["tool_calls"] == 1 and "return 1" in live["context"]["messages"][-1]["content"]
+            root_saved.set()
+
+    result = await run_standalone_audit(config, ScriptedLLM(script), on_checkpoint=save)
+    assert result.status == "completed" and root_saved.is_set(), (result.error, result.warnings)
+    async with factory() as db:
+        writes = (await db.scalars(select(AgentCheckpoint).where(
+            AgentCheckpoint.task_id == task_id, AgentCheckpoint.checkpoint_type == "write_result",
+        ).order_by(AgentCheckpoint.created_at))).all()
+    triage, summary = [w for w in writes if "blackboard_delta" in w.checkpoint_metadata]
+    assert triage.checkpoint_metadata["blackboard_delta"]["signals"] == {"0": {"triage_status": "skipped"}}
+    assert set(summary.checkpoint_metadata["blackboard_delta"]) == {"function_summaries"}
+    for write in (triage, summary):
+        assert "blackboard" not in write.checkpoint_metadata
+        historical = (await load_resume_state(factory, task_id, write.id))["blackboard"]
+        assert historical["signals"]["0"]["triage_status"] == "skipped" and len(historical["signals"]) == 48
+        assert historical["slices"]["fast"]["status"] == "completed"
+        assert ("slow" in historical["function_summaries"]) == (write is summary)
+        compact_bytes = len((write.state_data + json.dumps(write.checkpoint_metadata)).encode())
+        full_bytes = len((write.state_data + json.dumps(historical)).encode())
+        assert compact_bytes < full_bytes * 0.15
+
+
+async def test_active_duration_across_worker_pause_resume_and_live_snapshots(api_env, tmp_path, monkeypatch):
+    from app.services.audit_engine import persistence
+    from app.services.audit_engine.agents import orchestrator
+
+    client, factory = api_env["client"], api_env["session_factory"]
+    task_id = (await client.post("/api/v1/agent-tasks/", json={"project_id": api_env["project"].id})).json()["id"]
+    url = f"/api/v1/agent-tasks/{task_id}"
+    clock = 1_700_000_000
+    samples = []
+
+    class Clock:
+        @staticmethod
+        def now(tz):
+            return datetime.fromtimestamp(clock, tz)
+
+    async def sample():
+        task = (await client.get(url)).json()
+        samples.append((task["active_duration_ms"], datetime.fromisoformat(task["run_started_at"]).timestamp()))
+
+    async def drive(self, resources, scratch):
+        nonlocal clock
+        await sample()
+        clock += 2
+        await self._save_orchestrator_checkpoint("phase", "sample")
+        await sample()
+        clock += 1
+        self.status = "completed" if self.config.resume_state else "cancelled"
+
+    monkeypatch.setattr(persistence, "datetime", Clock)
+    monkeypatch.setattr(orchestrator, "monotonic", lambda: clock)
+    monkeypatch.setattr(orchestrator.AuditOrchestrator, "_drive", drive)
+    monkeypatch.setattr(persistence.LLMFactory, "create_adapter", lambda config: AsyncMock())
+    loader = AsyncMock(return_value=tmp_path)
+    start = clock
+    await persistence.run_v2_task_worker(task_id, factory, workspace_loader=loader)
+    clock += 86_400
+    paused = (await client.get(url)).json()
+    assert paused["status"] == "cancelled" and paused["active_duration_ms"] == 3000
+    monkeypatch.setattr(agent_tasks, "_execute_agent_task", AsyncMock())
+    assert (await client.post(url + "/resume")).status_code == 200
+    resumed = clock
+    await persistence.run_v2_task_worker(task_id, factory, resume=True, workspace_loader=loader)
+    assert samples == [(0, start), (2000, start + 2), (3000, resumed), (5000, resumed + 2)]
+    done = (await client.get(url)).json()
+    assert done["status"] == "completed" and done["active_duration_ms"] == 6000
+    assert (await load_resume_state(factory, task_id))["nodes"]["orchestrator"]["duration_ms"] == 6000
 
 
 async def test_startup_recovery_marks_only_orphaned_running_v2_tasks(api_env, monkeypatch):

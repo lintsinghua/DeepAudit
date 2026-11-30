@@ -52,6 +52,7 @@ class CriticReview(ToolArgs):
     verdict: Literal["accepted", "downgraded", "rejected_fp"]
     confidence: float = Field(ge=0, le=1)
     calibrated_severity: NonEmpty | None = None
+    duplicate_of_finding_id: str | None = None
     reasoning: NonEmpty
     counter_evidence: list[dict[str, Any]] = Field(default_factory=list)
     attack_preconditions: str | list[str] | None = None
@@ -104,6 +105,7 @@ _SCHEMAS = {
     "critic": CriticSubmission,
     "verifier": VerifierSubmission,
 }
+_SEVERITY_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 # CandidateFinding is also the persisted record. Only these fields originate
 # with the hunter. Gate, review, verification and author metadata have other owners.
 _CANDIDATE_FIELDS = {
@@ -193,6 +195,16 @@ class SubmitArtifactTool(AuditTool[Submission]):
                     update=payload.model_dump(exclude={"finding_id"}, exclude_unset=True)
                 )
             await self.board.add_finding(finding)
+            if (isinstance(payload, CriticReview) and payload.verdict == "rejected_fp"
+                    and payload.duplicate_of_finding_id and payload.calibrated_severity):
+                retained = await self.board.get_finding(payload.duplicate_of_finding_id)
+                severity = payload.calibrated_severity.strip().lower()
+                if (retained and retained.critic_verdict != "rejected_fp"
+                        and retained.severity.lower() in _SEVERITY_RANK
+                        and _SEVERITY_RANK.get(severity, -1) > _SEVERITY_RANK[retained.severity.lower()]):
+                    retained.original_severity = retained.original_severity or retained.severity
+                    retained.severity = severity
+                    await self.board.add_finding(retained)
         return _submitted(args.artifact_type, payload.model_dump(exclude_unset=True))
 
     async def _candidate(self, payload: FindingInput) -> ToolExecutionResult:
@@ -236,6 +248,7 @@ class SubmitArtifactTool(AuditTool[Submission]):
                 stored = await self.board.add_finding(finding)
             except ValueError as exc:
                 return ToolExecutionResult.failure("finding_conflict", str(exc))
+            possible_duplicate = await self.board.possible_duplicate_of(stored)
         return _submitted(
             "candidate_finding",
             {
@@ -244,6 +257,7 @@ class SubmitArtifactTool(AuditTool[Submission]):
                 "severity": stored.severity,
                 "slice_id": stored.slice_id,
                 "hard_gate_passed": stored.hard_gate_passed,
+                **({"possible_duplicate_of": possible_duplicate} if possible_duplicate else {}),
             },
         )
 

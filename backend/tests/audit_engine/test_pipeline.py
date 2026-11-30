@@ -483,14 +483,14 @@ async def test_full_repository_with_optional_slice_cap_and_bounded_workers(tmp_p
     with CodeIndex(tmp_path) as index:
         index.build()
         slices = RiskWeightedSlicer().plan(index, [])
-        assert len(slices) == 40 and all(s.status == "pending" for s in slices)
+        assert len(slices) == 50 and all(s.status == "pending" for s in slices)
         for profile in ("quick", "standard", "deep"):
             assert RiskWeightedSlicer(profile).plan(index, []) == slices
         capped = RiskWeightedSlicer(max_slices=4).plan(index, [])
         assert [s.slice_id for s in capped] == [s.slice_id for s in slices]
-        assert [s.status for s in capped] == ["pending"] * 4 + ["skipped_budget"] * 36
+        assert [s.status for s in capped] == ["pending"] * 4 + ["skipped_budget"] * 46
         files = [p for s in slices for p in s.target_files]
-        assert len(set(files)) == len(files) == 500 and all(len(s.target_files) <= 15 for s in slices)
+        assert len(set(files)) == len(files) == 500 and all(len(s.target_files) == 10 for s in slices)
 
     active, peak = 0, 0
     two_running = asyncio.Event()
@@ -520,7 +520,7 @@ async def test_full_repository_with_optional_slice_cap_and_bounded_workers(tmp_p
         ScriptedLLM(script),
     )
     assert peak == 2 and active == 0
-    assert result.status == "completed" and result.coverage.slices_completed == 40
+    assert result.status == "completed" and result.coverage.slices_completed == 50
     assert result.coverage.slices_skipped_budget == 0
 
 
@@ -776,7 +776,8 @@ async def test_custom_taint_and_bounded_variant_expansion(tmp_path, resources, m
     assert spec.sinks[0].name == "run_report_query"
     assert custom_scan.await_count == 2
     variants = [s for s in result.slices if s.slice_type == "variant_expansion"]
-    assert [s.status for s in variants] == ["completed"] * 3
+    assert [s.status for s in variants] == ["completed"] * 4
+    assert sorted(len(s.target_files) for s in variants) == [5, 10, 10, 10]
     assert len({p for s in variants for p in s.target_files}) == 35
     assert result.coverage.signals_total == 37
     (first_owner,) = [s for s in variants if "item_0.py" in s.target_files]
@@ -784,7 +785,7 @@ async def test_custom_taint_and_bounded_variant_expansion(tmp_path, resources, m
     for node in result.agent_nodes:
         if node.depth == 2:
             assert node.parent_agent_id == result.slices[0].assigned_agent_id
-    assert sum(n.depth == 2 for n in result.agent_nodes) == 3
+    assert sum(n.depth == 2 for n in result.agent_nodes) == len(variants)
 
 
 async def test_cancellation_after_slice_write_preserves_completion(resources, monkeypatch):
@@ -928,7 +929,7 @@ async def test_resume_interrupted_hunt_keeps_completed_slices_reviews_and_score(
         ckpt = record["state_data"]
         if record["agent_id"] == "orchestrator":
             for node in ckpt["nodes"].values():
-                if node["status"] == "completed":
+                if node["status"] == "completed" or node["slice_id"]:
                     assert "context" not in node["checkpoint_state"]
         elif record["checkpoint_type"] == "completed":
             assert not {"context", "state", "budget", "shared_artifacts"}.intersection(ckpt)
@@ -959,6 +960,32 @@ async def test_resume_interrupted_hunt_keeps_completed_slices_reviews_and_score(
     assert len(resources) == 3 and all(not box.commands for box in resources[1:])
 
 
+async def test_resumed_successors_supersede_only_fully_covered_attempts(resources):
+    nodes = {}
+    for aid, role, status, slice_id, ids in [
+        ("old-hunt", "hunter", "budget_exhausted", "reports", []),
+        ("other-hunt", "hunter", "failed", "unrelated", []),
+        ("old-critic", "critic", "max_iterations", None, ["department", "safe-id"]),
+        ("unfinished-critic", "critic", "failed", None, ["department", "outstanding"]),
+        ("old-verifier", "verifier", "cancelled", None, ["department"]),
+        ("other-verifier", "verifier", "failed", None, ["safe-id"]),
+    ]:
+        nodes[aid] = dict(agent_id=aid, name=aid, role=role, status=status, slice_id=slice_id,
+                          parent_agent_id="orchestrator", checkpoint_state={"finding_ids": ids})
+    config = AuditPipelineConfig(project_root=FIXTURE, task_id="retry", max_concurrency=1,
+                                 resume_state={"blackboard": {"task_id": "retry"}, "nodes": nodes})
+    sync = AsyncMock()
+    result = await run_standalone_audit(config, ScriptedLLM(golden_script), on_state_sync=sync)
+    assert result.status == "completed"
+    statuses = {n.agent_id: n.status for n in result.agent_nodes}
+    assert all(statuses[aid] == "superseded" for aid in ("old-hunt", "old-critic", "old-verifier"))
+    assert all(statuses[aid] == "failed" for aid in ("other-hunt", "unfinished-critic", "other-verifier"))
+    critic_states = [call.args[0] for call in sync.await_args_list if call.args[0].phase == "critic"]
+    assert [next(n for n in s.agent_nodes if n.agent_id == "old-critic").status for s in critic_states] == [
+        "max_iterations", "superseded",
+    ]
+
+
 async def test_sandbox_start_failure_uses_index_only(resources, monkeypatch):
     monkeypatch.setattr(
         ScanSandbox, "start", AsyncMock(side_effect=DockerException("daemon offline"))
@@ -984,14 +1011,20 @@ async def test_sandbox_start_failure_uses_index_only(resources, monkeypatch):
 
 def test_candidate_test_files_rank_stem_then_module_and_limit_results():
     tests = [PurePosixPath(path) for path in (
-        "services/auth/session.test.ts", "tests/test_session.py", "tests/test_session_expiry.py",
+        "services/auth/session.test.js", "tests/test_session.py", "tests/test_session_expiry.py",
         "tests/auth/test_permissions.py", "tests/test_auth.py", "tests/unrelated/test_images.py",
         "services/auth/tests/test_lifetime.py",
     )]
     matches = orchestrator._candidate_test_files("services/auth/session.ts", tests)
-    assert matches[:3] == ["services/auth/session.test.ts", "tests/test_session.py", "tests/test_session_expiry.py"]
+    assert matches[:3] == ["services/auth/session.test.js", "tests/test_session.py", "tests/test_session_expiry.py"]
     assert len(matches) == 5 and "tests/unrelated/test_images.py" not in matches
     assert orchestrator._candidate_test_files("storage/parser.py", tests) == []
+    rejected = ["services/auth/session.test" + suffix for suffix in (".tsx", ".ts", ".jsx", ".java")]
+    rejected += ["components/debug/session.test.js", "components/debug/SessionTest.js",
+                 "services/auth/session.py", "tests_fixtures/auth/session.js", "services/auth/session.test.fixture.js"]
+    assert orchestrator._candidate_test_files("services/auth/session.ts", list(map(PurePosixPath, rejected))) == []
+    for path in ("tests/session.cjs", "services/auth/session.spec.mjs"):
+        assert orchestrator._candidate_test_files("services/auth/session.ts", [PurePosixPath(path)]) == [path]
 
 
 async def test_legacy_pending_hunter_submission_resumes_once_with_the_same_agent(tmp_path):
