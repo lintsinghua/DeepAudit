@@ -3,7 +3,7 @@
 import json
 import re
 from pathlib import PurePosixPath
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import Field
 
@@ -12,18 +12,24 @@ from ..intelligence._detection import TEST_PATH
 from ..intelligence.search import workspace_path
 from ..runtime import ContextManager, ToolExecutionResult
 from ..runtime.context import ArtifactPage
+from ..runtime.tool_protocol import BaseAuditTool
 from ..tools import AuditToolContext, build_tools_for_role
 from ..tools._base import NonEmpty, ToolArgs
-from ..tools.blackboard import BlackboardArgs, BlackboardOpsTool, ReadArtifactArgs, ReadArtifactTool
+from ..tools.blackboard import (
+    ArchitectBlackboardArgs, BlackboardOpsTool, HunterBlackboardArgs,
+    ReadArtifactArgs, ReadArtifactTool, ReadBlackboardArgs,
+)
 from ..tools.sandbox import SandboxExecArgs, SandboxExecTool
 from ..tools.submissions import (
     CriticReview,
     FindingInput,
+    HunterSubmission,
     SliceComplete,
     Submission,
     SubmitArtifactTool,
     VerificationRecord,
     VerifierSubmission,
+    authored_custom_signal_ids,
 )
 
 
@@ -143,6 +149,16 @@ class _RegressionTest(SandboxExecTool):
         return result
 
 
+async def _can_triage(ctx: AuditToolContext, slice_: AuditSlice, signal_ids: set[str]) -> bool:
+    extra = signal_ids.difference(slice_.signal_ids)
+    if not extra:
+        return True
+    snapshot = await ctx.blackboard.to_snapshot()
+    target_files = set(slice_.target_files)
+    return all(snapshot["signals"].get(sid, {}).get("file_path") in target_files
+               for sid in extra - authored_custom_signal_ids(snapshot, ctx.agent_id))
+
+
 class _AssignedSubmission(SubmitArtifactTool):
     def __init__(self, ctx, slice_, finding_ids, regression):
         super().__init__(ctx)
@@ -210,9 +226,9 @@ class _AssignedSubmission(SubmitArtifactTool):
                         "incomplete_chain",
                         "Order the cited hops from the external source to the sink.",
                     )
-            elif any(t.signal_id not in self.slice.signal_ids for t in payload.triaged_signals):
+            elif not await _can_triage(self.ctx, self.slice, {t.signal_id for t in payload.triaged_signals}):
                 return ToolExecutionResult.failure(
-                    "wrong_signal", "Triage only your assigned signals."
+                    "wrong_signal", "Triage assigned signals, signals in your target files, or signals from your custom rules."
                 )
         if isinstance(payload, (CriticReview, VerificationRecord)):
             if payload.finding_id not in self.remaining:
@@ -253,25 +269,57 @@ class _AssignedSubmission(SubmitArtifactTool):
         return await super().execute(args)
 
 
+class _HunterSubmissionTool(BaseAuditTool):
+    read_only = False
+    artifact_type: Literal["candidate_finding", "slice_complete"]
+
+    def __init__(self, submission: _AssignedSubmission):
+        self.submission = submission
+
+    async def execute(self, args: FindingInput | SliceComplete) -> ToolExecutionResult:
+        return await self.submission.execute(HunterSubmission(artifact_type=self.artifact_type, payload=args))
+
+
+class _SubmitCandidateFinding(_HunterSubmissionTool):
+    name = "submit_candidate_finding"
+    description = "Record one candidate finding with its ordered source evidence for the assigned slice."
+    args_model = FindingInput
+    artifact_type = "candidate_finding"
+
+
+class _CompleteSlice(_HunterSubmissionTool):
+    name = "complete_slice"
+    description = "Finish the assigned slice with a summary and signal triage."
+    args_model = SliceComplete
+    artifact_type = "slice_complete"
+
+
 class _AssignedBlackboard(BlackboardOpsTool):
     def __init__(self, ctx, slice_):
         super().__init__(ctx)
         self.slice = slice_
+        self.args_model = {
+            "architect": ArchitectBlackboardArgs, "hunter": HunterBlackboardArgs,
+            "critic": ReadBlackboardArgs, "verifier": ReadBlackboardArgs,
+        }[ctx.role]
+        self.allowed_actions = get_args(self.args_model.model_fields["action"].annotation)
+        self.description = "Access the shared audit blackboard. Allowed actions: " + ", ".join(self.allowed_actions) + "."
+        self.read_only = ctx.role in {"critic", "verifier"}
 
-    async def execute(self, args: BlackboardArgs) -> ToolExecutionResult:
-        if args.action in {"read_digest", "get_function_summary"}:
-            return await super().execute(args)
-        if self.ctx.role == "architect" and args.action in {"record_defense", "record_taint_spec"}:
-            return await super().execute(args)
-        if self.slice and (
-            args.action == "record_function_summary"
-            or args.action == "update_signal_triage"
-            and args.signal_id in self.slice.signal_ids
+    async def execute(self, args: ReadBlackboardArgs) -> ToolExecutionResult:
+        if args.action not in self.allowed_actions:
+            return ToolExecutionResult.failure(
+                "outside_assignment", f"Allowed actions for {self.ctx.role}: {', '.join(self.allowed_actions)}."
+            )
+        if args.action == "record_function_summary" and self.slice is None:
+            return ToolExecutionResult.failure("outside_assignment", "A function summary requires an assigned slice.")
+        if args.action == "update_signal_triage" and (
+            self.slice is None or not await _can_triage(self.ctx, self.slice, {args.signal_id})
         ):
-            return await super().execute(args)
-        return ToolExecutionResult.failure(
-            "outside_assignment", "This write is outside your assignment."
-        )
+            return ToolExecutionResult.failure(
+                "outside_assignment", "Triage assigned signals, signals in your target files, or signals from your custom rules."
+            )
+        return await super().execute(args)
 
 
 def assignment_tools(
@@ -292,8 +340,13 @@ def assignment_tools(
         tools["code_search"].args_model = _IndexSearch
         tools.pop("ast_search", None)
         tools.pop("run_custom_rule", None)
-    if "blackboard_ops" in tools:
-        tools["blackboard_ops"] = _AssignedBlackboard(ctx, slice_)
+    tools["blackboard_ops"] = _AssignedBlackboard(ctx, slice_)
     tools["read_artifact"] = _ArtifactReader(ctx, context)
-    tools["submit_artifact"] = _AssignedSubmission(ctx, slice_, finding_ids, regression)
+    submission = _AssignedSubmission(ctx, slice_, finding_ids, regression)
+    if ctx.role == "hunter":
+        del tools["submit_artifact"]
+        tools["submit_candidate_finding"] = _SubmitCandidateFinding(submission)
+        tools["complete_slice"] = _CompleteSlice(submission)
+    else:
+        tools["submit_artifact"] = submission
     return tools.values()

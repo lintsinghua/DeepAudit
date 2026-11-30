@@ -303,7 +303,7 @@ def test_v2_records_and_task_scoped_agent_ids(database):
             "v2",
             EngineMode.STANDARD,
             AuditProfile.STANDARD,
-            4,
+            6,
         )
         assert task.progress_percentage == 0.0
         assert (

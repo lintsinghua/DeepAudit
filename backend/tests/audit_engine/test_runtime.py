@@ -76,6 +76,23 @@ def assert_paired(history):
     assert not expected
 
 
+@pytest.mark.parametrize(("limit", "remaining"), [(3, None), (4, 2), (7, 2), (8, 3)])
+async def test_terminal_submission_notice_leaves_the_expected_turns(limit, remaining):
+    assert config().max_iterations == 50 and config().timeout_seconds == 1800
+    service = ScriptedService(*(turn(call(str(i), arguments=json.dumps({"value": i}))) for i in range(limit)))
+    lookup = Tool("lookup", AsyncMock(return_value=ToolExecutionResult(content="source")))
+    runner = AgentRunner(config(max_iterations=limit, require_terminal_tool=True),
+                         LLMGateway(service), TaskEventBus("t"), [lookup])
+    assert (await runner.run("Review source")).status == "max_iterations"
+    notices = [(i, messages[-1]["content"]) for i, (messages, _) in enumerate(service.requests)
+               if messages[-1]["content"].startswith("[SYSTEM NOTICE]")]
+    if remaining is None:
+        assert not notices
+    else:
+        (i, notice), = notices
+        assert i == limit - remaining and f"Only {remaining} iterations remain" in notice
+
+
 async def test_parallel_reads_bound_wall_time_and_preserve_write_order():
     log, intervals = [], []
     active = peak = 0
@@ -381,6 +398,46 @@ async def test_interrupted_write_is_never_replayed():
     recovered = await run.resume_from_checkpoint(result.checkpoint)
     assert recovered.status == "failed" and "unconfirmed" in recovered.error
     tool.execute.assert_awaited_once()
+
+
+async def test_stalled_hunter_resume_resets_repeats_and_names_the_terminal_tool():
+    lookup = Tool("lookup", AsyncMock(return_value=ToolExecutionResult(content="read")))
+    finish = Tool("complete_slice", AsyncMock(return_value=ToolExecutionResult(content="reviewed", terminal=True)))
+    service = ScriptedService(*(turn(call(str(i))) for i in range(3)), turn(call("done", "complete_slice")))
+    saved = []
+    async def checkpoint(value):
+        saved.append(value)
+    runner = AgentRunner(config(role="hunter", require_terminal_tool=True), LLMGateway(service),
+                         TaskEventBus("t"), [lookup, finish], on_checkpoint=checkpoint)
+    stalled = await runner.run("review")
+    assert stalled.status == "failed" and stalled.checkpoint["state"]["repeats"] == 3
+    saved.clear()
+    done = await runner.resume_from_checkpoint(stalled.checkpoint)
+    assert saved[0]["state"]["repeats"] == 0 and saved[0]["state"]["last_signature"] == ""
+    prompt = service.requests[-1][0][-1]
+    assert prompt["role"] == "user" and "stalled" in prompt["content"] and "complete_slice" in prompt["content"]
+    assert done.status == "completed" and finish.execute.await_count == 1
+
+
+async def test_scoped_runner_ledger_merges_settled_call_ids_in_either_order():
+    from app.services.audit_engine.agents.budget import AuditTokenBudget
+    from app.services.audit_engine.runtime.gateway import TokenTotals
+
+    budget = AuditTokenBudget(2000)
+    a, _ = budget.reserve("a", 10, 20)
+    b, _ = budget.reserve("b", 10, 20)
+    root = budget.snapshot()
+    budget.settle(a, TokenTotals(prompt_tokens=10, completion_tokens=3, cost_usd=0.05))
+    budget.settle(b, TokenTotals(prompt_tokens=10, completion_tokens=2, cost_usd=0.02))
+    runner = AgentRunner(config(), LLMGateway(ScriptedService(), budget), TaskEventBus("t"))
+    scoped = runner.checkpoint["budget"]
+    assert set(scoped["calls"]) == {a} and set(budget.snapshot()["calls"]) == {a, b}
+    for ledgers in ((root, scoped), (scoped, root)):
+        restored = AuditTokenBudget(2000)
+        for ledger in (*ledgers, budget.snapshot("b"), scoped):
+            restored.restore(ledger)
+        assert restored.usage == budget.usage and restored.usage.total_tokens == 25
+        assert restored.usage_for("a").cost_usd == 0.05
 
 
 async def test_deadline_also_cancels_a_blocked_event_sink():

@@ -161,7 +161,7 @@ class _Session:
         async with asyncio.timeout(self.timeout):
             try:
                 path = await checked_search_path(sandbox, path)
-            except ValueError:
+            except (FileNotFoundError, ValueError):
                 return False
             document = await sandbox.exec(
                 ["cat", "--", path], max_output_bytes=MAX_FILE_BYTES, timeout=self.timeout

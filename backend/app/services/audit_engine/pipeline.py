@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, DirectoryPath, Field
+from pydantic import BaseModel, ConfigDict, DirectoryPath, Field, field_validator
 
 from app.services.llm import LLMService
 
@@ -28,19 +28,43 @@ class AuditPipelineConfig(BaseModel):
     task_dir: Path | None = Field(
         None, description="Optional task-owned directory for retained tool artifacts."
     )
-    audit_profile: Literal["quick", "standard", "deep"] = "standard"
+    audit_profile: Literal["quick", "standard", "deep"] = "deep"
     engine_mode: Literal["standard", "deep_joern", "deep_codeql"] = "standard"
+    exclude_patterns: list[str] = Field(default_factory=list)
+    target_files: list[str] | None = None
+    target_vulnerabilities: list[str] | None = None
     use_sandbox: bool = True
     enable_verifier: bool = True
     verification_level: Literal["static", "sandbox"] = "sandbox"
-    max_concurrency: int = Field(4, ge=1)
+    max_concurrency: int = Field(6, ge=1, le=16)
     token_budget: int | None = Field(None, ge=0)
-    timeout_seconds: float = Field(1800, gt=0, allow_inf_nan=False)
-    agent_timeout_seconds: float = Field(300, gt=0, allow_inf_nan=False)
+    timeout_seconds: float | None = Field(None, gt=0, allow_inf_nan=False)
+    agent_timeout_seconds: float = Field(1800, gt=0, allow_inf_nan=False)
     resume_state: dict | None = None
     max_auto_retries: int = Field(1, ge=0, le=3)
     raise_on_error: bool = False
     automatic_resume: bool = False
+
+    @field_validator("timeout_seconds", mode="before")
+    @classmethod
+    def unlimited_timeout(cls, value):
+        if isinstance(value, str):
+            value = float(value)
+        return None if value == 0 else value
+
+    @field_validator("target_files")
+    @classmethod
+    def empty_selection_is_full_repo(cls, value):
+        return value or None
+
+
+def _compact_completed_checkpoint(ckpt: dict) -> dict:
+    return {
+        "version": ckpt.get("version", 1), "task_id": ckpt.get("task_id"),
+        "agent_id": ckpt.get("agent_id"), "role": ckpt.get("role"), "status": "completed",
+        "slice_id": ckpt.get("slice_id"), "finding_ids": ckpt.get("finding_ids", []),
+        "auto_retry_count": ckpt.get("auto_retry_count", 0),
+    }
 
 
 class AgentTreeNodeRecord(BaseModel):

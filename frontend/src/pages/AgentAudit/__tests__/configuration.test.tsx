@@ -9,7 +9,7 @@ vi.mock("@/shared/config/database", () => ({ api: { getProjects: vi.fn(), getPro
 afterEach(cleanup);
 
 describe("v2 task configuration", () => {
-  it("uses project branch defaults and preserves validated scope, profile and budget values", async () => {
+  it("defaults to an unlimited deep scan and preserves the selected branch, engine and scope", async () => {
     vi.mocked(api.getProjects).mockResolvedValue([{
       id: "project", name: "Example", source_type: "repository", default_branch: "main", owner_id: "owner",
       repository_url: "https://example.test/project", programming_languages: "TypeScript", is_active: true, created_at: "", updated_at: "",
@@ -21,23 +21,24 @@ describe("v2 task configuration", () => {
     </MemoryRouter>);
     const user = userEvent.setup();
     expect(await screen.findByRole("radio", { name: /标准引擎/ })).toBeChecked();
-    expect(screen.getByRole("radio", { name: "平衡整仓" })).toBeChecked();
-    expect(screen.getByLabelText("最大并发数")).toHaveValue(4);
+    expect(screen.queryByText("审计档位")).toBeNull();
+    expect(screen.getByText("默认整仓库深度扫描（含变体扩扫）；Token 预算与超时填 0 表示不限")).toBeVisible();
+    const concurrency = screen.getByLabelText("最大并发数");
+    expect(concurrency).toHaveValue(6);
+    expect(concurrency).toHaveAttribute("min", "1");
+    expect(concurrency).toHaveAttribute("max", "16");
     const budget = screen.getByLabelText("Token 预算");
-    expect(budget).toHaveValue(15000000);
+    expect(budget).toHaveValue(0);
     expect(budget).toHaveAttribute("min", "0");
-    expect(screen.getByLabelText("最大并发数")).toHaveAttribute("min", "1");
-    expect(screen.getByLabelText("超时（秒）")).toHaveAttribute("min", "1");
-    await user.click(screen.getByRole("radio", { name: /深度全量切片/ }));
-    expect(budget).toHaveValue(30000000);
+    const timeout = screen.getByLabelText("超时（秒）");
+    expect(timeout).toHaveValue(0);
+    expect(timeout).toHaveAttribute("min", "0");
+    expect(timeout).toBeValid();
     await screen.findByRole("option", { name: "Example" });
     await user.selectOptions(screen.getByLabelText("项目"), "project");
     await screen.findByText("release");
     await user.click(screen.getByRole("radio", { name: /CodeQL/ }));
     expect(screen.getByRole("link", { name: /许可条款/ })).toBeVisible();
-    await user.click(screen.getByRole("radio", { name: "快速高危优先" }));
-    expect(budget).toHaveValue(5000000);
-    fireEvent.change(budget, { target: { value: "0" } });
     expect(budget).toBeValid();
     await user.click(screen.getByText("任务信息与审计范围"));
     fireEvent.change(screen.getByLabelText("目标文件（每行一路径）"), { target: { value: "src/a,b.ts\nsrc/b.ts\nsrc/b.ts" } });
@@ -46,7 +47,7 @@ describe("v2 task configuration", () => {
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
     expect(save.mock.calls[0][0]).toEqual({
       project_id: "project", name: "Example 白盒审计", description: undefined, branch_name: "release",
-      engine_mode: "deep_codeql", audit_profile: "quick", max_concurrency: 4, token_budget: 0, timeout_seconds: 1800,
+      engine_mode: "deep_codeql", max_concurrency: 6, token_budget: 0, timeout_seconds: 0,
       target_files: ["src/a,b.ts", "src/b.ts"], target_vulnerabilities: ["weak_crypto"],
       exclude_patterns: ["node_modules/**", ".git/**", "dist/**", "build/**", "*.log"],
     });

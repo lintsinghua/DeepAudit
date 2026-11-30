@@ -25,9 +25,9 @@ class AgentConfig(BaseModel):
     role: ModelRole
     name: str
     system_prompt: str
-    max_iterations: int = Field(20, ge=1)
+    max_iterations: int = Field(50, ge=1)
     max_tool_concurrency: int = Field(6, ge=1)
-    timeout_seconds: float = Field(300, gt=0)
+    timeout_seconds: float = Field(1800, gt=0)
     stall_limit: int = Field(3, ge=1)
     require_terminal_tool: bool = False
     temperature: float | None = None
@@ -110,6 +110,7 @@ class AgentRunner:
         self.phase = phase
         self._on_checkpoint = on_checkpoint
         self._tools = {}
+        self._pending_tools: dict[tuple[str, str], BaseAuditTool] = {}
         for tool in tools:
             if tool.name in self._tools:
                 raise ValueError(f"Duplicate tool name: {tool.name}")
@@ -127,7 +128,7 @@ class AgentRunner:
         return {"version": 1, "task_id": self.config.task_id, "agent_id": self.config.agent_id,
                 "role": self.config.role.value, "status": self._status, "state": state,
                 "context": self.context.snapshot() if self.context is not None else None,
-                "budget": self.gateway.budget.snapshot()}
+                "budget": self.gateway.budget.snapshot(agent_id=self.config.agent_id)}
 
     async def _save(self):
         if self._on_checkpoint is not None:
@@ -141,7 +142,8 @@ class AgentRunner:
 
     async def resume_from_checkpoint(self, checkpoint: dict, *, cancel_event: asyncio.Event | None = None,
                                      allow_cap_increase: bool = False, wrap_up: bool = False,
-                                     skip_interrupted_write: bool = False
+                                     skip_interrupted_write: bool = False,
+                                     pending_tools: Iterable[BaseAuditTool] = (),
                                      ) -> AgentRunResult:
         if self._started is not None:
             raise RuntimeError("Agent is already running")
@@ -154,6 +156,10 @@ class AgentRunner:
         self.context.restore(checkpoint["context"])
         self.gateway.budget.restore(checkpoint["budget"], allow_cap_increase=allow_cap_increase)
         state = self._state
+        stalled = state.repeats >= self.config.stall_limit or "stalled" in (state.error or "").lower()
+        truncated = "length" in (state.error or "").lower()
+        state.repeats = 0
+        state.last_signature = ""
         if skip_interrupted_write and state.in_flight_write and state.pending:
             call = state.pending[0]
             if call["id"] == state.in_flight_write:
@@ -162,10 +168,25 @@ class AgentRunner:
                     preserve=True)
                 state.pending.pop(0)
                 state.in_flight_write = None
-        if wrap_up and not state.pending:
+        # Retired tool declarations may finish calls already journaled by an older worker.
+        # Only those call IDs can use them. New model turns see the current schemas.
+        self._pending_tools = {
+            (call["id"], tool.name): tool for tool in pending_tools for call in state.pending
+            if call["function"]["name"] == tool.name
+        }
+        if stalled and not state.pending:
+            self.context.messages.append({"role": "user", "content":
+                "Your previous attempt stalled on repeated identical tool calls. Do NOT repeat the same "
+                "tool call or arguments. Inspect the validation errors carefully, change your arguments "
+                f"or tool, or finish your assignment by calling {self._terminal_tool}."})
+        elif truncated and not state.pending:
+            self.context.messages.append({"role": "user", "content":
+                "Your previous response exceeded the single-turn output token limit and was truncated. "
+                f"Keep your reasoning brief and emit ONE concise tool call now (e.g. call {self._terminal_tool})."})
+        elif wrap_up and not state.pending:
             state.wrap_up_sent = True
             self.context.messages.append({"role": "user", "content":
-                "Submit your required artifact immediately using the evidence already gathered."})
+                f"Call {self._terminal_tool} now using the evidence already gathered."})
         return await self.run(cancel_event=cancel_event)
 
     async def run(self, initial_task_msg: str = "", *, cancel_event: asyncio.Event | None = None) -> AgentRunResult:
@@ -237,10 +258,16 @@ class AgentRunner:
             cancellation.cancel()
             await asyncio.gather(work, cancellation, return_exceptions=True)
 
+    @property
+    def _terminal_tool(self) -> str:
+        return "complete_slice" if "complete_slice" in self._tools else "submit_artifact"
+
     def _read_only(self, call: dict) -> bool:
         name = call["function"]["name"]
         tool = self._tools.get(name)
-        return name not in {"submit_artifact", "sandbox_exec", "sandbox_http"} and (tool is None or tool.read_only)
+        return name not in {
+            "submit_artifact", "submit_candidate_finding", "complete_slice", "sandbox_exec", "sandbox_http",
+        } and (tool is None or tool.read_only)
 
     def _signature(self, calls: list[dict]) -> str:
         batch = []
@@ -262,6 +289,7 @@ class AgentRunner:
         await self._emit("agent_start", self.config.name)
         state = self._state
         schemas = [self._tools[name].to_openai_schema() for name in sorted(self._tools)]
+        wrap_up_turns = 3 if self.config.max_iterations >= 8 else 2
         while True:
             if cancel.is_set():
                 return "cancelled"
@@ -281,7 +309,7 @@ class AgentRunner:
             if (
                 self.config.require_terminal_tool
                 and self.config.max_iterations >= 4
-                and state.iterations == self.config.max_iterations - 2
+                and state.iterations == self.config.max_iterations - wrap_up_turns
                 and not state.wrap_up_sent
             ):
                 state.wrap_up_sent = True
@@ -289,9 +317,9 @@ class AgentRunner:
                     {
                         "role": "user",
                         "content": (
-                            "[SYSTEM NOTICE] Only 2 iterations remain for this agent. "
-                            "Stop broad exploration and call submit_artifact with your final "
-                            "structured result immediately."
+                            f"[SYSTEM NOTICE] Only {wrap_up_turns} iterations remain for this agent. "
+                            f"Finish any outstanding submissions and call {self._terminal_tool} "
+                            "with your required terminal result."
                         ),
                     }
                 )
@@ -375,7 +403,7 @@ class AgentRunner:
                         "role": "user",
                         "content": (
                             "Continue using tools and complete your assignment by calling "
-                            "submit_artifact with the required structured payload."
+                            f"{self._terminal_tool} with the required structured payload."
                         ),
                     }
                 )
@@ -386,7 +414,7 @@ class AgentRunner:
 
     async def _execute(self, call: dict) -> tuple[ToolExecutionResult, int]:
         fn = call["function"]
-        tool = self._tools.get(fn["name"])
+        tool = self._tools.get(fn["name"]) or self._pending_tools.pop((call["id"], fn["name"]), None)
         started = monotonic()
         if tool is None:
             return (
@@ -442,7 +470,7 @@ class AgentRunner:
             content = (
                 f"{content}\n\n[SYSTEM WARNING: Identical tool call repeated ({state.repeats}/"
                 f"{self.config.stall_limit}). Repeating the same arguments again will abort this agent. "
-                "Change your arguments, fix any validation error above, or call submit_artifact.]"
+                f"Change your arguments, fix any validation error above, or call {self._terminal_tool}.]"
             )
         await self.context.append_tool_result(name, call["id"], content,
                                               preserve=not self._read_only(call) or artifact is not None or note is not None)

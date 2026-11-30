@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 from dataclasses import asdict
 from pathlib import PurePosixPath
 
@@ -20,9 +21,10 @@ NAV_ACTIONS = {"goto_definition", "find_references", "find_implementations", "ca
 class CodeIntelligenceService:
     """Index reads are synchronous. Sandbox searches, navigation and shutdown are asynchronous."""
 
-    def __init__(self, index: CodeIndex, sandbox: SandboxProtocol, *, lsp: LSPBridge | None = None):
+    def __init__(self, index: CodeIndex, sandbox: SandboxProtocol, *, lsp: LSPBridge | None = None,
+                 exclude_patterns: Collection[str] = ()):
         self.index = index
-        self.search = SandboxSearchEngine(sandbox)
+        self.search = SandboxSearchEngine(sandbox, exclude_patterns)
         languages = index.get_repo_map().languages
         ranked = sorted(languages, key=lambda lang: (-languages[lang], lang))
         self.lsp = lsp or LSPBridge(sandbox, primary_languages=ranked)

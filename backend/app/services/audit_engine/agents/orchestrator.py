@@ -2,13 +2,15 @@
 
 import asyncio
 import json
+import posixpath
+import re
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Iterable
 from contextlib import AsyncExitStack
 from copy import deepcopy
 from dataclasses import asdict
 from itertools import chain, islice
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from time import monotonic
 from typing import Literal
@@ -19,7 +21,9 @@ from app.services.llm import LLMService
 from app.utils.async_utils import prepare_in_thread
 
 from ..blackboard import AuditBlackboard, AuditSlice, CustomTaintSpec, HardGateValidator, SastSignal
+from ..blackboard.artifacts import MAX_INLINE_CHARS, MAX_INLINE_LINES
 from ..intelligence import CodeIndex, CodeIntelligenceService, LSPBridge
+from ..intelligence._detection import TEST_PATH
 from ..intelligence.backends import ProjectTaintSpec, TaintBackendResult, create_taint_backend
 from ..pipeline import (
     AgentTreeNodeRecord,
@@ -29,6 +33,7 @@ from ..pipeline import (
     CheckpointSaver,
     Phase,
     StateSync,
+    _compact_completed_checkpoint,
 )
 from ..runtime import (
     AgentConfig,
@@ -42,7 +47,7 @@ from ..sandbox import PersistentSandbox, SandboxImageRouter, SandboxSpec
 from ..runtime.gateway import is_recoverable_error
 from ..sast import BaselineSastRunner, CustomRuleRunner
 from ..tools import AuditToolContext
-from .assignments import assignment_tools
+from .assignments import _AssignedSubmission, assignment_tools
 from .budget import AuditGateway, AuditTokenBudget
 from .prompts import (
     ARCHITECT_SYSTEM_PROMPT,
@@ -57,11 +62,35 @@ class TaskCompleteEvent(RuntimeEvent):
     event_type: Literal["task_complete"] = "task_complete"
 
 
-def _build_index(root, database, *, cancel_check):
+def _build_index(root, database, *, exclude_patterns, target_files, cancel_check):
     # Build and close on the writer thread. The event loop opens its own SQLite connection.
     with CodeIndex(root, database) as writer:
         writer._db.set_progress_handler(cancel_check, 1000)
-        return writer.build()
+        return writer.build(exclude_patterns=exclude_patterns, target_files=target_files)
+
+
+def _candidate_test_files(file_path: str | None, tests: list[PurePosixPath]) -> list[str]:
+    """Prefer a test of the same file, then its module, breaking ties by directory distance."""
+    if not file_path:
+        return []
+    source = PurePosixPath(file_path)
+    stem, module = source.stem.casefold(), source.parent.name.casefold()
+    matches = []
+    for test in tests:
+        name = re.sub(r"^(?:tests?|specs?)[_.-]|[_.-]?(?:tests?|specs?)$", "", test.stem, flags=re.I).casefold()
+        folders = {part.casefold() for part in test.parent.parts}
+        if name in (stem, f"test{stem}", f"spec{stem}"):
+            rank = 0
+        elif stem in folders or re.search(rf"(?:^|[_.-]){re.escape(stem)}(?:[_.-]|$)", name):
+            rank = 1
+        elif module and (module in folders or name == module):
+            rank = 2
+        else:
+            continue
+        common = PurePosixPath(posixpath.commonpath((source.parent, test.parent)))
+        distance = len(source.parent.parts) + len(test.parent.parts) - 2 * len(common.parts)
+        matches.append((rank, distance, test.as_posix()))
+    return [path for _, _, path in sorted(matches)[:5]]
 
 
 class AuditOrchestrator:
@@ -103,6 +132,7 @@ class AuditOrchestrator:
         self.error: str | None = None
         self.warnings: list[str] = []
         self.repo_stats = {}
+        self.in_scope_files: set[str] | None = None
         self.sandbox = None
         self.custom_rules = None
         self.taint_backend = None
@@ -170,7 +200,11 @@ class AuditOrchestrator:
             coverage=coverage,
             security_score=score,
             usage=usage,
-            agent_nodes=[node.model_copy(deep=True) for node in self.nodes.values()],
+            agent_nodes=[
+                node.model_copy(update={"checkpoint_state": _compact_completed_checkpoint(node.checkpoint_state)})
+                if node.status == "completed" and node is not self.root_node else node.model_copy(deep=True)
+                for node in self.nodes.values()
+            ],
             warnings=self.warnings,
             error=self.error,
         )
@@ -222,21 +256,33 @@ class AuditOrchestrator:
         self.architect_completed = bool(state.get("architect_completed"))
         if state.get("budget"):
             self.budget.restore(state["budget"], allow_cap_increase=True)
-            self.budget.account_interrupted_calls()
         for aid, node in self.nodes.items():
             ckpt = node.checkpoint_state
+            if node is self.root_node:
+                continue
+            if ckpt.get("budget"):
+                self.budget.restore(ckpt["budget"], allow_cap_increase=True)
+            if node.status == "completed":
+                node.checkpoint_state = _compact_completed_checkpoint(ckpt)
+                continue
             if ckpt.get("version") == 1 and ckpt.get("state"):
                 self.agent_checkpoints[aid] = ckpt
-                if node.status != "completed":
-                    for fid in ckpt.get("finding_ids", []):
-                        self.finding_checkpoints[node.role, fid] = ckpt
-        self.slice_checkpoints = dict(state.get("slice_checkpoints", {}))
+                for fid in ckpt.get("finding_ids", []):
+                    self.finding_checkpoints[node.role, fid] = ckpt
+        self.budget.account_interrupted_calls()
+        self.slice_checkpoints = {key: ckpt for key, ckpt in state.get("slice_checkpoints", {}).items()
+                                  if ckpt.get("state") and ckpt.get("status") != "completed"}
 
     async def _baseline(self, stack: AsyncExitStack, scratch: Path):
         database = scratch / "index.sqlite"
-        repo = await prepare_in_thread(_build_index, self.root, database)
+        repo = await prepare_in_thread(
+            _build_index, self.root, database,
+            exclude_patterns=self.config.exclude_patterns, target_files=self.config.target_files,
+        )
         self.repo_stats.update(asdict(repo))
         self.index = stack.enter_context(CodeIndex(self.root, database))
+        if self.config.target_files is not None or self.config.exclude_patterns:
+            self.in_scope_files = self.index.file_paths()
         languages = sorted(repo.languages, key=lambda lang: (-repo.languages[lang], lang))
         if self.config.use_sandbox:
             try:
@@ -246,7 +292,8 @@ class AuditOrchestrator:
                 if selection.fallback_notice:
                     await self._warn(selection.fallback_notice)
                 sandbox = PersistentSandbox(
-                    SandboxSpec(task_id=self.config.task_id, profile=selection.profile)
+                    SandboxSpec(task_id=self.config.task_id, profile=selection.profile,
+                                exclude_patterns=self.config.exclude_patterns)
                 )
                 stack.push_async_callback(sandbox.close)
                 await sandbox.start(self.root)
@@ -255,7 +302,8 @@ class AuditOrchestrator:
                 await self._warn(f"Sandbox unavailable. Continuing with the source index. {exc}")
         lsp = LSPBridge(self.sandbox, primary_languages=languages if self.sandbox else [])
         stack.push_async_callback(lsp.close)
-        self.intelligence = CodeIntelligenceService(self.index, self.sandbox, lsp=lsp)
+        self.intelligence = CodeIntelligenceService(self.index, self.sandbox, lsp=lsp,
+                                                    exclude_patterns=self.config.exclude_patterns)
         if self.sandbox is not None:
             self.custom_rules = CustomRuleRunner(self.sandbox)
         if self.baseline_completed:
@@ -281,7 +329,8 @@ class AuditOrchestrator:
             "duration_ms": baseline.duration_ms,
         }
         for signal in baseline.signals:
-            await self.board.add_signal(signal)
+            if self.in_scope_files is None or signal.file_path in self.in_scope_files:
+                await self.board.add_signal(signal)
         for warning in baseline.errors:
             await self._warn(warning)
         await self._prepare_taint(languages)
@@ -307,6 +356,8 @@ class AuditOrchestrator:
             paths[flow.rule_id, flow.sink_file, flow.sink_line].add(locations)
         known = (await self.board.to_snapshot())["signals"]
         for signal in result.signals:
+            if self.in_scope_files is not None and signal.file_path not in self.in_scope_files:
+                continue
             evidence = paths[signal.rule_id, signal.file_path, signal.line_start]
             prior = known.get(signal.signal_id)
             previous = prior["message"].splitlines() if prior else []
@@ -327,7 +378,7 @@ class AuditOrchestrator:
         parent="orchestrator",
         slice_: AuditSlice | None = None,
         finding_ids=(),
-        iterations=22,
+        iterations=50,
         resume_checkpoint: dict | None = None,
     ):
         if self.budget_limited or self.cancel.is_set():
@@ -377,12 +428,14 @@ class AuditOrchestrator:
             taint_backend=self.taint_backend,
             taint_backend_ready=self.taint_ready,
             event_bus=self.bus,
+            in_scope_files=self.in_scope_files,
         )
         context = ContextManager(
             system_prompt,
             json.dumps(task, ensure_ascii=False),
-            max_inline_chars=12_000,
-            max_inline_lines=240,
+            max_context_tokens=128_000,
+            max_inline_chars=MAX_INLINE_CHARS,
+            max_inline_lines=MAX_INLINE_LINES,
         )
         tools = assignment_tools(
             ctx, slice_, list(finding_ids), self.config.verification_level == "sandbox", context
@@ -394,11 +447,15 @@ class AuditOrchestrator:
                 attempt = 1
         last_point = None
 
-        async def save(ckpt: dict):
+        async def save(ckpt: dict, *, final: bool = False):
             nonlocal last_point
+            # The runner can finish with text alone. Validate the required submission
+            # before replacing the last resumable conversation with a completion marker.
+            status = ckpt.get("status", "running")
+            if status == "completed" and not final:
+                return
             async with self.checkpoint_lock:
                 state = ckpt["state"]
-                status = ckpt.get("status", "running")
                 point = (state["iterations"], state["tool_calls"], state["in_flight_write"],
                          status, attempt, len(state["pending"]), state["error"])
                 if point == last_point:
@@ -406,17 +463,27 @@ class AuditOrchestrator:
                 wrote = last_point is not None and last_point[2] and not state["in_flight_write"]
                 ckpt.update(status=status, slice_id=node.slice_id, finding_ids=list(finding_ids),
                             auto_retry_count=attempt)
-                if shared := self.board.artifacts.referenced_outputs(ckpt["context"]):
+                if status == "completed":
+                    ckpt = _compact_completed_checkpoint(ckpt)
+                elif shared := self.board.artifacts.referenced_outputs(ckpt["context"]):
                     ckpt["shared_artifacts"] = shared
                 node.iterations, node.tool_calls = state["iterations"], state["tool_calls"]
                 node.status, node.duration_ms = status, state["duration_ms"]
                 node.tokens_used = self.budget.usage_for(agent_id).total_tokens
                 node.findings_count = len({a["finding_id"] for a in state["submitted_artifacts"] if "finding_id" in a})
-                node.checkpoint_state = self.agent_checkpoints[agent_id] = ckpt
-                if slice_:
-                    self.slice_checkpoints[slice_.slice_id] = ckpt
-                for fid in finding_ids:
-                    self.finding_checkpoints[role.value, fid] = ckpt
+                node.checkpoint_state = ckpt
+                if status == "completed":
+                    self.agent_checkpoints.pop(agent_id, None)
+                    if slice_:
+                        self.slice_checkpoints.pop(slice_.slice_id, None)
+                    for fid in finding_ids:
+                        self.finding_checkpoints.pop((role.value, fid), None)
+                else:
+                    self.agent_checkpoints[agent_id] = ckpt
+                    if slice_:
+                        self.slice_checkpoints[slice_.slice_id] = ckpt
+                    for fid in finding_ids:
+                        self.finding_checkpoints[role.value, fid] = ckpt
                 if self.on_checkpoint:
                     if last_point is None and status == "running":
                         kind = "start"
@@ -431,6 +498,8 @@ class AuditOrchestrator:
                     else:
                         kind = "turn" if not last_point or node.iterations != last_point[0] else "tool_result"
                     metadata = {"slice_id": node.slice_id, "depth": node.depth}
+                    if status == "completed":
+                        metadata.update(duration_ms=node.duration_ms, result_summary=node.result_summary)
                     if wrote:
                         # A selected sub-agent checkpoint must include the board effects of the write.
                         metadata["blackboard"] = await self.board.to_snapshot()
@@ -475,8 +544,23 @@ class AuditOrchestrator:
             wrap_up = checkpoint.get("status") == "max_iterations" or saved["iterations"] >= iterations
             runner.config.max_iterations = max(iterations, saved["iterations"] + 4) if wrap_up else iterations
             runner.config.timeout_seconds = self.config.agent_timeout_seconds + saved.get("duration_ms", 0) / 1000
+            # Keep the saved evidence and tool-call history, using this worker's
+            # role instructions and the test inventory of the restored workspace.
+            history = checkpoint["context"]["messages"]
+            initial = history[1]
+            if role == ModelRole.VERIFIER:
+                assignment = json.loads(initial["content"])
+                assignment.update(candidate_test_files=task["candidate_test_files"],
+                                  sandbox_tests_available=task["sandbox_tests_available"])
+                initial = {**initial, "content": json.dumps(assignment, ensure_ascii=False)}
+            checkpoint = {**checkpoint, "context": {**checkpoint["context"], "messages": [
+                {**history[0], "content": system_prompt}, initial, *history[2:],
+            ]}}
+            legacy_tools = ()
+            if role == ModelRole.HUNTER and any(c["function"]["name"] == "submit_artifact" for c in saved.get("pending", ())):
+                legacy_tools = (_AssignedSubmission(ctx, slice_, [], None),)
             return await runner.resume_from_checkpoint(checkpoint, allow_cap_increase=True,
-                wrap_up=wrap_up, skip_interrupted_write=manual_resume)
+                wrap_up=wrap_up, skip_interrupted_write=manual_resume, pending_tools=legacy_tools)
 
         try:
             if slice_:
@@ -525,7 +609,7 @@ class AuditOrchestrator:
         finally:
             checkpoint = runner.checkpoint
             checkpoint["status"] = node.status
-            await save(checkpoint)
+            await save(checkpoint, final=True)
             state = checkpoint["state"]
             artifacts = state["submitted_artifacts"]
             if slice_:
@@ -556,31 +640,37 @@ class AuditOrchestrator:
     async def _architect(self):
         snapshot = await self.board.to_snapshot()
         if self.architect_completed and snapshot["slices"]:
-            self.slices = [AuditSlice.model_validate(s) for s in snapshot["slices"].values()]
-            available = self.slicer.cap - sum(s.status != "skipped_budget" for s in self.slices)
-            for item in sorted(self.slices, key=lambda s: s.priority):
+            self.slices = sorted(
+                (AuditSlice.model_validate(s) for s in snapshot["slices"].values()),
+                key=lambda s: s.priority,
+            )
+            active = sum(s.status != "skipped_budget" for s in self.slices)
+            for item in self.slices:
                 if item.status in {"failed", "running"}:
                     item.status = "pending"
-                elif item.status == "skipped_budget" and available > 0:
+                elif item.status == "skipped_budget" and (self.slicer.cap is None or active < self.slicer.cap):
                     item.status = "pending"
-                    available -= 1
+                    active += 1
                 await self.board.add_slice(item)
             await self._save_orchestrator_checkpoint("phase", "architect_complete")
             return
         architect = next((c for c in self.agent_checkpoints.values() if c["role"] == "architect"), None)
-        await self._agent(
-            ModelRole.ARCHITECT,
-            "Architect",
-            ARCHITECT_SYSTEM_PROMPT,
-            {
-                "task": "Map this repository's external inputs and defenses, then propose review slices.",
-                "languages": self.repo_stats["languages"],
-                "audit_profile": self.config.audit_profile,
-                "sandbox_available": self.sandbox is not None,
-            },
-            iterations=14,
-            resume_checkpoint=architect,
-        )
+        task = {
+            "task": "Map this repository's external inputs and defenses, then propose review slices.",
+            "languages": self.repo_stats["languages"],
+            "sandbox_available": self.sandbox is not None,
+        }
+        if self.config.target_vulnerabilities:
+            task["target_vulnerabilities"] = self.config.target_vulnerabilities
+        if not any(n.role == "architect" and n.status == "completed" for n in self.nodes.values()):
+            await self._agent(
+                ModelRole.ARCHITECT,
+                "Architect",
+                ARCHITECT_SYSTEM_PROMPT,
+                task,
+                iterations=30,
+                resume_checkpoint=architect,
+            )
         snapshot = await self.board.to_snapshot()
         custom = CustomTaintSpec.model_validate(snapshot["taint_spec"])
         if self.taint_ready and (custom.sources or custom.sinks or custom.sanitizers):
@@ -598,6 +688,7 @@ class AuditOrchestrator:
             (SastSignal.model_validate(s) for s in snapshot["signals"].values()),
             (AuditSlice.model_validate(s) for s in snapshot["slices"].values()),
             p0_signals=self.p0_signals,
+            target_files=self.in_scope_files if self.config.target_files else None,
         )
         if self.budget_limited:
             for item in self.slices:
@@ -642,33 +733,26 @@ class AuditOrchestrator:
     async def _hunters(self):
         snapshot = await self.board.to_snapshot()
 
-        hunter_iters = {"quick": 18, "standard": 22, "deep": 26}[self.config.audit_profile]
-
         async def hunt(item):
             parent, slice_ = item
             digest = await self.board.render_prompt_digest(relevant_files=slice_.target_files)
             signals = [snapshot["signals"][s] for s in slice_.signal_ids]
+            task = {
+                "blackboard_digest": digest,
+                "slice": slice_.model_dump(include={"slice_id", "slice_type", "title", "priority", "target_files"}),
+                "entry_points": await self._packet(slice_.entry_points),
+                "signals": await self._packet(signals),
+            }
+            if self.config.target_vulnerabilities:
+                task["target_vulnerabilities"] = self.config.target_vulnerabilities
             await self._agent(
                 ModelRole.HUNTER,
                 slice_.title,
                 HUNTER_SYSTEM_PROMPTS[slice_.slice_type],
-                {
-                    "blackboard_digest": digest,
-                    "slice": slice_.model_dump(
-                        include={
-                            "slice_id",
-                            "slice_type",
-                            "title",
-                            "priority",
-                            "target_files",
-                        }
-                    ),
-                    "entry_points": await self._packet(slice_.entry_points),
-                    "signals": await self._packet(signals),
-                },
+                task,
                 parent=parent,
                 slice_=slice_,
-                iterations=hunter_iters,
+                iterations=50,
                 resume_checkpoint=self.slice_checkpoints.get(slice_.slice_id),
             )
 
@@ -693,7 +777,7 @@ class AuditOrchestrator:
             (f for f in snapshot["findings"].values() if f["hard_gate_passed"]),
             key=lambda f: f["finding_id"],
         )
-        size = 1 if verify else 2
+        size = 1
         by_file = defaultdict(list)
         for finding in findings:
             by_file[finding["file_path"]].append(finding)
@@ -702,6 +786,10 @@ class AuditOrchestrator:
                         and f["verification_status"] != "confirmed"]
         else:
             findings = [f for f in findings if f["critic_verdict"] is None]
+        candidate_tests = {}
+        if verify and findings:
+            tests = [PurePosixPath(path) for path in self.index.file_paths() if TEST_PATH.search(path)]
+            candidate_tests = {path: _candidate_test_files(path, tests) for path in {f["file_path"] for f in findings}}
 
         async def review(batch):
             ids = [f["finding_id"] for f in batch]
@@ -719,6 +807,7 @@ class AuditOrchestrator:
                 "findings": await self._packet(batch),
             }
             if verify:
+                task["candidate_test_files"] = candidate_tests[batch[0]["file_path"]]
                 task["sandbox_tests_available"] = (
                     self.sandbox is not None and self.config.verification_level == "sandbox"
                 )
@@ -728,7 +817,7 @@ class AuditOrchestrator:
                     VERIFIER_SYSTEM_PROMPT,
                     task,
                     finding_ids=ids,
-                    iterations=20,
+                    iterations=40,
                     resume_checkpoint=checkpoint,
                 )
             else:
@@ -756,7 +845,7 @@ class AuditOrchestrator:
                     CRITIC_SYSTEM_PROMPT,
                     task,
                     finding_ids=ids,
-                    iterations=max(16, 10 * len(ids)),
+                    iterations=max(30, 15 * len(ids)),
                     resume_checkpoint=checkpoint,
                 )
 

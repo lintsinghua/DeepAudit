@@ -40,6 +40,25 @@ EXCLUDE_DIRS = {
 MAX_FILE_BYTES = 1024 * 1024
 PRINTABLE_ASCII = bytes(range(32, 127)) + b"\t\n\r\f"
 
+
+def normalized_exclude_patterns(patterns: Iterable[str]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(
+        variant.rstrip("/") for pattern in patterns for variant in (pattern, pattern.removeprefix("**/"))
+    ))
+
+
+def excluded_path(path: str, patterns: tuple[str, ...]) -> bool:
+    name = posixpath.basename(path)
+    return (
+        name in EXCLUDE_DIRS
+        or name.lower().endswith(".min.js")
+        or any(
+            fnmatch.fnmatchcase(path, p) or fnmatch.fnmatchcase(name, p) or fnmatch.fnmatchcase(path + "/", p)
+            for p in patterns
+        )
+    )
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS files (
     file_path TEXT PRIMARY KEY, language TEXT, line_count INTEGER, byte_size INTEGER, sha256 TEXT,
@@ -157,19 +176,6 @@ class CodeIndex:
     def _paths(
         self, patterns: tuple[str, ...], targets: Iterable[str | Path] | None
     ) -> Iterator[str]:
-        def excluded(path: str) -> bool:
-            name = posixpath.basename(path)
-            return (
-                name in EXCLUDE_DIRS
-                or name.lower().endswith(".min.js")
-                or any(
-                    fnmatch.fnmatchcase(path, p)
-                    or fnmatch.fnmatchcase(name, p)
-                    or fnmatch.fnmatchcase(path + "/", p)
-                    for p in patterns
-                )
-            )
-
         def walk(directory: str):
             try:
                 entries = os.scandir(self.repo_root / directory)
@@ -178,7 +184,7 @@ class CodeIndex:
             with entries:
                 for entry in entries:
                     path = posixpath.join(directory, entry.name)
-                    if excluded(path):
+                    if excluded_path(path, patterns):
                         continue
                     if entry.is_dir(follow_symlinks=False):
                         yield from walk(path)
@@ -193,7 +199,7 @@ class CodeIndex:
             if not path.is_relative_to(self.repo_root) or ".." in path.parts:
                 continue
             rel = path.relative_to(self.repo_root)
-            if any(excluded(p.as_posix()) for p in (rel, *rel.parents)):
+            if any(excluded_path(p.as_posix(), patterns) for p in (rel, *rel.parents)):
                 continue
             if path.is_file() and path.resolve() == path:
                 yield rel.as_posix()
@@ -229,11 +235,7 @@ class CodeIndex:
     ) -> RepoMapSummary:
         """Stream source files and resolve their edges in one rollback-safe transaction."""
         extractor = SourceExtractor()
-        patterns = tuple(
-            variant
-            for p in exclude_patterns
-            for variant in {p.rstrip("/"), p.removeprefix("**/").rstrip("/")}
-        )
+        patterns = normalized_exclude_patterns(exclude_patterns)
         own_files = {str(self.db_path) + s for s in ("", "-wal", "-shm", "-journal")}
         with self._db:
             self._db.execute("BEGIN IMMEDIATE")
@@ -433,6 +435,10 @@ class CodeIndex:
             [dict(r) for r in directories],
             high_risk,
         )
+
+    def file_paths(self) -> set[str]:
+        """Paths admitted by the last index build, including unparsed text files."""
+        return {row[0] for row in self._db.execute("SELECT file_path FROM files")}
 
     def get_file_outline(self, file_path: str) -> list[SymbolRecord]:
         return [

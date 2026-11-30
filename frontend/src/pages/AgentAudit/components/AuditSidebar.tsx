@@ -54,7 +54,7 @@ function SliceList({ slices, selected, onAgent }: { slices: AuditSlice[]; select
   return <div className="space-y-2">
     {visible.map(card)}
     {!!skipped.length && <details ref={skippedGroup} open={showSkipped} className="border-t border-border pt-2">
-      <summary className="cursor-pointer rounded text-[11px] text-muted-foreground hover:text-foreground">其余 {skipped.length} 个超出档位/预算配额的切片</summary>
+      <summary className="cursor-pointer rounded text-[11px] text-muted-foreground hover:text-foreground">其余 {skipped.length} 个因配额暂缓的切片</summary>
       <div className="mt-2 space-y-2">{skipped.map(card)}</div>
     </details>}
   </div>;

@@ -113,7 +113,7 @@ class AgentTask(Base):
     engine_version = Column(String(16), nullable=False, default="v2", server_default="v1", index=True)
     engine_mode = Column(String(32), nullable=False, default=EngineMode.STANDARD, server_default="standard")
     audit_profile = Column(String(32), nullable=False, default=AuditProfile.STANDARD, server_default="standard")
-    max_concurrency = Column(Integer, nullable=False, default=4, server_default="4")
+    max_concurrency = Column(Integer, nullable=False, default=6, server_default="4")
     repo_stats = Column(JSON, nullable=True)
     attack_surface_summary = Column(JSON, nullable=True)
     

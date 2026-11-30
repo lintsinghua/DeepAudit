@@ -117,7 +117,9 @@ class ContextManager:
             preview = content[:min(self.max_inline_chars, 1000)].splitlines()[:min(self.max_inline_lines, 12)]
             content = "\n".join(preview) + "\n[" + stats + "]"
         self.messages.append({"role": "tool", "name": name, "tool_call_id": call_id, "content": content})
-        if preserve or name in {"submit_artifact", "record_note", "submit_finding"}:
+        if preserve or name in {
+            "submit_artifact", "submit_candidate_finding", "complete_slice", "record_note", "submit_finding",
+        }:
             self._protected.add(index)
 
     async def compact(self, *, model: str = "gpt-4", tools: list[dict] | None = None) -> None:

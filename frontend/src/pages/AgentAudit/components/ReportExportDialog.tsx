@@ -6,7 +6,7 @@
  */
 
 import { useState, useEffect, useCallback, memo, useMemo, useRef } from "react";
-import { marked } from "marked";
+import { Marked } from "marked";
 import {
   Dialog,
   DialogContent,
@@ -827,9 +827,51 @@ export const ReportExportDialog = memo(function ReportExportDialog({
     }
   }, [task]);
 
-  // Generate HTML report from markdown
+  // Generate HTML report from markdown (XSS-safe: escape raw HTML and disallow unsafe URL schemes)
+  const escapeHtml = (value: string): string =>
+    value
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+
+  const safeReportUrl = (href?: string | null): string | null => {
+    if (!href) return null;
+    const trimmed = href.trim();
+    if (trimmed.startsWith("#") || trimmed.startsWith("/")) return trimmed;
+    try {
+      const parsed = new URL(trimmed);
+      return parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "mailto:"
+        ? trimmed
+        : null;
+    } catch {
+      return null;
+    }
+  };
+
   const generateHtmlReport = async (markdown: string, task: AgentTask): Promise<string> => {
-    const contentHtml = await marked.parse(markdown);
+    const safeMarked = new Marked({
+      renderer: {
+        html({ text }) {
+          return escapeHtml(text);
+        },
+        link({ href, title, tokens }) {
+          const label = this.parser.parseInline(tokens);
+          const safeHref = safeReportUrl(href);
+          if (!safeHref) return label;
+          const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
+          return `<a href="${escapeHtml(safeHref)}"${titleAttr} target="_blank" rel="noopener noreferrer">${label}</a>`;
+        },
+        image({ href, title, text }) {
+          const safeHref = safeReportUrl(href);
+          if (!safeHref) return escapeHtml(text || "");
+          const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
+          return `<img src="${escapeHtml(safeHref)}" alt="${escapeHtml(text || "")}"${titleAttr} />`;
+        },
+      },
+    });
+    const contentHtml = await safeMarked.parse(markdown);
     const score = task.security_score;
     const scoreDisplay = score?.toFixed(0) ?? "—";
     const totalFindings = task.findings_count || 0;
@@ -838,7 +880,7 @@ export const ReportExportDialog = memo(function ReportExportDialog({
     const mediumCount = task.medium_count || 0;
     const lowCount = task.low_count || 0;
     const verifiedCount = task.verified_count || 0;
-    const taskName = formatTitle(task.name || "") || `Task ${task.id.slice(0, 8)}`;
+    const taskName = escapeHtml(formatTitle(task.name || "") || `Task ${task.id.slice(0, 8)}`);
     const generateDate = new Date().toLocaleString('zh-CN', {
       year: 'numeric',
       month: '2-digit',
@@ -1531,7 +1573,7 @@ export const ReportExportDialog = memo(function ReportExportDialog({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, preview.content]);
+  }, [open, activeFormat, preview.content]);
 
   // Handle copy to clipboard
   const handleCopy = async () => {
@@ -1553,7 +1595,8 @@ export const ReportExportDialog = memo(function ReportExportDialog({
 
     setDownloading(true);
     try {
-      let content = preview.content;
+      // A late preview response can belong to a previously selected format.
+      let content = previewCache.current.get(activeFormat) ?? "";
       let filename = `audit_report_${task.name || task.id.substring(0, 8)}_${new Date().toISOString().slice(0, 10)}`;
       const config = FORMAT_CONFIG[activeFormat];
 

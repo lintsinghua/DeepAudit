@@ -65,24 +65,11 @@ class SummaryInput(FunctionSummary):
     author_agent_id: str = Field("", description="Assigned from the calling agent.")
 
 
-class BlackboardArgs(ToolArgs):
-    action: Literal[
-        "read_digest",
-        "record_defense",
-        "record_taint_spec",
-        "record_function_summary",
-        "get_function_summary",
-        "update_signal_triage",
-    ]
+class ReadBlackboardArgs(ToolArgs):
+    action: Literal["read_digest", "get_function_summary"]
     max_chars: int = Field(4000, ge=0)
     relevant_files: list[str] | None = None
-    defense_primitive: DefensePrimitive | None = None
-    taint_spec: CustomTaintSpec | None = None
-    function_summary: SummaryInput | None = None
     symbol_key: NonEmpty | None = None
-    signal_id: NonEmpty | None = None
-    triage_status: TriageStatus | None = None
-    linked_finding_id: str | None = None
 
     @model_validator(mode="after")
     def check_payload(self) -> Self:
@@ -105,6 +92,28 @@ class BlackboardArgs(ToolArgs):
         if extras:
             raise ValueError(f"Unexpected fields for {self.action}: {', '.join(sorted(extras))}")
         return self
+
+
+class ArchitectBlackboardArgs(ReadBlackboardArgs):
+    action: Literal["read_digest", "get_function_summary", "record_defense", "record_taint_spec"]
+    defense_primitive: DefensePrimitive | None = None
+    taint_spec: CustomTaintSpec | None = None
+
+
+class HunterBlackboardArgs(ReadBlackboardArgs):
+    action: Literal["read_digest", "get_function_summary", "record_defense", "record_function_summary", "update_signal_triage"]
+    defense_primitive: DefensePrimitive | None = None
+    function_summary: SummaryInput | None = None
+    signal_id: NonEmpty | None = None
+    triage_status: TriageStatus | None = None
+    linked_finding_id: str | None = None
+
+
+class BlackboardArgs(ArchitectBlackboardArgs, HunterBlackboardArgs):
+    action: Literal[
+        "read_digest", "get_function_summary", "record_defense", "record_taint_spec",
+        "record_function_summary", "update_signal_triage",
+    ]
 
 
 class BlackboardOpsTool(AuditTool[BlackboardArgs]):
@@ -151,7 +160,7 @@ class BlackboardOpsTool(AuditTool[BlackboardArgs]):
 class ReadArtifactArgs(ToolArgs):
     artifact_id: NonEmpty
     offset_lines: int = Field(1, ge=1, description="One-based first line to read.")
-    limit_lines: int = Field(120, ge=1, le=200)
+    limit_lines: int = Field(200, ge=1, le=240)
 
 
 class ReadArtifactTool(AuditTool[ReadArtifactArgs]):

@@ -82,6 +82,7 @@ export interface AgentTask {
   audit_profile: AuditProfile;
   max_concurrency: number;
   token_budget?: number | null;
+  timeout_seconds?: number | null;
   repo_stats: Record<string, unknown> | null;
   attack_surface_summary: Record<string, unknown> | null;
   slices_total: number;

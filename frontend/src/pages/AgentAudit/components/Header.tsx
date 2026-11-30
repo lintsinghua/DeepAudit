@@ -11,6 +11,7 @@ const control = "h-8 gap-1.5 rounded-md px-2 text-[11px] shadow-none sm:px-2.5 s
 export function Header({ task, isRunning, isCancelling, onCancel, canResume, isResuming, onResume, onExport, onNewAudit }: HeaderProps) {
   if (!task) return null;
   const v2 = isV2Task(task);
+  const engineLabel = { standard: "标准引擎", deep_joern: "Joern", deep_codeql: "CodeQL" }[task.engine_mode];
   const name = formatTitle(task.name || "") || task.id.slice(0, 8);
   return <header className="relative flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border bg-card px-4 py-2 lg:flex-nowrap lg:px-5">
     <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-primary/50 to-transparent" />
@@ -33,7 +34,7 @@ export function Header({ task, isRunning, isCancelling, onCancel, canResume, isR
         <h1 className="min-w-0 truncate font-mono text-sm font-semibold" title={name}>{name}</h1>
         <StatusBadge status={task.status} size="sm" />
         <span className="shrink-0 text-[11px] text-muted-foreground">{v2
-          ? `${({ standard: "标准引擎", deep_joern: "Joern", deep_codeql: "CodeQL" })[task.engine_mode]} / ${({ quick: "快速", standard: "平衡", deep: "深度" })[task.audit_profile]}档`
+          ? `${engineLabel} / ${task.target_files?.length ? `定向深扫 (${task.target_files.length} 文件)` : "全仓深扫"}`
           : "历史 v1 记录 (只读)"}</span>
       </div>
     </div>

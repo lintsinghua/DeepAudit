@@ -14,6 +14,7 @@ from app.services.audit_engine.agents import orchestrator
 from app.services.audit_engine.agents.slicer import RiskWeightedSlicer
 from app.services.audit_engine.intelligence import CodeIndex
 from app.services.audit_engine.runtime import TaskEventBus
+from app.services.audit_engine.sast.normalizer import make_signal
 from app.services.llm import LLMConfig, LLMProvider, LLMService
 
 
@@ -51,7 +52,8 @@ def _generate_large_multilang_repo(root: Path, total_files: int = 5000) -> None:
     for i in range(total_files):
         ext, body = templates[i % len(templates)]
         mod = i % modules
-        target = root / f"pkg_{mod:02d}" / f"file_{i:04d}.{ext}"
+        target = root / f"pkg_{mod:02d}" / f"component_{i // (2 * modules):02d}" / f"file_{i:04d}.{ext}"
+        target.parent.mkdir(exist_ok=True)
         target.write_text(body.format(i=i, mod=mod), encoding="utf-8")
 
     # Seed a high-risk entrypoint file to verify risk ranking & slicing
@@ -90,12 +92,15 @@ def test_5000_file_multilang_index_and_slicing_scale(tmp_path):
         assert fts_ms < 200.0, f"FTS5 lookup too slow: {fts_ms:.2f}ms"
         print(f"\n[M6 Scale] 5,000 files indexed in {build_s:.2f}s | FTS5 lookup {fts_ms:.2f}ms")
 
-        # RiskWeightedSlicer strictly enforces per-profile slice caps on massive repos
-        for profile, cap in (("quick", 4), ("standard", 12), ("deep", 30)):
-            slices = RiskWeightedSlicer(profile).plan(index, signals=[])
-            active = [s for s in slices if s.status != "skipped_budget"]
-            assert 1 <= len(active) <= cap
-            assert all(len(s.target_files) <= 15 for s in slices)
+        files = index.file_paths()
+        signals = [make_signal("semgrep", "review", path, 1, 1, "Review input handling", "medium") for path in files]
+        slices = RiskWeightedSlicer().plan(index, signals)
+        assert len(files) == 5001 and len(slices) <= 8 * 50 + 1
+        assert all(s.status == "pending" and len(s.target_files) <= 15 and len(s.signal_ids) <= 30 for s in slices)
+        assert all(len({p.split("/")[0] for p in s.target_files}) == 1 for s in slices)
+        assert sorted(p for s in slices for p in s.target_files) == sorted(files)
+        assert sorted(key for s in slices for key in s.signal_ids) == sorted(s.signal_id for s in signals)
+        assert len({s.slice_id for s in slices}) == len(slices)
 
 
 class _IsolatedScriptedLLM(LLMService):
@@ -155,15 +160,12 @@ class _IsolatedScriptedLLM(LLMService):
                     "id": f"hunt-{self.label}",
                     "type": "function",
                     "function": {
-                        "name": "submit_artifact",
+                        "name": "complete_slice",
                         "arguments": json.dumps(
                             {
-                                "artifact_type": "slice_complete",
-                                "payload": {
-                                    "slice_id": task["slice"]["slice_id"],
-                                    "summary": f"Clean review for {self.label}",
-                                    "triaged_signals": [],
-                                },
+                                "slice_id": task["slice"]["slice_id"],
+                                "summary": f"Clean review for {self.label}",
+                                "triaged_signals": [],
                             }
                         ),
                     },

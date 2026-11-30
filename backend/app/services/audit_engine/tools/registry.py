@@ -6,6 +6,7 @@ from typing import Any
 
 from ..blackboard import AuditBlackboard, HardGateValidator
 from ..intelligence import CodeIntelligenceService
+from ..intelligence.search import workspace_path
 from ..runtime.events import TaskEventBus
 from ..runtime.tool_protocol import BaseAuditTool
 from ..sandbox import SandboxProtocol
@@ -33,6 +34,15 @@ class AuditToolContext:
     # For backends with async availability probes, pass build.available and build.built.
     # Registry construction is synchronous and must never start a sandbox probe.
     taint_backend_ready: bool | None = None
+    in_scope_files: set[str] | None = None
+
+    def includes_file(self, file_path: str) -> bool:
+        if self.in_scope_files is None:
+            return True
+        try:
+            return workspace_path(file_path) in self.in_scope_files
+        except ValueError:
+            return False
 
     def has_taint_index(self) -> bool:
         backend = self.taint_backend

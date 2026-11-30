@@ -19,8 +19,8 @@ class AuditTokenBudget(TokenBudget):
         self.changed = asyncio.Event()
         self.cost_known = True
 
-    def snapshot(self) -> dict:
-        return {**super().snapshot(), "cost_known": self.cost_known}
+    def snapshot(self, agent_id: str | None = None) -> dict:
+        return {**super().snapshot(agent_id), "cost_known": self.cost_known}
 
     def restore(self, snapshot: dict, *, allow_cap_increase: bool = False) -> None:
         super().restore(snapshot, allow_cap_increase=allow_cap_increase)

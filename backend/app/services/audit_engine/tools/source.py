@@ -6,6 +6,7 @@ from typing import Literal, Self
 
 from pydantic import Field, model_validator
 
+from ..intelligence.search import InvalidSearchRegex
 from ..runtime.tool_protocol import ToolExecutionResult
 from ._base import AuditTool, NonEmpty, ToolArgs
 
@@ -69,9 +70,23 @@ class CodeSearchTool(AuditTool[CodeSearchArgs]):
             if args.mode == "fts"
             else {"path": args.path, "is_regex": args.is_regex, "glob": args.glob}
         )
-        hits = await self.ctx.intelligence.code_search(
-            args.query, args.mode, max_results=args.max_results, **options
-        )
+        try:
+            hits = await self.ctx.intelligence.code_search(
+                args.query, args.mode, max_results=args.max_results, **options
+            )
+        except FileNotFoundError:
+            if args.mode != "rg":
+                raise
+            return await self.output({
+                "matches": [],
+                "note": f"Path '{args.path}' does not exist in workspace. Search '.' or check repo_map for valid directories.",
+            })
+        except InvalidSearchRegex as exc:
+            return ToolExecutionResult.failure(
+                "invalid_regex",
+                r"Regex syntax error; avoid unsupported escapes (e.g. \') or set is_regex=false for literal search.",
+                detail=str(exc)[:400],
+            )
         return await self.output(hits)
 
 
@@ -97,7 +112,7 @@ class ReadCodeArgs(ToolArgs):
     start_line: int | None = Field(None, ge=1)
     end_line: int | None = Field(None, ge=1)
     symbol_name: str | None = None
-    max_lines: int = Field(120, ge=1)
+    max_lines: int = Field(220, ge=1)
 
     @model_validator(mode="after")
     def check_selection(self) -> Self:
@@ -108,7 +123,7 @@ class ReadCodeArgs(ToolArgs):
             and self.end_line is not None
             and self.end_line < (self.start_line or 1)
         ):
-            raise ValueError("end_line must be at or after start_line")
+            raise ValueError(f"end_line ({self.end_line}) must be at or after start_line ({self.start_line})")
         return self
 
 

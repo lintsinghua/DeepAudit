@@ -12,7 +12,7 @@ import { useProjects } from "@/components/audit/hooks/useTaskForm";
 import { api } from "@/shared/config/database";
 import { validateZipFile } from "@/features/projects/services/repoZipScan";
 import { getZipFileInfo, type ZipFileMeta } from "@/shared/utils/zipStorage";
-import { createAgentTask, type AuditProfile, type CreateAgentTaskRequest, type EngineMode } from "@/shared/api/agentTasks";
+import { createAgentTask, type CreateAgentTaskRequest, type EngineMode } from "@/shared/api/agentTasks";
 import { isRepositoryProject } from "@/shared/utils/projectUtils";
 import { cn } from "@/shared/utils/utils";
 import type { Project } from "@/shared/types";
@@ -22,19 +22,6 @@ const engines: { id: EngineMode; label: string; detail: string }[] = [
   { id: "deep_joern", label: "深度增强 / Joern", detail: "Layer A + Joern CPG 跨文件污点分析（Apache 2.0）" },
   { id: "deep_codeql", label: "深度增强 / CodeQL", detail: "Layer A + GitHub CodeQL CLI" },
 ];
-const profiles: { id: AuditProfile; label: string }[] = [
-  { id: "quick", label: "快速高危优先" }, { id: "standard", label: "平衡整仓" }, { id: "deep", label: "深度全量切片 + 变体扩扫" },
-];
-const profileDefaultBudgets: Record<AuditProfile, string> = {
-  quick: "5000000",
-  standard: "15000000",
-  deep: "30000000",
-};
-const profileHints: Record<AuditProfile, string> = {
-  quick: "聚焦 Top 4 高危切片（默认 5,000,000 Token，填 0 为不限）",
-  standard: "覆盖 Top 12 关键切片（默认 15,000,000 Token，填 0 为不限）",
-  deep: "覆盖 Top 30 切片并开启变体扩扫（默认 30,000,000 Token，填 0 为不限）",
-};
 const excludes = ["node_modules/**", ".git/**", "dist/**", "build/**", "*.log"];
 const lines = (text: string) => [...new Set(text.split(/\r?\n/).map(value => value.trim()).filter(Boolean))];
 
@@ -57,11 +44,9 @@ function Configuration({ projects, loading, close, createStaticTask }: {
   const [archive, setArchive] = useState<ZipFileMeta | null>(null);
   const [replacement, setReplacement] = useState<File | null>(null);
   const [engine, setEngine] = useState<EngineMode>("standard");
-  const [profile, setProfile] = useState<AuditProfile>("standard");
-  const [concurrency, setConcurrency] = useState("4");
-  const [budget, setBudget] = useState(profileDefaultBudgets.standard);
-  const [budgetTouched, setBudgetTouched] = useState(false);
-  const [timeout, setTimeoutSeconds] = useState("1800");
+  const [concurrency, setConcurrency] = useState("6");
+  const [budget, setBudget] = useState("0");
+  const [timeout, setTimeoutSeconds] = useState("0");
   const [targets, setTargets] = useState("");
   const [patterns, setPatterns] = useState(excludes.join("\n"));
   const [files, setFiles] = useState("");
@@ -110,7 +95,7 @@ function Configuration({ projects, loading, close, createStaticTask }: {
       const vulnerabilities = lines(targets);
       const task = await createStaticTask({
         project_id: project.id, name: name.trim() || `${project.name} 白盒审计`, description: description.trim() || undefined,
-        engine_mode: engine, audit_profile: profile, max_concurrency: Number(concurrency),
+        engine_mode: engine, max_concurrency: Number(concurrency),
         token_budget: Number(budget), timeout_seconds: Number(timeout), branch_name: repo ? branch : undefined,
         exclude_patterns: lines(patterns), target_files: targetFiles.length ? targetFiles : undefined,
         target_vulnerabilities: vulnerabilities.length ? vulnerabilities : undefined,
@@ -122,9 +107,9 @@ function Configuration({ projects, loading, close, createStaticTask }: {
   }
 
   const numericFields = [
-    { key: "concurrency", label: "最大并发数", value: concurrency, set: setConcurrency },
-    { key: "tokens", label: "Token 预算", value: budget, set: (value: string) => { setBudgetTouched(true); setBudget(value); } },
-    { key: "timeout", label: "超时（秒）", value: timeout, set: setTimeoutSeconds },
+    { key: "concurrency", label: "最大并发数", value: concurrency, set: setConcurrency, min: 1, max: 16 },
+    { key: "tokens", label: "Token 预算", value: budget, set: setBudget, min: 0 },
+    { key: "timeout", label: "超时（秒）", value: timeout, set: setTimeoutSeconds, min: 0, max: 86400 },
   ];
   return <form onSubmit={submit} className="flex min-h-0 flex-1 flex-col">
     <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-4">
@@ -161,18 +146,10 @@ function Configuration({ projects, loading, close, createStaticTask }: {
           <a className="underline underline-offset-2" href="https://github.com/github/codeql-cli-binaries/blob/main/LICENSE.md" target="_blank" rel="noreferrer">GitHub CodeQL 许可条款</a>
         </p>}
       </fieldset>
-      <fieldset><legend className="mb-2 text-sm font-semibold">审计档位</legend>
-        <div className="grid gap-2 sm:grid-cols-[1fr_1fr_1.6fr]">{profiles.map(item => <label key={item.id} className={cn("flex cursor-pointer items-center justify-center rounded-md border border-border px-2 py-2 text-sm focus-within:ring-2 focus-within:ring-primary", profile === item.id && "border-primary/50 bg-primary/10 font-semibold")}>
-          <input type="radio" name="audit_profile" value={item.id} checked={profile === item.id} onChange={() => {
-            setProfile(item.id);
-            if (!budgetTouched) setBudget(profileDefaultBudgets[item.id]);
-          }} className="sr-only" />{item.label}
-        </label>)}</div>
-        <p className="mt-1.5 text-xs text-muted-foreground">{profileHints[profile]}</p>
-      </fieldset>
       <fieldset><legend className="mb-2 text-sm font-semibold">并发与预算</legend>
         <div className="grid grid-cols-3 gap-2">{numericFields.map(field => <label key={field.key} className="space-y-1 text-xs text-muted-foreground">{field.label}
-          <Input type="number" required min={field.key === "tokens" ? "0" : "1"} step="1" value={field.value} onChange={e => field.set(e.target.value)} className="h-9 px-2 text-sm text-foreground" /></label>)}</div>
+          <Input type="number" required min={field.min} max={field.max} step="1" value={field.value} onChange={e => field.set(e.target.value)} className="h-9 px-2 text-sm text-foreground" /></label>)}</div>
+        <p className="mt-1.5 text-xs text-muted-foreground">默认整仓库深度扫描（含变体扩扫）；Token 预算与超时填 0 表示不限</p>
       </fieldset>
       <details className="rounded-lg border border-border p-3"><summary className="cursor-pointer rounded text-sm font-semibold">任务信息与审计范围</summary>
         <div className="mt-3 space-y-3">

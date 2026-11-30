@@ -7,9 +7,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.services.audit_engine.blackboard import AuditBlackboard, HardGateValidator
+from app.services.audit_engine.agents.assignments import assignment_tools
+from app.services.audit_engine.blackboard import AuditBlackboard, AuditSlice, HardGateValidator
 from app.services.audit_engine.intelligence import CodeIndex, CodeIntelligenceService, LSPBridge
-from app.services.audit_engine.runtime import AgentRunner, BaseAuditTool, LLMGateway, TaskEventBus
+from app.services.audit_engine.runtime import AgentRunner, BaseAuditTool, ContextManager, LLMGateway, TaskEventBus
 from app.services.audit_engine.sandbox import SandboxProtocol
 from app.services.audit_engine.sast import CustomRuleRunner
 from app.services.audit_engine.sast.normalizer import make_signal
@@ -47,6 +48,10 @@ def ctx(index, tmp_path):
 
 def tools(ctx, role="hunter"):
     return build_tools_for_role(role, replace(ctx, role=role, agent_id=f"{role}-1"))
+
+
+def assigned_tools(ctx, slice_=None):
+    return {tool.name: tool for tool in assignment_tools(ctx, slice_, [], False, ContextManager("review", "task"))}
 
 
 async def submit(ctx, role, kind, payload):
@@ -114,6 +119,65 @@ def test_unknown_mismatched_and_unavailable_capabilities(ctx):
     backend.is_available.assert_not_called()
 
 
+@pytest.mark.parametrize("role", ["architect", "hunter", "critic", "verifier"])
+async def test_assigned_blackboard_schema_and_permissions(ctx, role):
+    ops = assigned_tools(replace(ctx, role=role))["blackboard_ops"]
+    actions = {"read_digest", "get_function_summary"}
+    fields = {"action", "max_chars", "relevant_files", "symbol_key"}
+    if role in {"architect", "hunter"}:
+        actions.add("record_defense")
+        fields.add("defense_primitive")
+    if role == "architect":
+        actions.add("record_taint_spec")
+        fields.add("taint_spec")
+    if role == "hunter":
+        actions.update(["record_function_summary", "update_signal_triage"])
+        fields.update(["function_summary", "signal_id", "triage_status", "linked_finding_id"])
+    properties = ops.to_openai_schema()["function"]["parameters"]["properties"]
+    assert set(properties) == fields
+    assert set(properties["action"]["enum"]) == actions
+    assert ops.read_only == (role in {"critic", "verifier"})
+    denied = await ops.run({"action": "delete_signal"})
+    assert denied.is_error and all(action in denied.content for action in actions)
+
+
+async def test_hunter_flat_submissions_share_assignment_and_triage_checks(ctx):
+    assigned, local, authored, other = (signal(path) for path in ("assigned.py", "app.py", "custom.py", "other.py"))
+    for item in (assigned, local, authored, other):
+        await ctx.blackboard.add_signal(item)
+    for owner, item in [(ctx.agent_id, authored), ("sibling", other)]:
+        await ctx.blackboard.add_custom_rule({"author_agent_id": owner, "payload": {"signal_ids": [item.signal_id]}})
+    slice_ = AuditSlice(slice_id="slice1", slice_type="entrypoint_module", priority="P1", title="Report",
+                        target_files=["app.py"], signal_ids=[assigned.signal_id], assigned_agent_id=ctx.agent_id)
+    await ctx.blackboard.add_slice(slice_)
+    registry = assigned_tools(ctx, slice_)
+    assert "submit_artifact" not in registry
+    finding, finish, ops = (registry[k] for k in ("submit_candidate_finding", "complete_slice", "blackboard_ops"))
+    assert not finding.read_only and not finish.read_only
+    for tool in (finding, finish):
+        fields = tool.to_openai_schema()["function"]["parameters"]["properties"]
+        assert "slice_id" in fields and "artifact_type" not in fields and "payload" not in fields
+    defense = dict(id="binding", name="Parameter binding", category="orm", scope="report",
+                   confidence=1, file_path="app.py", line_start=1, description="Binds the ID.")
+    assert not (await ops.run({"action": "record_defense", "defense_primitive": defense})).is_error
+    assert "binding" in (await ctx.blackboard.to_snapshot())["defense_primitives"]
+    payload = candidate().model_dump()
+    assert "wrong_slice" in (await finding.run({**payload, "slice_id": "sibling"})).content
+    assert "incomplete_chain" in (await finding.run({**payload, "evidence_chain": payload["evidence_chain"][::-1]})).content
+    result = await finding.run({**payload, "slice_id": None})
+    assert not result.is_error and not result.terminal
+    assert result.artifact["artifact_type"] == "candidate_finding" and result.artifact["slice_id"] == "slice1"
+    triage = [{"signal_id": s.signal_id, "triage_status": "skipped"} for s in (assigned, local, authored, other)]
+    for item in triage[:-1]:
+        assert not (await ops.run({"action": "update_signal_triage", **item})).is_error
+    assert "outside_assignment" in (await ops.run({"action": "update_signal_triage", **triage[-1]})).content
+    complete = {"slice_id": "slice1", "summary": "Reviewed."}
+    assert "wrong_signal" in (await finish.run({**complete, "triaged_signals": triage})).content
+    result = await finish.run({**complete, "triaged_signals": triage[:-1]})
+    assert result.terminal and result.artifact["artifact_type"] == "slice_complete"
+    assert (await ctx.blackboard.to_snapshot())["signals"][other.signal_id]["triage_status"] == "pending"
+
+
 async def test_map_numbered_source_outline_and_fallback_navigation(ctx):
     registry = tools(ctx)
     summary = data(await registry["repo_map"].run({"top_risk_limit": 2}))
@@ -123,6 +187,9 @@ async def test_map_numbered_source_outline_and_fallback_navigation(ctx):
     assert 0 < len(summary["high_risk_files"]) <= 2
     assert any(s["name"] == "department_report" for s in summary["entrypoints"])
     read = registry["read_code"]
+    assert read.args_model(file_path="app.py").max_lines == 220
+    reversed_lines = await read.run({"file_path": "app.py", "start_line": 8, "end_line": 3})
+    assert reversed_lines.is_error and "end_line (3) must be at or after start_line (8)" in reversed_lines.content
     result = await read.run(
         {"file_path": "app.py", "start_line": 15, "end_line": 19, "max_lines": 2}
     )
@@ -444,11 +511,11 @@ async def test_architect_plan_and_hunter_completion_validate_before_writing(ctx)
 
 async def test_spilled_result_has_a_task_scoped_one_based_reader(ctx):
     registry = tools(ctx)
-    lines = [f"line {i}\r\n" for i in range(1, 142)]
+    lines = [f"line {i}\r\n" for i in range(1, 242)]
     recorded = await registry["blackboard_ops"].run(
         {
             "action": "record_taint_spec",
-            "taint_spec": {"notes": "長" * 6500},
+            "taint_spec": {"notes": "長" * 12500},
         }
     )
     assert not recorded.is_error
@@ -459,11 +526,12 @@ async def test_spilled_result_has_a_task_scoped_one_based_reader(ctx):
     page = await reader.run({"artifact_id": handle["artifact_id"], "limit_lines": 1})
     assert page.content == "Defenses\n"
     saved = await ctx.blackboard.artifacts.store_output("".join(lines))
-    assert (await reader.run({"artifact_id": saved.artifact_id})).content == "".join(lines[:120])
+    assert (await reader.run({"artifact_id": saved.artifact_id})).content == "".join(lines[:200])
+    assert (await reader.run({"artifact_id": saved.artifact_id, "limit_lines": 240})).content == "".join(lines[:240])
     assert (
         await reader.run({"artifact_id": saved.artifact_id, "offset_lines": 140})
     ).content == "".join(lines[139:])
-    assert (await reader.run({"artifact_id": saved.artifact_id, "offset_lines": 142})).content == ""
+    assert (await reader.run({"artifact_id": saved.artifact_id, "offset_lines": 242})).content == ""
     assert (await reader.run({"artifact_id": "../other"})).is_error
     assert (await reader.run({"artifact_id": saved.artifact_id, "offset_lines": 0})).is_error
 

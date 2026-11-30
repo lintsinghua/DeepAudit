@@ -8,6 +8,9 @@ from itertools import islice
 from pathlib import Path
 from uuid import uuid4
 
+MAX_INLINE_CHARS = 12_000
+MAX_INLINE_LINES = 240
+
 
 @dataclass(frozen=True)
 class ArtifactResult:
@@ -46,7 +49,7 @@ class ArtifactStore:
             # Match universal newline iteration without allocating a list of all lines.
             breaks = output.count("\n") + output.count("\r") - output.count("\r\n")
             lines = breaks + int(bool(output) and not output.endswith(("\n", "\r")))
-            if len(output) <= 6000 and lines <= 120:
+            if len(output) <= MAX_INLINE_CHARS and lines <= MAX_INLINE_LINES:
                 return ArtifactResult(output, len(output), lines)
             artifact_id = uuid4().hex
             name = f"{artifact_id}.txt"
@@ -67,7 +70,7 @@ class ArtifactStore:
         return result
 
     async def read_artifact(
-        self, artifact_id: str, offset_lines: int = 0, limit_lines: int = 120
+        self, artifact_id: str, offset_lines: int = 0, limit_lines: int = 200
     ) -> str:
         """Return at most limit_lines starting at a zero-based line offset."""
         if not re.fullmatch(r"[a-f0-9]{32}", artifact_id):

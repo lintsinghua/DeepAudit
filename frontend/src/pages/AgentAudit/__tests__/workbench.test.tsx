@@ -99,6 +99,15 @@ describe("workbench route", () => {
     }
   });
 
+  it.each([
+    [null, "标准引擎 / 全仓深扫"],
+    [["src/a.ts", "src/b.ts"], "标准引擎 / 定向深扫 (2 文件)"],
+  ] as const)("shows the v2 review scope for %j", async (files, label) => {
+    vi.mocked(api.getAgentTask).mockResolvedValue(task({ audit_profile: "quick", target_files: files && [...files] }));
+    renderTask();
+    expect(await screen.findByText(label)).toBeVisible();
+  });
+
   it.each(["completed", "running", "failed"])("renders historical %s findings, tree and events read-only without querying v2 collections", async status => {
     vi.mocked(api.getAgentTask).mockResolvedValue(task({ engine_version: "v1", status }));
     vi.mocked(api.getAgentEvents).mockResolvedValue([{
@@ -245,7 +254,7 @@ describe("workbench route", () => {
     }]);
     renderTask();
     await userEvent.click(await screen.findByRole("tab", { name: "审计切片" }));
-    expect(screen.getByText("其余 1 个超出档位/预算配额的切片").closest("details")).toHaveAttribute("open");
+    expect(screen.getByText("其余 1 个因配额暂缓的切片").closest("details")).toHaveAttribute("open");
     await userEvent.click(screen.getByRole("tab", { name: "Agent 执行树" }));
     await userEvent.click(await screen.findByRole("button", { name: "校验模块" }));
     expect(screen.getByText("src/input.ts")).toBeVisible();
@@ -313,7 +322,7 @@ describe("workbench route", () => {
       { ...base, id: "live", status: "running", title: "执行中的模块", priority: "P1" }]);
     renderTask();
     await userEvent.click(await screen.findByRole("tab", { name: "审计切片" }));
-    const skipped = screen.getByText("其余 1 个超出档位/预算配额的切片").closest("details");
+    const skipped = screen.getByText("其余 1 个因配额暂缓的切片").closest("details");
     expect(skipped).not.toHaveAttribute("open");
     expect(screen.getByText("执行中的模块").compareDocumentPosition(screen.getByText("已完成的模块")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await userEvent.click(screen.getByRole("tab", { name: "Agent 执行树" }));

@@ -212,13 +212,13 @@ async def test_checkpoint_restores_notes_records_indexes_and_disk_artifacts(tmp_
         )
     )
     await board.add_finding(candidate())
-    artifact = await board.artifacts.store_output("x\n" * 200)
+    artifact = await board.artifacts.store_output("x\n" * 241)
     path = tmp_path / "checkpoint.json"
     snapshot = await board.to_snapshot(path)
     assert json.loads(path.read_text()) == snapshot
     restored = await AuditBlackboard.from_snapshot(path, tmp_path)
     assert await restored.to_snapshot() == snapshot
-    assert await restored.artifacts.read_artifact(artifact.artifact_id, 199, 5) == "x\n"
+    assert await restored.artifacts.read_artifact(artifact.artifact_id, 240, 5) == "x\n"
     assert (await restored.add_finding(candidate("duplicate"))).finding_id == "f1"
     recovered = await AuditBlackboard.from_snapshot(snapshot, tmp_path)
     snapshot["entry_points"].clear()
@@ -254,12 +254,12 @@ async def test_checkpoint_restores_notes_records_indexes_and_disk_artifacts(tmp_
     ("text", "spills", "lines"),
     [
         ("", False, 0),
-        ("界" * 6000, False, 1),
-        ("界" * 6001, True, 1),
-        ("x\n" * 120, False, 120),
-        ("x\r\n" * 120 + "last", True, 121),
+        ("界" * 12000, False, 1),
+        ("界" * 12001, True, 1),
+        ("x\n" * 240, False, 240),
+        ("x\r\n" * 240 + "last", True, 241),
     ],
-    ids=["empty", "6000-chars", "6001-chars", "120-lines", "121-lines"],
+    ids=["empty", "12000-chars", "12001-chars", "240-lines", "241-lines"],
 )
 async def test_artifact_thresholds_are_strict_and_count_characters(tmp_path, text, spills, lines):
     store = ArtifactStore(tmp_path)

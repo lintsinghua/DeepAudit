@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import base64
 import json
-from collections.abc import Collection, Iterator
+import re
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass
 from pathlib import PurePosixPath, PureWindowsPath
 
 from ..sandbox import ExecResult, SandboxProtocol
-from .indexer import EXCLUDE_DIRS
+from .indexer import EXCLUDE_DIRS, excluded_path, normalized_exclude_patterns
 
 AST_LANGUAGES = {
     "python": "python",
@@ -28,6 +29,10 @@ AST_LANGUAGES = {
 }
 EXCLUDE_GLOBS = tuple(f"!{name}" for name in sorted(EXCLUDE_DIRS)) + ("!*.min.js",)
 SEARCH_OUTPUT_BYTES = 4 * 1024 * 1024
+
+
+class InvalidSearchRegex(ValueError):
+    """A pattern rejected by ripgrep's selected regex engine."""
 
 
 @dataclass(slots=True)
@@ -64,6 +69,11 @@ async def checked_search_path(sandbox: SandboxProtocol, path: str) -> str:
     relative = workspace_path(path)
     if relative == ".":
         return "."
+    exists = await sandbox.exec(["test", "-e", f"./{relative}"])
+    if exists.timed_out or exists.exit_code not in (0, 1):
+        raise RuntimeError(exists.stderr.strip() or "Could not check workspace path")
+    if exists.exit_code == 1:
+        raise FileNotFoundError(relative)
     # A shared volume can contain symlinks, including in an explicitly requested directory.
     resolved = await sandbox.exec(["realpath", ".", f"./{relative}"])
     root, _, resolved_path = resolved.stdout.partition("\n")
@@ -114,7 +124,7 @@ def _context(lines: dict[int, str], start: int, step: int, count: int) -> list[s
     return result[::-1] if step < 0 else result
 
 
-def _rg_hits(result: ExecResult, limit: int, context: int) -> list[SearchHit]:
+def _rg_hits(result: ExecResult, limit: int, context: int, excluded: Callable[[str], bool]) -> list[SearchHit]:
     lines: dict[str, dict[int, str]] = {}
     matches = []
     for event in json_events(result):
@@ -122,6 +132,9 @@ def _rg_hits(result: ExecResult, limit: int, context: int) -> list[SearchHit]:
             continue
         item = event["data"]
         path = workspace_path(_rg_bytes(item["path"]).decode(errors="replace"))
+        # A native glob's '*' stops at directory boundaries; the index's fnmatch does not.
+        if path not in lines and excluded(path):
+            continue
         line = item["line_number"]
         raw = _rg_bytes(item["lines"]).removesuffix(b"\n").removesuffix(b"\r")
         lines.setdefault(path, {})[line] = raw.decode(errors="replace")
@@ -160,8 +173,14 @@ def ast_match(item: dict) -> AstMatch:
 
 
 class SandboxSearchEngine:
-    def __init__(self, sandbox: SandboxProtocol):
+    def __init__(self, sandbox: SandboxProtocol, exclude_patterns: Collection[str] = ()):
         self.sandbox = sandbox
+        self.exclude_patterns = normalized_exclude_patterns(exclude_patterns)
+        self.exclude_globs = (*EXCLUDE_GLOBS, *(f"!{pattern}" for pattern in self.exclude_patterns))
+
+    def _excluded(self, relative: str) -> bool:
+        path = PurePosixPath(relative)
+        return any(excluded_path(p.as_posix(), self.exclude_patterns) for p in (path, *path.parents))
 
     async def rg_search(
         self,
@@ -175,10 +194,10 @@ class SandboxSearchEngine:
     ) -> list[SearchHit]:
         if context_lines < 0:
             raise ValueError("context_lines must be nonnegative")
-        path = await checked_search_path(self.sandbox, path)
-        parts = PurePosixPath(path).parts
-        if max_results <= 0 or EXCLUDE_DIRS.intersection(parts) or path.endswith(".min.js"):
+        relative = workspace_path(path)
+        if max_results <= 0 or self._excluded(relative):
             return []
+        path = await checked_search_path(self.sandbox, relative)
         cmd = [
             "rg",
             "--json",
@@ -194,14 +213,24 @@ class SandboxSearchEngine:
             cmd.append("--fixed-strings")
         if glob:
             cmd.extend(["--glob", glob])
-        for excluded in EXCLUDE_GLOBS:
+        for excluded in self.exclude_globs:
             cmd.extend(["--glob", excluded])
-        result = await self.sandbox.exec(
-            [*cmd, "-e", query, "--", path], max_output_bytes=SEARCH_OUTPUT_BYTES
-        )
+        cmd.extend(["-e", query, "--", path])
+        result = await self.sandbox.exec(cmd, max_output_bytes=SEARCH_OUTPUT_BYTES)
+        if (is_regex and not result.timed_out and result.exit_code == 2
+                and "unrecognized escape sequence" in result.stderr.lower()):
+            cleaned_query = re.sub(r"\\(['\"/])", r"\1", query)
+            if cleaned_query != query:
+                cmd[-3] = cleaned_query
+                result = await self.sandbox.exec(cmd, max_output_bytes=SEARCH_OUTPUT_BYTES)
+        if (is_regex and not result.timed_out and result.exit_code == 2
+                and any(hint in result.stderr.lower() for hint in ("look-around", "not supported", "pcre2"))):
+            result = await self.sandbox.exec(["rg", "--pcre2", *cmd[1:]], max_output_bytes=SEARCH_OUTPUT_BYTES)
         if result.timed_out or result.exit_code not in (0, 1):
+            if is_regex and any(error in result.stderr.lower() for error in ("regex parse error", "pcre2: error compiling")):
+                raise InvalidSearchRegex(result.stderr)
             raise RuntimeError(result.stderr.strip() or "ripgrep search failed")
-        hits = _rg_hits(result, max_results, context_lines)
+        hits = _rg_hits(result, max_results, context_lines, self._excluded)
         if result.truncated and len(hits) < max_results:
             raise ValueError("ripgrep output exceeded the sandbox limit; narrow the search")
         return hits
@@ -213,21 +242,25 @@ class SandboxSearchEngine:
         path: str = ".",
         max_results: int = 100,
     ) -> list[AstMatch]:
+        relative = workspace_path(path)
+        if max_results <= 0 or self._excluded(relative):
+            return []
         lang = AST_LANGUAGES.get(language.casefold())
         if lang is None:
             raise ValueError(f"Unsupported ast-grep language: {language}")
-        if max_results <= 0:
-            return []
-        path = await checked_search_path(self.sandbox, path)
+        path = await checked_search_path(self.sandbox, relative)
         cmd = ["ast-grep", "run", f"--pattern={pattern}", "--lang", lang, "--json=stream"]
-        for excluded in EXCLUDE_GLOBS:
+        for excluded in self.exclude_globs:
             cmd.extend(["--globs", excluded])
         result = await self.sandbox.exec([*cmd, "--", path], max_output_bytes=SEARCH_OUTPUT_BYTES)
         if result.timed_out or result.exit_code not in (0, 1):
             raise ValueError(result.stderr.strip() or "ast-grep search failed")
         hits = []
         for item in json_events(result):
-            hits.append(ast_match(item))
+            hit = ast_match(item)
+            if self._excluded(hit.file_path):
+                continue
+            hits.append(hit)
             if len(hits) == max_results:
                 break
         if result.truncated and len(hits) < max_results:

@@ -46,9 +46,13 @@ class LLMConfig:
     def output_token_limit(self, requested: Optional[int] = None, effort: Optional[str] = None) -> int:
         if requested is not None:
             return requested
-        if (effort or self.reasoning_effort) not in (None, "none") and self.max_tokens == 4096:
-            return 16384
-        return self.max_tokens
+        if (effort or self.reasoning_effort) not in (None, "none"):
+            return max(self.max_tokens, 32768)
+        if self.provider == LLMProvider.OLLAMA:
+            return self.max_tokens
+        if self.provider == LLMProvider.DEEPSEEK:
+            return max(self.max_tokens, 8192)
+        return max(self.max_tokens, 16384)
 
     def __post_init__(self):
         self.base_url = trusted_model_endpoint(self.base_url)

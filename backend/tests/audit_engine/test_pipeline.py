@@ -3,7 +3,7 @@ import json
 import shutil
 import sqlite3
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from unittest.mock import AsyncMock
 
 import pytest
@@ -13,12 +13,14 @@ from app.services.audit_engine import AuditPipelineConfig, run_standalone_audit
 from app.services.audit_engine.agents import orchestrator, prompts
 from app.services.audit_engine.agents.budget import AuditGateway, AuditTokenBudget
 from app.services.audit_engine.agents.slicer import RiskWeightedSlicer
+from app.services.audit_engine.blackboard import AuditSlice
 from app.services.audit_engine.intelligence import CodeIndex, LSPBridge
 from app.services.audit_engine.intelligence.backends import TaintBackendResult
 from app.services.audit_engine.runtime import TaskEventBus
 from app.services.audit_engine.runtime.gateway import ModelRole
 from app.services.audit_engine.sandbox import ExecResult
 from app.services.audit_engine.sast.normalizer import make_signal
+from app.services.audit_engine.sast.runner import BaselineScanReport
 from app.services.llm import LLMConfig, LLMProvider, LLMService
 from app.services.llm.tokenizer import TokenEstimator
 from eval import runner
@@ -45,6 +47,10 @@ def tool(name, **args):
 
 
 def submit(kind, **payload):
+    if kind == "candidate_finding":
+        return tool("submit_candidate_finding", **payload)
+    if kind == "slice_complete":
+        return tool("complete_slice", **payload)
     return tool("submit_artifact", artifact_type=kind, payload=payload)
 
 
@@ -99,6 +105,7 @@ class ScanSandbox:
     """Route the fixed Bandit baseline invocation to the installed offline scanner."""
 
     def __init__(self, spec):
+        self.spec = spec
         self.closed = False
         self.work = {}
         self.commands = []
@@ -334,8 +341,10 @@ async def golden_script(system, task, turn, messages):
         ]
     if system == prompts.CRITIC_SYSTEM_PROMPT:
         assert "nonexistent_repository_method" not in json.dumps(messages)
+        finding_id, = task["finding_ids"]
+        assert finding_id in {"safe-id", "department"}
         if turn == 0:
-            assert len(messages) == 2 and set(task["finding_ids"]) == {"safe-id", "department"}
+            assert len(messages) == 2
             return [
                 tool("blackboard_ops", action="read_digest"),
                 *read_chain(),
@@ -347,7 +356,7 @@ async def golden_script(system, task, turn, messages):
                     direction="outgoing",
                 ),
             ]
-        return [review("safe-id", "rejected_fp"), review("department", "accepted")]
+        return [review(finding_id, "rejected_fp" if finding_id == "safe-id" else "accepted")]
     assert system == prompts.VERIFIER_SYSTEM_PROMPT and task["finding_ids"] == ["department"]
     if turn == 0:
         return read_chain()
@@ -385,6 +394,7 @@ async def test_golden_pipeline_and_eval_adapter(resources, monkeypatch):
         "architect",
         "hunting",
         "critic",
+        "critic",
         "verification",
         "reporting",
     ]
@@ -420,7 +430,7 @@ async def test_golden_pipeline_and_eval_adapter(resources, monkeypatch):
     assert sum(e.event_type == "tool_result" and e.payload["is_error"] for e in events) == 1
     root, *nodes = result.agent_nodes
     assert root.depth == 0 and root.parent_agent_id is None
-    assert [n.role for n in nodes] == ["architect", "hunter", "critic", "verifier"]
+    assert [n.role for n in nodes] == ["architect", "hunter", "critic", "critic", "verifier"]
     assert all(
         n.parent_agent_id == root.agent_id and n.depth == 1 and n.status == "completed"
         for n in nodes
@@ -463,7 +473,7 @@ async def test_golden_pipeline_and_eval_adapter(resources, monkeypatch):
     assert usage.cost_usd == pytest.approx(calls * 0.002)
 
 
-async def test_large_repository_caps_and_bounded_workers(tmp_path):
+async def test_full_repository_with_optional_slice_cap_and_bounded_workers(tmp_path):
     for i in range(500):
         folder = tmp_path / f"module{i // 50}"
         folder.mkdir(exist_ok=True)
@@ -472,16 +482,15 @@ async def test_large_repository_caps_and_bounded_workers(tmp_path):
         )
     with CodeIndex(tmp_path) as index:
         index.build()
-        for profile, cap in (("quick", 4), ("standard", 12), ("deep", 30)):
-            slicer = RiskWeightedSlicer(profile)
-            slices = slicer.plan(index, [])
-            assert slices == slicer.plan(index, [])
-            assert len(slices) == 40 and len([s for s in slices if s.status == "pending"]) == cap
-            assert len([s for s in slices if s.status == "skipped_budget"]) == 40 - cap
-            files = [p for s in slices for p in s.target_files]
-            assert len(set(files)) == len(files) == 500 and all(
-                len(s.target_files) <= 15 for s in slices
-            )
+        slices = RiskWeightedSlicer().plan(index, [])
+        assert len(slices) == 40 and all(s.status == "pending" for s in slices)
+        for profile in ("quick", "standard", "deep"):
+            assert RiskWeightedSlicer(profile).plan(index, []) == slices
+        capped = RiskWeightedSlicer(max_slices=4).plan(index, [])
+        assert [s.slice_id for s in capped] == [s.slice_id for s in slices]
+        assert [s.status for s in capped] == ["pending"] * 4 + ["skipped_budget"] * 36
+        files = [p for s in slices for p in s.target_files]
+        assert len(set(files)) == len(files) == 500 and all(len(s.target_files) <= 15 for s in slices)
 
     active, peak = 0, 0
     two_running = asyncio.Event()
@@ -511,8 +520,135 @@ async def test_large_repository_caps_and_bounded_workers(tmp_path):
         ScriptedLLM(script),
     )
     assert peak == 2 and active == 0
-    assert result.status == "completed" and result.coverage.slices_completed == 4
-    assert result.coverage.slices_skipped_budget == 36
+    assert result.status == "completed" and result.coverage.slices_completed == 40
+    assert result.coverage.slices_skipped_budget == 0
+
+
+def test_coalescing_preserves_architect_chains_and_nearest_siblings(tmp_path):
+    files = [f"{module}/{area}/{i}/route.py" for module in ("backend", "frontend")
+             for area in ("auth", "billing") for i in range(8)]
+    for path in files:
+        source = tmp_path / path
+        source.parent.mkdir(parents=True)
+        source.write_text("def request_handler(request):\n    return request\n")
+    chain = [files[0], files[-1]]
+    proposal = AuditSlice(slice_id="boundary", title="Shared boundary", slice_type="entrypoint_module",
+                          priority="P2", target_files=chain, entry_points=["Shared boundary"])
+    duplicate = proposal.model_copy(update={"slice_id": "duplicate", "entry_points": ["Second hint"]})
+    signals = [make_signal("semgrep", "boundary", path, 1, 1, "Review", "high") for path in files]
+    with CodeIndex(tmp_path) as index:
+        stats = index.build()
+        slicer = RiskWeightedSlicer("quick")
+        slices = slicer.plan(index, [*signals, signals[0]], [proposal, duplicate])
+        assert slices == slicer.plan(index, reversed(signals), [duplicate, proposal])
+        entries = {f"{s.file_path}:{s.line_start} {s.qualified_name}" for s in index.list_entrypoints(stats.total_symbols)}
+    protected, = [s for s in slices if s.slice_id == "boundary"]
+    assert protected.target_files == sorted(chain) and protected.priority == "P0"
+    assert {"Shared boundary", "Second hint"}.issubset(protected.entry_points)
+    assert protected.title == proposal.title
+    others = [s for s in slices if s != protected]
+    assert len(others) == 4 and all(len({p.split("/")[1] for p in s.target_files}) == 1 for s in others)
+    assert {p for s in slices for p in s.entry_points} == entries | {"Shared boundary", "Second hint"}
+    assert {sid for s in slices for sid in s.signal_ids} == {sig.signal_id for sig in signals}
+    assert sorted(p for s in slices for p in s.target_files) == sorted(files)
+    for s in slices:
+        assert s.target_files == sorted(s.target_files) and s.entry_points == sorted(set(s.entry_points))
+        assert s.signal_ids == sorted(set(s.signal_ids)) and s.status == "pending"
+
+
+def test_coalescing_across_types_obeys_priority_and_signal_limits(tmp_path):
+    paths = ["backend/src/api/a.py", "backend/src/crypto/b.py", "backend/src/tools/c.py",
+             "backend/src/tools/d.py", "backend/src/admin/private.py", "frontend/view.py"]
+    for path in paths:
+        source = tmp_path / path
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text("def request_handler(value):\n    return value\n" if path == paths[0] else "value = 1\n")
+    signals = [make_signal("bandit", f"check-{i}", path, i + 1, i + 1, "Review", severity)
+               for path, count, severity in zip(paths[1:], (1, 22, 12, 1, 1), ("medium", "low", "low", "high", "medium"))
+               for i in range(count)]
+    with CodeIndex(tmp_path) as index:
+        index.build()
+        slices = RiskWeightedSlicer().plan(index, signals)
+    assert [s.priority for s in slices] == sorted(s.priority for s in slices)
+    mixed, = [s for s in slices if paths[0] in s.target_files]
+    assert mixed.target_files == paths[:2] and mixed.title == "Module review: backend/src"
+    assert all(len(s.signal_ids) <= 30 for s in slices)
+    assert sorted(p for s in slices for p in s.target_files) == sorted(paths)
+    assert sorted(key for s in slices for key in s.signal_ids) == sorted(s.signal_id for s in signals)
+
+
+@pytest.mark.parametrize(("cap", "pending"), [(None, 8), (4, 3), (0, 0)])
+def test_variant_limits_with_and_without_an_explicit_cap(cap, pending):
+    initial = [AuditSlice(slice_id="entry", title="Entry", slice_type="entrypoint_module",
+                          priority="P1", target_files=["start.py"])]
+    snapshot = {"custom_rules": [], "signals": {}}
+    for i in range(10):
+        key = str(i)
+        snapshot["signals"][key] = {"file_path": f"src/{i}.py"}
+        snapshot["custom_rules"].append({"author_agent_id": "hunter", "payload": {"rule_name": key, "signal_ids": [key]}})
+    variants = RiskWeightedSlicer(max_slices=cap).variants(snapshot, initial)
+    assert len(variants) == 10
+    assert sum(s.status == "pending" for _, s in variants) == pending
+    assert {key for _, s in variants for key in s.signal_ids} == set(snapshot["signals"])
+
+
+@pytest.mark.parametrize(("targets", "excludes", "sources"), [
+    (["a.py", "notes.txt"], [], {"a.py"}),
+    (None, ["private/**"], {"a.py", "b.py"}),
+    ([], ["private/**"], {"a.py", "b.py"}),
+    (["a.py", "private/c.py", "notes.txt"], ["private/**"], {"a.py"}),
+    (["private/c.py"], ["private/**"], set()),
+])
+async def test_scope_filters_all_signal_sources_and_assignments(tmp_path, resources, monkeypatch, targets, excludes, sources):
+    paths = ["a.py", "b.py", "private/c.py"]
+    (tmp_path / "private").mkdir()
+    for path in paths:
+        (tmp_path / path).write_text("def request_handler(value):\n    return value\n")
+    (tmp_path / "notes.txt").write_text("Selected text without a parser or signal.")
+    def signals(tool):
+        return [make_signal(tool, tool, p, 1, 1, "Review", "medium") for p in paths]
+
+    monkeypatch.setattr(orchestrator.BaselineSastRunner, "run", AsyncMock(return_value=BaselineScanReport(signals=signals("bandit"))))
+    backend = AsyncMock()
+    backend.build.return_value = TaintBackendResult(backend="joern", available=True, built=True)
+    backend.run_taint_analysis.return_value = TaintBackendResult(backend="joern", signals=signals("joern"))
+    monkeypatch.setattr(orchestrator, "create_taint_backend", lambda mode: backend)
+    monkeypatch.setattr(orchestrator.CustomRuleRunner, "run_custom_rule", AsyncMock(return_value=signals("ast_grep")))
+
+    async def script(system, task, turn, messages):
+        assert task["target_vulnerabilities"] == ["weak_crypto"]
+        if system == prompts.ARCHITECT_SYSTEM_PROMPT:
+            return [plan([dict(slice_id="inputs", title="Inputs", target_files=paths,
+                               entry_points=[f"{p}:1 request_handler" for p in paths],
+                               slice_type="entrypoint_module", priority="P1")])]
+        if turn == 0 and task["slice"]["slice_id"] == "inputs":
+            return [tool("run_custom_rule", engine="ast_grep", language="python",
+                         rule_name="local-rule", rule_content="request_handler($X)")]
+        return [submit("slice_complete", slice_id=task["slice"]["slice_id"], summary="Reviewed.")]
+
+    result = await run_standalone_audit(
+        AuditPipelineConfig(project_root=tmp_path, target_files=targets, exclude_patterns=excludes,
+                            target_vulnerabilities=["weak_crypto"], timeout_seconds=0), ScriptedLLM(script),
+    )
+    assert result.status == "completed", (result.error, result.warnings)
+    assert resources[0].spec.exclude_patterns == excludes
+    assert result.repo_stats["indexed_files"] == len(sources)
+    expected = sources | ({"notes.txt"} if targets and "notes.txt" in targets else set())
+    assert {p for s in result.slices for p in s.target_files} == expected
+    assert {e for s in result.slices for e in s.entry_points} == {f"{p}:1 request_handler" for p in sources}
+    assert {s.file_path for s in result.signals} == sources
+    assert result.coverage.signals_total == 3 * len(sources)
+
+
+def test_pipeline_timeout_defaults_and_validation():
+    config = AuditPipelineConfig(project_root=FIXTURE)
+    assert config.audit_profile == "deep" and config.timeout_seconds is None and config.agent_timeout_seconds == 1800
+    for seconds in (0, None, 0.5):
+        assert AuditPipelineConfig(project_root=FIXTURE, timeout_seconds=seconds).timeout_seconds == (seconds or None)
+    assert AuditPipelineConfig(project_root=FIXTURE, timeout_seconds="0").timeout_seconds is None
+    for invalid in (-1, float("inf"), float("nan")):
+        with pytest.raises(ValueError):
+            AuditPipelineConfig(project_root=FIXTURE, timeout_seconds=invalid)
 
 
 @pytest.mark.parametrize("mode", ["event", "task", "budget"])
@@ -640,7 +776,7 @@ async def test_custom_taint_and_bounded_variant_expansion(tmp_path, resources, m
     assert spec.sinks[0].name == "run_report_query"
     assert custom_scan.await_count == 2
     variants = [s for s in result.slices if s.slice_type == "variant_expansion"]
-    assert [s.status for s in variants] == ["completed", "completed", "skipped_budget"]
+    assert [s.status for s in variants] == ["completed"] * 3
     assert len({p for s in variants for p in s.target_files}) == 35
     assert result.coverage.signals_total == 37
     (first_owner,) = [s for s in variants if "item_0.py" in s.target_files]
@@ -648,7 +784,7 @@ async def test_custom_taint_and_bounded_variant_expansion(tmp_path, resources, m
     for node in result.agent_nodes:
         if node.depth == 2:
             assert node.parent_agent_id == result.slices[0].assigned_agent_id
-    assert sum(n.depth == 2 for n in result.agent_nodes) == 2
+    assert sum(n.depth == 2 for n in result.agent_nodes) == 3
 
 
 async def test_cancellation_after_slice_write_preserves_completion(resources, monkeypatch):
@@ -709,7 +845,7 @@ async def test_hunter_retries_once_from_the_failed_turn(failures, error, attempt
     async def save(record):
         records.append(record)
     result = await run_standalone_audit(
-        AuditPipelineConfig(project_root=FIXTURE, use_sandbox=False, max_auto_retries=3),
+        AuditPipelineConfig(project_root=FIXTURE, target_files=[DB], use_sandbox=False, max_auto_retries=3),
         ScriptedLLM(script), on_checkpoint=save,
     )
     assert turns == [0] + [1] * attempts
@@ -725,18 +861,21 @@ async def test_iteration_retry_grants_four_turns_and_requests_submission():
         if system == prompts.ARCHITECT_SYSTEM_PROMPT:
             return [plan()]
         turns.append(turn)
-        if turn == 18:
+        if turn == 47:
+            assert "Only 3 iterations remain" in messages[-1]["content"]
+        if turn == 50:
             assert "evidence already gathered" in messages[-1]["content"]
         return [tool("read_code", file_path=DB, start_line=turn + 1, end_line=turn + 1)]
     result = await run_standalone_audit(
-        AuditPipelineConfig(project_root=FIXTURE, audit_profile="quick", use_sandbox=False),
+        AuditPipelineConfig(project_root=FIXTURE, target_files=[DB], audit_profile="quick", use_sandbox=False),
         ScriptedLLM(script),
     )
-    assert turns == list(range(22))
+    assert turns == list(range(54))
     assert result.status == "partial" and result.agent_nodes[-1].status == "max_iterations"
 
 
-async def test_resume_reopens_outstanding_slices_and_promotes_only_within_profile():
+@pytest.mark.parametrize("cap", [None, 4])
+async def test_resume_reopens_outstanding_slices_up_to_explicit_cap(cap):
     items = [("done", "completed", "P0"), ("retry", "failed", "P1"), ("interrupted", "running", "P1"),
              ("deferred", "skipped_budget", "P2"), ("next", "skipped_budget", "P0")]
     board = {"task_id": "resume-cap", "slices": {
@@ -748,10 +887,15 @@ async def test_resume_reopens_outstanding_slices_and_promotes_only_within_profil
     async def script(system, task, turn, messages):
         return [submit("slice_complete", slice_id=task["slice"]["slice_id"], summary="Done.")]
     llm = ScriptedLLM(script)
-    result = await run_standalone_audit(config, llm)
-    assert result.status == "completed" and result.coverage.slices_completed == 4
-    assert {task["slice"]["slice_id"] for _, task, _, _ in llm.requests} == {"retry", "interrupted", "next"}
-    assert result.coverage.slices_skipped_budget == 1
+    pipeline = orchestrator.AuditOrchestrator(config, llm)
+    pipeline.slicer = RiskWeightedSlicer(max_slices=cap)
+    result = await pipeline.run()
+    expected = {"retry", "interrupted", "next"}
+    if cap is None:
+        expected.add("deferred")
+    assert result.status == "completed" and result.coverage.slices_completed == 1 + len(expected)
+    assert {task["slice"]["slice_id"] for _, task, _, _ in llm.requests} == expected
+    assert result.coverage.slices_skipped_budget == len(items) - result.coverage.slices_completed
 
 
 async def test_resume_interrupted_hunt_keeps_completed_slices_reviews_and_score(tmp_path, resources):
@@ -780,6 +924,16 @@ async def test_resume_interrupted_hunt_keeps_completed_slices_reviews_and_score(
             "slice:followup", "slice:reports"} <= {r["checkpoint_name"] for r in records}
     state = records[-1]["state_data"]
     assert set(state["slice_checkpoints"]) == {"followup"}
+    for record in records:
+        ckpt = record["state_data"]
+        if record["agent_id"] == "orchestrator":
+            for node in ckpt["nodes"].values():
+                if node["status"] == "completed":
+                    assert "context" not in node["checkpoint_state"]
+        elif record["checkpoint_type"] == "completed":
+            assert not {"context", "state", "budget", "shared_artifacts"}.intersection(ckpt)
+        else:
+            assert all(call["agent_id"] == record["agent_id"] for call in ckpt["budget"]["calls"].values())
     stop = asyncio.Event()
     async def interrupt(system, task, turn, messages):
         assert task["slice"]["slice_id"] == "followup" and turn == 1
@@ -828,9 +982,53 @@ async def test_sandbox_start_failure_uses_index_only(resources, monkeypatch):
     assert resources[0].closed and not resources[0].commands
 
 
+def test_candidate_test_files_rank_stem_then_module_and_limit_results():
+    tests = [PurePosixPath(path) for path in (
+        "services/auth/session.test.ts", "tests/test_session.py", "tests/test_session_expiry.py",
+        "tests/auth/test_permissions.py", "tests/test_auth.py", "tests/unrelated/test_images.py",
+        "services/auth/tests/test_lifetime.py",
+    )]
+    matches = orchestrator._candidate_test_files("services/auth/session.ts", tests)
+    assert matches[:3] == ["services/auth/session.test.ts", "tests/test_session.py", "tests/test_session_expiry.py"]
+    assert len(matches) == 5 and "tests/unrelated/test_images.py" not in matches
+    assert orchestrator._candidate_test_files("storage/parser.py", tests) == []
+
+
+async def test_legacy_pending_hunter_submission_resumes_once_with_the_same_agent(tmp_path):
+    (tmp_path / "main.py").write_text("def handler():\n    pass\n")
+    records = []
+    async def save(record):
+        records.append(record)
+    async def script(system, task, turn, messages):
+        if system == prompts.ARCHITECT_SYSTEM_PROMPT:
+            return [plan()]
+        return [submit("slice_complete", slice_id=task["slice"]["slice_id"], summary="Reviewed.")]
+    config = AuditPipelineConfig(project_root=tmp_path, target_files=["main.py"], use_sandbox=False)
+    original = await run_standalone_audit(config, ScriptedLLM(script), on_checkpoint=save)
+    assert original.status == "completed"
+    state = next(r["state_data"] for r in records if r["checkpoint_name"] == "architect_complete")
+    pending = next(r["state_data"] for r in records if r["agent_type"] == "hunter" and r["checkpoint_type"] == "turn")
+    ckpt = json.loads(json.dumps(pending))
+    call = ckpt["state"]["pending"][0]
+    call["function"] = {"name": "submit_artifact", "arguments": json.dumps({
+        "artifact_type": "slice_complete", "payload": json.loads(call["function"]["arguments"]),
+    })}
+    ckpt["context"]["messages"][0]["content"] = "Use the legacy submit_artifact tool."
+    ckpt["context"]["messages"][-1]["tool_calls"] = [call]
+    state["slice_checkpoints"][ckpt["slice_id"]] = ckpt
+    state["nodes"][ckpt["agent_id"]] = dict(agent_id=ckpt["agent_id"], parent_agent_id="orchestrator", depth=1,
+                                            name="Hunter", role="hunter", slice_id=ckpt["slice_id"], checkpoint_state=ckpt)
+    restored = ScriptedLLM(script)
+    resumed = await run_standalone_audit(config.model_copy(update={"resume_state": state}), restored)
+    assert resumed.status == "completed" and not restored.requests
+    hunter, = (n for n in resumed.agent_nodes if n.role == "hunter")
+    assert hunter.agent_id == ckpt["agent_id"] and hunter.tool_calls == 1
+    assert resumed.usage == original.usage and resumed.slices[0].status == "completed"
+
+
 async def test_existing_regression_test_evidence_is_observed(tmp_path, resources, monkeypatch):
     shutil.copytree(FIXTURE, tmp_path, dirs_exist_ok=True)
-    test_path = "tests/test_department.py"
+    test_path = "tests/test_query_builder.py"
     (tmp_path / "tests").mkdir()
     (tmp_path / test_path).write_text(
         "from db.query_builder import QueryBuilder\n\n"
@@ -873,6 +1071,7 @@ async def test_existing_regression_test_evidence_is_observed(tmp_path, resources
     async def script(system, task, turn, messages):
         if system != prompts.VERIFIER_SYSTEM_PROMPT:
             return await golden_script(system, task, turn, messages)
+        assert task["sandbox_tests_available"] and task["candidate_test_files"] == [test_path]
         record = dict(
             finding_id="department",
             verification_tier="tier_b_script",
@@ -899,6 +1098,34 @@ async def test_existing_regression_test_evidence_is_observed(tmp_path, resources
     assert (
         observed.verification_status == "inconclusive" and result.coverage.findings_confirmed == 0
     )
+
+
+async def test_old_verifier_checkpoint_uses_current_test_inventory(resources):
+    config = AuditPipelineConfig(project_root=FIXTURE, verification_level="static", max_auto_retries=0)
+    records = []
+    async def save(record):
+        records.append(record)
+    async def interrupt(system, task, turn, messages):
+        if system == prompts.VERIFIER_SYSTEM_PROMPT:
+            raise ConnectionError("interrupted verifier")
+        return await golden_script(system, task, turn, messages)
+    partial = await run_standalone_audit(config, ScriptedLLM(interrupt), on_checkpoint=save)
+    assert partial.status == "partial"
+    state = records[-1]["state_data"]
+    verifier = next(n for n in state["nodes"].values() if n["role"] == "verifier")
+    saved = verifier["checkpoint_state"]["context"]["messages"]
+    saved[0]["content"] = "Previous verifier instructions."
+    assignment = json.loads(saved[1]["content"])
+    del assignment["candidate_test_files"]
+    assignment["sandbox_tests_available"] = True
+    saved[1]["content"] = json.dumps(assignment)
+
+    async def resume(system, task, turn, messages):
+        assert system == prompts.VERIFIER_SYSTEM_PROMPT
+        assert task["candidate_test_files"] == [] and not task["sandbox_tests_available"]
+        return await golden_script(system, task, turn, messages)
+    result = await run_standalone_audit(config.model_copy(update={"resume_state": state}), ScriptedLLM(resume))
+    assert result.status == "completed" and result.coverage.findings_confirmed == 1
 
 
 async def test_transient_sibling_reservation_waits_without_double_billing():

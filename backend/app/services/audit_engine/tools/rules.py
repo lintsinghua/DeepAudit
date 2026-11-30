@@ -145,6 +145,7 @@ class RunCustomRuleTool(AuditTool[CustomRuleArgs]):
             _classify(s, args.cwe_id)
             for s in signals
             if PurePosixPath(s.file_path).is_relative_to(path)
+            and self.ctx.includes_file(s.file_path)
         )
         ids, added = [], 0
         if args.record_to_blackboard:

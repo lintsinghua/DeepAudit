@@ -1,6 +1,7 @@
 """Role-specific submissions and deterministic validation before publishing evidence."""
 
 import asyncio
+import re
 from typing import Any, Literal
 
 from pydantic import ConfigDict, Field, ValidationInfo, field_validator
@@ -11,6 +12,7 @@ from ..blackboard import (
     CustomTaintSpec,
     DefensePrimitive,
     EvidenceStep,
+    SastSignal,
 )
 from ..runtime.tool_protocol import ToolExecutionResult
 from ._base import AuditTool, NonEmpty, ToolArgs
@@ -131,6 +133,13 @@ def _submitted(kind: str, data: dict, *, terminal: bool = False) -> ToolExecutio
     )
 
 
+def authored_custom_signal_ids(snapshot: dict, agent_id: str) -> set[str]:
+    return {
+        sid for note in snapshot.get("custom_rules", ()) if note.get("author_agent_id") == agent_id
+        for sid in (note.get("payload") or {}).get("signal_ids", ())
+    }
+
+
 class SubmitArtifactTool(AuditTool[Submission]):
     name = "submit_artifact"
     description = "Submit a structured artifact for your role. Candidate evidence is checked against the cited source."
@@ -187,6 +196,10 @@ class SubmitArtifactTool(AuditTool[Submission]):
         return _submitted(args.artifact_type, payload.model_dump(exclude_unset=True))
 
     async def _candidate(self, payload: FindingInput) -> ToolExecutionResult:
+        if payload.file_path is not None and not self.ctx.includes_file(payload.file_path):
+            return ToolExecutionResult.failure(
+                "outside_scope", "Choose a primary location in the task's file scope."
+            )
         finding = CandidateFinding(
             **payload.model_dump(include=_CANDIDATE_FIELDS), author_agent_id=self.ctx.agent_id
         )
@@ -235,14 +248,28 @@ class SubmitArtifactTool(AuditTool[Submission]):
         )
 
     async def _plan(self, plan: ArchitecturePlan) -> ToolExecutionResult:
-        existing = (await self.board.to_snapshot())["slices"]
+        snapshot = await self.board.to_snapshot()
+        if self.ctx.in_scope_files is not None:
+            # Scope provisional assignments before their first durable checkpoint.
+            # Located entrypoints use path:line; route names may also be free text.
+            def includes_entry(entry):
+                location = re.match(r"^(.+?):\d+\b", entry)
+                return location is None or self.ctx.includes_file(location[1])
+
+            plan = plan.model_copy(deep=True)
+            plan.entry_points = [e for e in plan.entry_points if includes_entry(e)]
+            for item in plan.slices:
+                item.target_files = [p for p in item.target_files if self.ctx.includes_file(p)]
+                item.signal_ids = [key for key in item.signal_ids if key in snapshot["signals"]]
+                item.entry_points = [e for e in item.entry_points if includes_entry(e)]
+            plan.slices = [s for s in plan.slices if s.target_files or s.signal_ids]
         for item in plan.defense_primitives:
             await self.board.add_defense_primitive(item)
         await self.board.set_taint_spec(plan.taint_spec)
         for entry in plan.entry_points:
             await self.board.add_entry_point(entry)
         for item in plan.slices:
-            if prior := existing.get(item.slice_id):
+            if prior := snapshot["slices"].get(item.slice_id):
                 progress = {
                     k: prior[k]
                     for k in ("status", "assigned_agent_id", "findings_count", "duration_ms")
@@ -266,7 +293,33 @@ class SubmitArtifactTool(AuditTool[Submission]):
             signals = [t.apply(snapshot["signals"]) for t in payload.triaged_signals]
         except ValueError as exc:
             return ToolExecutionResult.failure("invalid_triage", str(exc))
-        count = sum(f["slice_id"] == payload.slice_id for f in snapshot["findings"].values())
+        explicit_ids = {s.signal_id for s in signals}
+        slice_findings = [
+            f for f in snapshot["findings"].values() if f["slice_id"] == payload.slice_id
+        ]
+        count = len(slice_findings)
+        finding_files = {f["file_path"] for f in slice_findings}
+        target_files = set(prior.get("target_files") or ())
+        for sid in sorted(authored_custom_signal_ids(snapshot, self.ctx.agent_id) - explicit_ids):
+            raw_sig = snapshot["signals"].get(sid)
+            if (
+                raw_sig
+                and raw_sig.get("triage_status", "pending") == "pending"
+                and raw_sig.get("file_path") in target_files
+            ):
+                signals.append(
+                    SastSignal.model_validate(
+                        {
+                            **raw_sig,
+                            "triage_status": (
+                                "confirmed"
+                                if raw_sig.get("file_path") in finding_files
+                                else "false_positive"
+                            ),
+                            "triage_notes": "Auto-triaged with slice completion.",
+                        }
+                    )
+                )
         completed = AuditSlice.model_validate(
             {
                 **prior,

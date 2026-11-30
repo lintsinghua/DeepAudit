@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from pydantic_core import to_json
 
 from ..blackboard import AuditBlackboard
+from ..blackboard.artifacts import MAX_INLINE_CHARS
 from ..runtime.tool_protocol import Args, BaseAuditTool, ToolExecutionResult
 
 if TYPE_CHECKING:
@@ -42,7 +43,7 @@ class AuditTool(BaseAuditTool[Args]):
             content = value
         else:
             compact = to_json(value).decode()
-            content = compact if len(compact) <= 6000 else to_json(value, indent=2).decode()
+            content = compact if len(compact) <= MAX_INLINE_CHARS else to_json(value, indent=2).decode()
         saved = await self.board.artifacts.store_output(content)
         if saved.artifact_id:
             content = to_json(

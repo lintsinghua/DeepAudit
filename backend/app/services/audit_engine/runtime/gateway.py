@@ -108,9 +108,10 @@ class TokenBudget:
         self._calls[call_id].usage = usage
         self._calls[call_id].settled = True
 
-    def snapshot(self) -> dict:
+    def snapshot(self, agent_id: str | None = None) -> dict:
         return {"hard_token_cap": self.hard_token_cap,
-                "calls": {key: call.model_dump() for key, call in self._calls.items()}}
+                "calls": {key: call.model_dump() for key, call in self._calls.items()
+                          if agent_id is None or call.agent_id == agent_id}}
 
     def restore(self, snapshot: dict, *, allow_cap_increase: bool = False) -> None:
         # An overlapping checkpoint may contain a sibling's in-flight reservation.

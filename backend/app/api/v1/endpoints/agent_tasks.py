@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import case, func, null, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
@@ -49,6 +49,7 @@ from app.services.audit_engine.persistence import (
     request_task_cancel,
     run_v2_task_worker,
     runtime_event_to_sse_dict,
+    task_timeout_seconds,
     worker_instance_id,
 )
 from app.services.audit_engine.workspace_loader import (
@@ -85,20 +86,13 @@ _VALID_FINDING_STATUSES = {
 # ============ Schemas ============
 
 
-_PROFILE_DEFAULT_TOKEN_BUDGETS = {
-    "quick": 5_000_000,
-    "standard": 15_000_000,
-    "deep": 30_000_000,
-}
-
-
 class AgentTaskCreate(BaseModel):
     project_id: str = Field(..., description="项目 ID")
     name: Optional[str] = Field(None, description="任务名称")
     description: Optional[str] = Field(None, description="任务描述")
     engine_mode: Literal["standard", "deep_joern", "deep_codeql"] = EngineMode.STANDARD
-    audit_profile: Literal["quick", "standard", "deep"] = AuditProfile.STANDARD
-    max_concurrency: int = Field(4, ge=1, le=16)
+    audit_profile: Optional[Literal["quick", "standard", "deep"]] = AuditProfile.DEEP
+    max_concurrency: int = Field(6, ge=1, le=16)
     audit_scope: Optional[dict[str, Any]] = None
     target_vulnerabilities: Optional[list[str]] = None
     verification_level: str = Field("sandbox")
@@ -107,14 +101,19 @@ class AgentTaskCreate(BaseModel):
     target_files: Optional[list[str]] = None
     max_iterations: int = Field(50, ge=1, le=200)
     token_budget: Optional[int] = Field(None, ge=0)
-    timeout_seconds: int = Field(1800, ge=60, le=7200)
+    timeout_seconds: Optional[int] = Field(None, ge=0, le=86400)
+
+    @field_validator("audit_profile")
+    @classmethod
+    def default_profile(cls, value):
+        return value or AuditProfile.DEEP
 
 
 class AgentTaskResumeRequest(BaseModel):
     checkpoint_id: Optional[str] = None
     token_budget: Optional[int] = Field(None, ge=0)
     additional_token_budget: Optional[int] = Field(None, ge=1000)
-    timeout_seconds: Optional[int] = Field(None, ge=60, le=7200)
+    timeout_seconds: Optional[int] = Field(None, ge=0, le=86400)
 
 
 class AgentTaskResponse(BaseModel):
@@ -131,8 +130,9 @@ class AgentTaskResponse(BaseModel):
     engine_version: str = "v2"
     engine_mode: str = EngineMode.STANDARD
     audit_profile: str = AuditProfile.STANDARD
-    max_concurrency: int = 4
+    max_concurrency: int = 6
     token_budget: int | None = None
+    timeout_seconds: Optional[int] = None
     repo_stats: Optional[dict[str, Any]] = None
     attack_surface_summary: Optional[dict[str, Any]] = None
     slices_total: int = 0
@@ -380,7 +380,7 @@ async def _get_project_root(
     )
 
 
-async def _run_agent_task(task_id: str, timeout_seconds: float, *, resume: bool = False,
+async def _run_agent_task(task_id: str, timeout_seconds: float | None, *, resume: bool = False,
                           checkpoint_id: Optional[str] = None) -> None:
     """Thin hook for task execution (patchable by unit/reliability tests)."""
     del timeout_seconds
@@ -394,7 +394,7 @@ async def _execute_agent_task(task_id: str, *, resume: bool = False, checkpoint_
         task = await db.get(AgentTask, task_id)
         if task is None or task.status in _TERMINAL_TASK_STATUSES:
             return
-        timeout_seconds = float(task.timeout_seconds or 1800)
+        timeout_seconds = task_timeout_seconds(task)
 
     active = _running_asyncio_tasks.get(task_id)
     if active is not None and not active.done():
@@ -404,8 +404,10 @@ async def _execute_agent_task(task_id: str, *, resume: bool = False, checkpoint_
     worker = asyncio.create_task(_run_agent_task(task_id, timeout_seconds, **options))
     _running_asyncio_tasks[task_id] = worker
     try:
-        await asyncio.wait_for(asyncio.shield(worker), timeout=max(0.01, timeout_seconds))
-    except TimeoutError:
+        done, _ = await asyncio.wait((worker,), timeout=timeout_seconds)
+        if done:
+            worker.result()
+            return
         ev = _cancel_events.get(task_id)
         if ev is not None:
             ev.set()
@@ -608,10 +610,9 @@ async def create_agent_task(
         exclude_patterns=request.exclude_patterns,
         target_files=request.target_files,
         max_iterations=request.max_iterations,
-        # An explicit SQL NULL overrides the legacy ORM insert default.
-        token_budget=_PROFILE_DEFAULT_TOKEN_BUDGETS[request.audit_profile]
-        if request.token_budget is None else request.token_budget or null(),
-        timeout_seconds=request.timeout_seconds,
+        # Explicit SQL NULLs override the legacy ORM insert defaults.
+        token_budget=request.token_budget or null(),
+        timeout_seconds=request.timeout_seconds or null(),
         security_score=None,
         created_by=current_user.id,
     )
@@ -710,14 +711,21 @@ async def resume_agent_task(
         if not exists:
             raise HTTPException(status_code=404, detail="检查点不存在")
     spent = task.tokens_used or 0
-    if body.token_budget is not None:
+    if "token_budget" in body.model_fields_set:
         task.token_budget = body.token_budget or None
     elif body.additional_token_budget is not None:
         task.token_budget = spent + body.additional_token_budget
-    elif task.token_budget is not None and spent >= int(task.token_budget * 0.9):
-        task.token_budget = spent + _PROFILE_DEFAULT_TOKEN_BUDGETS.get(task.audit_profile or "standard", 5_000_000)
-    if body.timeout_seconds is not None:
-        task.timeout_seconds = body.timeout_seconds
+    elif task.token_budget and task.status == AgentTaskStatus.COMPLETED:
+        # The public status also represents partial and budget-exhausted runs.
+        outcome = await db.scalar(select(AgentTreeNode.status).where(
+            AgentTreeNode.task_id == task_id, AgentTreeNode.agent_id == "orchestrator",
+        ))
+        if outcome == "budget_exhausted" or (
+            outcome is None and (task.error_message or "").startswith("Token 预算已耗尽")
+        ):
+            task.token_budget = spent + 20_000_000
+    if "timeout_seconds" in body.model_fields_set:
+        task.timeout_seconds = body.timeout_seconds or None
     task.error_message = task.completed_at = None
     task.status = AgentTaskStatus.RUNNING
     task.audit_plan = {**plan, "auto_retry_count": 0, "worker_instance": worker_instance_id()}
