@@ -33,12 +33,16 @@
 
 ## 📰 News
 
-**November 30, 2026 — DeepAudit v4.0.0**
+> [!IMPORTANT]
+> **🚀 2026-11-30 | [DeepAudit v4.0.0 Released](https://github.com/lintsinghua/DeepAudit/releases/tag/v4.0.0) — Complete Architecture Rebuild, 93.0% OWASP BenchmarkJava v1.2 Score (0.0% FPR)**
 
-- **Deterministic Code Intelligence and a 6-Phase Adversarial Multi-Agent Engine.** A Tree-sitter AST index, SQLite FTS5, a call graph and offline SAST replace the previous chunk-retrieval pipeline. Optional Joern CPG or CodeQL adds cross-file evidence. HardGate checks source citations and the roles coordinate through a Shared Blackboard.
-- **OWASP BenchmarkJava v1.2.** On 274 strictly stratified cases with ground-truth hints removed, DeepAudit scored **93.0%** with **93.0%** recall, **0.0%** FPR, **100.0%** precision and **96.4%** F1. Eight of 11 CWE categories scored **100.0%**.
-- **Full-repo coalescing scan, V3 terminal workbench and two-tier checkpoint resume.** The default deep scan groups related files across the whole repository by risk. The files and signals in scope determine the slice count for every audit profile. The engine saves `blackboard_delta` and updates live and review checkpoints in place. Recoverable failures get one automatic retry, with one-click manual resume available afterward. Reports export to Markdown / JSON / HTML / PDF.
-- **v4.0.0 moves the default branch to `master`.** The deployment commands below follow that branch.
+| OWASP Score | Recall (TPR) | False Positive Rate (FPR) | Precision | F1 Score | Perfect CWE Categories | Runtime / Cost |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **93.0%** | **93.0%** *(132/142)* | **0.0%** *(0/132)* | **100.0%** | **96.4%** | **8 / 11 at 100%** | **35m 49s · ~US$2.44** |
+
+- **🔥 Ground-Up Architecture Rebuild (Replacing RAG with Deterministic Code Intelligence):** Fully retires the legacy chunk-based RAG / ChromaDB / LangChain pipeline in favor of **two-layer deterministic code intelligence** (Tree-sitter AST, SQLite FTS5, call graph, on-demand LSP, offline SAST, plus optional Joern CPG / CodeQL) and a **6-phase adversarial multi-agent engine** (`Baseline → Architect → Parallel Hunt → Critic → Verifier → Report`), backed by **HardGate lexical source validation**, a **Shared Blackboard**, risk-weighted full-repo coalescing, the V3 terminal workbench, incremental checkpoint resume, and Markdown / JSON / HTML / PDF export.
+- **📊 Measured Benchmark Performance (High Recall, Zero False Positives, Low Cost):** Evaluated end to end on a leak-free, strictly stratified 274-case [OWASP BenchmarkJava v1.2](#-benchmark-evaluation) sample with full Critic and Verifier enabled, achieving **93.0% OWASP Score**, **93.0% TPR**, **0.0% FPR**, **100.0% Precision**, and **96.4% F1**, with **8 of 11 CWE categories at 100.0%**. Completed 35/35 slices, 207/207 SAST signals, and 313/313 sub-agents with an **82.8%** prompt cache hit rate at **~US$2.44** total API cost.
+- **🔀 Default Branch Switch:** `v4.0.0` moves the default branch to `master`; all deployment commands below point to `master` (see [v4.0.0 Release Notes](https://github.com/lintsinghua/DeepAudit/releases/tag/v4.0.0)).
 
 ---
 

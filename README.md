@@ -33,12 +33,16 @@
 
 ## 📰 News
 
-**2026-11-30 — DeepAudit v4.0.0 发布**
+> [!IMPORTANT]
+> **🚀 2026-11-30｜[DeepAudit v4.0.0 正式发布](https://github.com/lintsinghua/DeepAudit/releases/tag/v4.0.0) — 底层架构彻底重构，OWASP BenchmarkJava v1.2 实测得分 93.0%（零误报）**
 
-- **确定性代码智能与六阶段对抗式多智能体引擎。** Tree-sitter AST、SQLite FTS5、调用图和离线 SAST 取代了旧版的代码分块检索。可选的 Joern CPG 或 CodeQL 补充跨文件证据，HardGate 校验源码引用，各角色通过 Shared Blackboard 共享审计进度。
-- **OWASP BenchmarkJava v1.2。** 在严格分层、移除答案线索的 274 个用例中，OWASP 得分 **93.0%**，召回率 **93.0%**，误报率 **0.0%**，精确率 **100.0%**，F1 **96.4%**。11 个 CWE 类别中有 8 个得分为 **100.0%**。
-- **全仓聚合深扫、V3 终端工作台与两级恢复。** 默认全仓深扫按风险聚合切片，各档位的切片数由仓库中识别出的相关文件和信号决定。引擎增量写入 `blackboard_delta`，原位更新实时和复核检查点。可恢复错误最多自动重试一次，也可一键**断点续跑**。报告支持 Markdown / JSON / HTML / PDF。
-- **v4.0.0 将默认分支切换为 `master`。** 下方部署命令均指向该分支。
+| OWASP 综合得分 | 召回率 (TPR) | 误报率 (FPR) | 精确率 (Precision) | F1 分数 | 满分类别 | 实测耗时 / 成本 |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **93.0%** | **93.0%** *(132/142)* | **0.0%** *(0/132)* | **100.0%** | **96.4%** | **8 / 11 类 100%** | **35m 49s · ~US$2.44** |
+
+- **🔥 底层架构彻底重构升级（告别 RAG，迈向确定性代码智能）**：全面废弃旧版代码分块检索（RAG / ChromaDB / LangChain），从底层重构为**两层确定性代码智能**（Tree-sitter AST + SQLite FTS5 + 调用图 + 按需 LSP + 离线 SAST，可选 Joern CPG / CodeQL）与**六阶段对抗式多智能体引擎**（`Baseline → Architect → Parallel Hunt → Critic → Verifier → Report`），结合 **HardGate 源码词法硬校验**与 **Shared Blackboard** 协同，并同步升级全仓风险聚合深扫、V3 终端工作台、增量检查点一键**断点续跑**与四格式报告导出。
+- **📊 客观实测：高精度、零误报、低成本**：在 [OWASP BenchmarkJava v1.2](#-基准评测表现) 严格分层、去除答案泄露的 274 题端到端实测（完整启用 Critic + Verifier）中，取得 **93.0% OWASP 得分 / 0.0% 误报率 / 100.0% 精确率 / 96.4% F1**，11 个 CWE 类别中有 **8 类取得 100.0%**；35/35 切片、207/207 条 SAST 信号与 313/313 子智能体全部完成，Prompt 缓存命中率 **82.8%**，单次实测总费用仅约 **US$2.44**。
+- **🔀 默认分支切换**：自 `v4.0.0` 起默认分支正式切换为 `master`，下方一键部署命令与文档已全部同步（完整改动见 [v4.0.0 Release Notes](https://github.com/lintsinghua/DeepAudit/releases/tag/v4.0.0)）。
 
 ---
 
