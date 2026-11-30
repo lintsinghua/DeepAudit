@@ -1192,4 +1192,171 @@ async def test_transient_sibling_reservation_waits_without_double_billing():
     release.set()
     await asyncio.gather(first, second)
     assert len(service.requests) == 2 and budget.usage.total_tokens == 8
-    assert not budget.cost_known and budget.in_flight == 0
+    assert not budget.cost_known and not budget.has_observed_cost and budget.in_flight == 0
+
+
+async def test_same_file_critics_serialize_with_fresh_verdicts_and_preserve_partial_cost(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "def handler(user_input):\n    return eval(user_input)\n", encoding="utf-8"
+    )
+    active_same_file = 0
+    max_overlap = 0
+    seen_related: dict[str, list[dict]] = {}
+    turn_counter = {"n": 0}
+
+    class CriticScript(ScriptedLLM):
+        async def chat_completion_stream(self, messages, **options):
+            nonlocal active_same_file, max_overlap
+            task = json.loads(messages[1]["content"])
+            system = messages[0]["content"]
+            turn_counter["n"] += 1
+            # Omit cost_usd on the very last call to simulate 1 unpriced retry among priced calls.
+            usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+            if turn_counter["n"] <= 3:
+                usage["cost_usd"] = 0.01
+
+            if system == prompts.ARCHITECT_SYSTEM_PROMPT:
+                calls = [
+                    submit(
+                        "architecture_plan",
+                        defense_primitives=[],
+                        taint_spec={},
+                        entry_points=["app.py:1 handler"],
+                        slices=[
+                            {
+                                "slice_id": "s1",
+                                "slice_type": "entrypoint_module",
+                                "title": "App",
+                                "priority": "P0",
+                                "target_files": ["app.py"],
+                            }
+                        ],
+                        summary="Mapped app.",
+                    )
+                ]
+            elif system.startswith(prompts._HUNTER[:40]):
+                if len(messages) == 2:
+                    calls = [
+                        tool(
+                            "submit_candidate_finding",
+                            finding_id="f-a",
+                            slice_id="s1",
+                            title="Eval injection A",
+                            vulnerability_type="code_injection",
+                            cwe_id="CWE-94",
+                            severity="high",
+                            file_path="app.py",
+                            line_start=2,
+                            line_end=2,
+                            symbol_name="handler",
+                            summary="Direct eval.",
+                            evidence_chain=[
+                                {
+                                    "step": 1,
+                                    "file_path": "app.py",
+                                    "line_start": 1,
+                                    "line_end": 1,
+                                    "symbol": "handler",
+                                    "role": "source",
+                                    "code_snippet": "def handler(user_input):",
+                                    "explanation": "External input.",
+                                },
+                                {
+                                    "step": 2,
+                                    "file_path": "app.py",
+                                    "line_start": 2,
+                                    "line_end": 2,
+                                    "symbol": "handler",
+                                    "role": "sink",
+                                    "code_snippet": "return eval(user_input)",
+                                    "explanation": "Passed to eval.",
+                                },
+                            ],
+                        ),
+                        tool(
+                            "submit_candidate_finding",
+                            finding_id="f-b",
+                            slice_id="s1",
+                            title="Command-like eval B",
+                            vulnerability_type="command_injection",
+                            cwe_id="CWE-78",
+                            severity="high",
+                            file_path="app.py",
+                            line_start=2,
+                            line_end=2,
+                            symbol_name="handler",
+                            summary="Duplicate eval sink reported under second CWE.",
+                            evidence_chain=[
+                                {
+                                    "step": 1,
+                                    "file_path": "app.py",
+                                    "line_start": 1,
+                                    "line_end": 1,
+                                    "symbol": "handler",
+                                    "role": "source",
+                                    "code_snippet": "def handler(user_input):",
+                                    "explanation": "External input.",
+                                },
+                                {
+                                    "step": 2,
+                                    "file_path": "app.py",
+                                    "line_start": 2,
+                                    "line_end": 2,
+                                    "symbol": "handler",
+                                    "role": "sink",
+                                    "code_snippet": "return eval(user_input)",
+                                    "explanation": "Passed to eval.",
+                                },
+                            ],
+                        ),
+                    ]
+                else:
+                    calls = [tool("complete_slice", slice_id="s1", summary="Done.")]
+            else:
+                fid = task["finding_ids"][0]
+                active_same_file += 1
+                max_overlap = max(max_overlap, active_same_file)
+                seen_related[fid] = task["related_candidates"]
+                await asyncio.sleep(0.02)
+                active_same_file -= 1
+                already_accepted = any(r["critic_verdict"] == "accepted" for r in task["related_candidates"])
+                calls = [
+                    submit(
+                        "critic_review",
+                        finding_id=fid,
+                        verdict="rejected_fp" if already_accepted else "accepted",
+                        confidence=0.95,
+                        reasoning="Duplicate of accepted sibling." if already_accepted else "Confirmed.",
+                        duplicate_of_finding_id="f-a" if already_accepted else None,
+                    )
+                ]
+            raw_calls = calls
+            formatted_calls = [
+                {
+                    "id": f"call-{turn_counter['n']}-{i}",
+                    "type": "function",
+                    "function": {"name": name, "arguments": json.dumps(args)},
+                }
+                for i, (name, args) in enumerate(raw_calls)
+            ]
+            yield {
+                "type": "done",
+                "content": "",
+                "finish_reason": "tool_calls",
+                "tool_calls": formatted_calls,
+                "usage": usage,
+            }
+
+    config = AuditPipelineConfig(
+        project_root=tmp_path, use_sandbox=False, enable_verifier=False, max_concurrency=4
+    )
+    result = await run_standalone_audit(config, CriticScript(None))
+    assert result.status == "completed"
+    # Same-file critics must run serially (no concurrent overlap) so f-b sees f-a's accepted verdict.
+    assert max_overlap == 1
+    assert seen_related["f-a"][0]["critic_verdict"] is None
+    assert seen_related["f-b"][0]["critic_verdict"] == "accepted"
+    verdicts = {f.finding_id: f.critic_verdict for f in result.findings}
+    assert verdicts == {"f-a": "accepted", "f-b": "rejected_fp"}
+    # Partial cost reporting (3 priced calls + 1 unpriced call) must retain observed cost ($0.03), not None.
+    assert result.usage.cost_usd == pytest.approx(0.03)

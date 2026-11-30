@@ -172,6 +172,19 @@ class SubmitArtifactTool(AuditTool[Submission]):
                     finding_id=payload.finding_id,
                 )
             if isinstance(payload, CriticReview):
+                if payload.verdict == "rejected_fp" and payload.duplicate_of_finding_id:
+                    retained = await self.board.get_finding(payload.duplicate_of_finding_id)
+                    if (
+                        retained is None
+                        or retained.finding_id == finding.finding_id
+                        or retained.critic_verdict == "rejected_fp"
+                    ):
+                        return ToolExecutionResult.failure(
+                            "invalid_duplicate_reference",
+                            f"Cannot reject as duplicate of '{payload.duplicate_of_finding_id}' because "
+                            "that finding does not exist, matches this finding, or is already rejected_fp. "
+                            "Evaluate this finding independently.",
+                        )
                 finding.original_severity = finding.original_severity or finding.severity
                 finding.critic_verdict = payload.verdict
                 finding.critic_confidence = payload.confidence

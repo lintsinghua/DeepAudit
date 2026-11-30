@@ -1055,7 +1055,12 @@ async def test_running_sibling_and_ordered_blackboard_deltas_restore_at_historic
         writes = (await db.scalars(select(AgentCheckpoint).where(
             AgentCheckpoint.task_id == task_id, AgentCheckpoint.checkpoint_type == "write_result",
         ).order_by(AgentCheckpoint.created_at))).all()
-    triage, summary = [w for w in writes if "blackboard_delta" in w.checkpoint_metadata]
+    assert writes and all(
+        "blackboard_delta" in w.checkpoint_metadata and "blackboard" not in w.checkpoint_metadata
+        for w in writes
+    )
+    triage = next(w for w in writes if "signals" in w.checkpoint_metadata["blackboard_delta"])
+    summary = next(w for w in writes if "function_summaries" in w.checkpoint_metadata["blackboard_delta"])
     assert triage.checkpoint_metadata["blackboard_delta"]["signals"] == {"0": {"triage_status": "skipped"}}
     assert set(summary.checkpoint_metadata["blackboard_delta"]) == {"function_summaries"}
     for write in (triage, summary):
@@ -1172,3 +1177,49 @@ def test_pg_sanitization_helpers():
     }
     assert _clamp("abc\x00defgh", 5) == "abcde"
     assert _clamp(None, 5) is None
+
+
+async def test_orchestrator_review_checkpoints_upsert_in_place(api_env):
+    from app.services.audit_engine.persistence import load_resume_state, persist_checkpoint
+
+    client, factory = api_env["client"], api_env["session_factory"]
+    task_id = (await client.post("/api/v1/agent-tasks/", json={"project_id": api_env["project"].id})).json()["id"]
+
+    def make_review_record(name: str, iteration: int, finding_status: str) -> dict:
+        return {
+            "agent_id": "orchestrator",
+            "agent_name": "Audit orchestrator",
+            "agent_type": "orchestrator",
+            "parent_agent_id": None,
+            "iteration": iteration,
+            "status": "running",
+            "total_tokens": iteration * 100,
+            "tool_calls": iteration,
+            "findings_count": 1,
+            "checkpoint_type": "review",
+            "checkpoint_name": name,
+            "state_data": {
+                "version": 2,
+                "phase": "critic" if name == "critic_batch" else "verification",
+                "status": "running",
+                "blackboard": {"task_id": task_id, "slices": {}, "signals": {}, "findings": {"f1": {"status": finding_status}}},
+                "nodes": {"orchestrator": {"agent_id": "orchestrator", "role": "orchestrator", "name": "Audit orchestrator"}},
+            },
+        }
+
+    for i in range(1, 5):
+        await persist_checkpoint(factory, task_id, make_review_record("critic_batch", i, f"critic-{i}"))
+    for i in range(5, 9):
+        await persist_checkpoint(factory, task_id, make_review_record("verify_finding", i, f"verify-{i}"))
+
+    async with factory() as db:
+        rows = (
+            await db.execute(select(AgentCheckpoint).where(AgentCheckpoint.task_id == task_id))
+        ).scalars().all()
+        task = await db.get(AgentTask, task_id)
+        assert len(rows) == 2
+        assert {r.checkpoint_name for r in rows} == {"critic_batch", "verify_finding"}
+        assert task.audit_plan["checkpoint_count"] == 2
+
+    restored = await load_resume_state(factory, task_id)
+    assert restored["blackboard"]["findings"]["f1"]["status"] == "verify-8"

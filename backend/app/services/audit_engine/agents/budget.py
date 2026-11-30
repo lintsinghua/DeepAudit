@@ -18,13 +18,21 @@ class AuditTokenBudget(TokenBudget):
         self.in_flight = 0
         self.changed = asyncio.Event()
         self.cost_known = True
+        self.has_observed_cost = False
 
     def snapshot(self, agent_id: str | None = None) -> dict:
-        return {**super().snapshot(agent_id), "cost_known": self.cost_known}
+        return {
+            **super().snapshot(agent_id),
+            "cost_known": self.cost_known,
+            "has_observed_cost": self.has_observed_cost,
+        }
 
     def restore(self, snapshot: dict, *, allow_cap_increase: bool = False) -> None:
         super().restore(snapshot, allow_cap_increase=allow_cap_increase)
         self.cost_known &= snapshot.get("cost_known", True)
+        self.has_observed_cost |= bool(snapshot.get("has_observed_cost")) or any(
+            call.settled and call.usage.cost_usd > 0 for call in self._calls.values()
+        )
 
     def account_interrupted_calls(self) -> None:
         # After process loss no live provider request can settle these reservations.
@@ -50,7 +58,9 @@ class AuditTokenBudget(TokenBudget):
 
     def settle(self, call_id: str, usage: TokenTotals):
         super().settle(call_id, usage)
-        self.cost_known &= "cost_usd" in usage.model_fields_set
+        reported_cost = "cost_usd" in usage.model_fields_set
+        self.cost_known &= reported_cost
+        self.has_observed_cost |= reported_cost
         self.in_flight -= 1
         self.changed.set()
         self.changed = asyncio.Event()

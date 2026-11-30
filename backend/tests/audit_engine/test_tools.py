@@ -762,3 +762,34 @@ async def test_sandbox_exec_and_loopback_http_tools(ctx):
         assert (
             await verifier_tools["sandbox_http"].run({"method": "GET", "path": bad_path, "port": 8080})
         ).is_error
+
+
+async def test_critic_cannot_reject_as_duplicate_of_already_rejected_or_missing_finding(ctx):
+    f1 = candidate("f1").model_dump()
+    f2 = {**candidate("f2").model_dump(), "cwe_id": "CWE-564", "vulnerability_type": "hql_injection"}
+    assert not (await submit(ctx, "hunter", "candidate_finding", f1)).is_error
+    assert not (await submit(ctx, "hunter", "candidate_finding", f2)).is_error
+    # Reject f1 first
+    assert not (
+        await submit(
+            ctx,
+            "critic",
+            "critic_review",
+            {"finding_id": "f1", "verdict": "rejected_fp", "confidence": 0.9, "reasoning": "FP."},
+        )
+    ).is_error
+    # Rejecting f2 as a duplicate of already-rejected f1 (or missing f999) must fail with invalid_duplicate_reference.
+    for target_id in ("f1", "f2", "f999"):
+        res = await submit(
+            ctx,
+            "critic",
+            "critic_review",
+            {
+                "finding_id": "f2",
+                "verdict": "rejected_fp",
+                "confidence": 0.9,
+                "reasoning": "Duplicate.",
+                "duplicate_of_finding_id": target_id,
+            },
+        )
+        assert res.is_error and "invalid_duplicate_reference" in res.content

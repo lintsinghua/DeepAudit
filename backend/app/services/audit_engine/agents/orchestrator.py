@@ -224,7 +224,7 @@ class AuditOrchestrator:
                 f"{len(accepted)} findings accepted, {coverage.findings_rejected_fp} rejected."
             )
         usage = self.budget.usage.model_dump()
-        if not self.budget.cost_known:
+        if not self.budget.cost_known and not self.budget.has_observed_cost:
             usage["cost_usd"] = None
         return AuditPipelineResult(
             task_id=self.config.task_id,
@@ -286,6 +286,7 @@ class AuditOrchestrator:
         if state["blackboard"]["task_id"] != self.config.task_id:
             raise ValueError("Checkpoint belongs to another task")
         self.board = await AuditBlackboard.from_snapshot(state["blackboard"], self.task_dir)
+        self._last_checkpoint_board = deepcopy(state["blackboard"])
         self.repo_stats = deepcopy(state.get("repo_stats", {}))
         self.p0_signals = set(state.get("p0_signals", []))
         self.warnings = list(state.get("warnings", []))
@@ -552,8 +553,7 @@ class AuditOrchestrator:
                         metadata.update(duration_ms=node.duration_ms, result_summary=node.result_summary)
                     if wrote:
                         board = await self.board.to_snapshot()
-                        if (self._last_checkpoint_board is not None and write_action in
-                                ("record_defense", "record_function_summary", "update_signal_triage")):
+                        if self._last_checkpoint_board is not None:
                             metadata["blackboard_delta"] = blackboard_delta(self._last_checkpoint_board, board)
                         else:
                             metadata["blackboard"] = board
@@ -834,9 +834,6 @@ class AuditOrchestrator:
             key=lambda f: f["finding_id"],
         )
         size = 1
-        by_file = defaultdict(list)
-        for finding in findings:
-            by_file[finding["file_path"]].append(finding)
         if verify:
             findings = [f for f in findings if f["critic_verdict"] in {"accepted", "downgraded"}
                         and f["verification_status"] != "confirmed"]
@@ -877,6 +874,13 @@ class AuditOrchestrator:
                     resume_checkpoint=checkpoint,
                 )
             else:
+                live_board = await self.board.to_snapshot()
+                live_by_file = defaultdict(list)
+                for candidate in sorted(
+                    (f for f in live_board["findings"].values() if f["hard_gate_passed"]),
+                    key=lambda f: f["finding_id"],
+                ):
+                    live_by_file[candidate["file_path"]].append(candidate)
                 task["related_candidates"] = await self._packet(
                     [
                         {
@@ -891,7 +895,7 @@ class AuditOrchestrator:
                             "critic_verdict": f.get("critic_verdict"),
                         }
                         for path in sorted(files)
-                        for f in by_file[path]
+                        for f in live_by_file[path]
                         if f["finding_id"] not in ids
                     ]
                 )
@@ -911,7 +915,25 @@ class AuditOrchestrator:
             finally:
                 await self._save_orchestrator_checkpoint("review", "verify_finding" if verify else "critic_batch")
 
-        await self._pool((findings[i : i + size] for i in range(0, len(findings), size)), review_and_save)
+        if verify:
+            await self._pool((findings[i : i + size] for i in range(0, len(findings), size)), review_and_save)
+        else:
+            # Serialize same-file Critic reviews so concurrent Critics never mutually reject duplicates,
+            # while keeping distinct files fully parallel across max_concurrency workers.
+            pending_by_file = defaultdict(list)
+            for finding in findings:
+                pending_by_file[finding["file_path"]].append(finding)
+
+            async def review_file_group(file_findings):
+                for i in range(0, len(file_findings), size):
+                    if self.cancel.is_set() or self.budget_limited:
+                        return
+                    await review_and_save(file_findings[i : i + size])
+
+            await self._pool(
+                (pending_by_file[path] for path in sorted(pending_by_file)),
+                review_file_group,
+            )
 
     async def _phases(self, stack, scratch):
         for phase in ("baseline", "architect", "hunting", "critic", "verification"):

@@ -212,6 +212,19 @@ async def _add_checkpoint(db, task: AgentTask, record: dict) -> None:
         elif kind == "completed":
             state = _compact_agent_checkpoint(state)
             await db.execute(delete(AgentCheckpoint).where(*live_scope))
+    elif kind == "review":
+        review_name = _clamp(record.get("checkpoint_name"), 255)
+        live_id = await db.scalar(
+            select(AgentCheckpoint.id)
+            .where(
+                AgentCheckpoint.task_id == task.id,
+                AgentCheckpoint.agent_id == "orchestrator",
+                AgentCheckpoint.checkpoint_type == "review",
+                AgentCheckpoint.checkpoint_name == review_name,
+            )
+            .order_by(AgentCheckpoint.created_at.desc(), AgentCheckpoint.id.desc())
+            .limit(1)
+        )
     values = dict(
         iteration=record.get("iteration", 0),
         status=_clamp(record["status"], 30), total_tokens=record.get("total_tokens", 0),
@@ -714,6 +727,7 @@ async def _state_from_tables(db, task: AgentTask) -> dict:
     nodes, slice_checkpoints = {}, {}
     budget = AuditTokenBudget(task.token_budget)
     budget.cost_known = not task.tokens_used or task.estimated_cost_usd is not None
+    budget.has_observed_cost = task.estimated_cost_usd is not None
     for n in await rows(AgentTreeNode):
         ckpt = n.checkpoint_state or {}
         key = slice_keys.get(n.slice_id) or ckpt.get("slice_id") or assigned_slices.get(n.agent_id)
