@@ -38,7 +38,11 @@ class AuditTool(BaseAuditTool[Args]):
         return _write_locks.setdefault(self.board, asyncio.Lock())
 
     async def output(self, value: Any) -> ToolExecutionResult:
-        content = value if isinstance(value, str) else to_json(value, indent=2).decode()
+        if isinstance(value, str):
+            content = value
+        else:
+            compact = to_json(value).decode()
+            content = compact if len(compact) <= 6000 else to_json(value, indent=2).decode()
         saved = await self.board.artifacts.store_output(content)
         if saved.artifact_id:
             content = to_json(

@@ -73,6 +73,14 @@ def check_result(tool: str, result: ExecResult, codes: tuple[int, ...] = (0,)) -
                 message = "\n".join(_diagnostics(json.loads(result.stdout))) or message
             except (ValueError, AttributeError):
                 pass
+        if "panic:" in message and "goroutine " in message:
+            panic_lines = [
+                line.strip()
+                for line in message.splitlines()
+                if line.strip() and not line.strip().startswith(("goroutine ", "/"))
+            ]
+            panic_idx = next((i for i, l in enumerate(panic_lines) if "panic:" in l), 0)
+            message = " | ".join(panic_lines[panic_idx : panic_idx + 2])[:300]
         raise RuntimeError(message[:2000] or f"{tool} exited with code {result.exit_code}")
 
 

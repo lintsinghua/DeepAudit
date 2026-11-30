@@ -83,6 +83,13 @@ _VALID_FINDING_STATUSES = {
 # ============ Schemas ============
 
 
+_PROFILE_DEFAULT_TOKEN_BUDGETS = {
+    "quick": 500_000,
+    "standard": 1_500_000,
+    "deep": 3_000_000,
+}
+
+
 class AgentTaskCreate(BaseModel):
     project_id: str = Field(..., description="项目 ID")
     name: Optional[str] = Field(None, description="任务名称")
@@ -97,7 +104,7 @@ class AgentTaskCreate(BaseModel):
     exclude_patterns: Optional[list[str]] = None
     target_files: Optional[list[str]] = None
     max_iterations: int = Field(50, ge=1, le=200)
-    token_budget: Optional[int] = Field(100000, ge=1000)
+    token_budget: Optional[int] = Field(None, ge=1000)
     timeout_seconds: int = Field(1800, ge=60, le=7200)
 
 
@@ -582,8 +589,11 @@ async def create_agent_task(
         exclude_patterns=request.exclude_patterns,
         target_files=request.target_files,
         max_iterations=request.max_iterations,
-        token_budget=request.token_budget,
+        token_budget=request.token_budget
+        if request.token_budget is not None
+        else _PROFILE_DEFAULT_TOKEN_BUDGETS.get(request.audit_profile, 1_500_000),
         timeout_seconds=request.timeout_seconds,
+        security_score=None,
         created_by=current_user.id,
     )
     db.add(task)
@@ -783,6 +793,14 @@ async def list_agent_slices(
     current_user: User = Depends(deps.get_current_user),
 ) -> Any:
     await _get_authorized_task(db, task_id, current_user)
+    status_rank = case(
+        (AuditSlice.status == "running", 1),
+        (AuditSlice.status == "completed", 2),
+        (AuditSlice.status == "pending", 3),
+        (AuditSlice.status == "failed", 4),
+        (AuditSlice.status == "skipped_budget", 5),
+        else_=6,
+    )
     prio_rank = case(
         (AuditSlice.priority == "P0", 1),
         (AuditSlice.priority == "P1", 2),
@@ -793,7 +811,7 @@ async def list_agent_slices(
         await db.execute(
             select(AuditSlice)
             .where(AuditSlice.task_id == task_id)
-            .order_by(prio_rank, AuditSlice.created_at.asc())
+            .order_by(status_rank, prio_rank, AuditSlice.created_at.asc())
         )
     ).scalars().all()
     return rows

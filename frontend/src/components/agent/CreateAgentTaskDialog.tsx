@@ -25,6 +25,16 @@ const engines: { id: EngineMode; label: string; detail: string }[] = [
 const profiles: { id: AuditProfile; label: string }[] = [
   { id: "quick", label: "快速高危优先" }, { id: "standard", label: "平衡整仓" }, { id: "deep", label: "深度全量切片 + 变体扩扫" },
 ];
+const profileDefaultBudgets: Record<AuditProfile, string> = {
+  quick: "500000",
+  standard: "1500000",
+  deep: "3000000",
+};
+const profileHints: Record<AuditProfile, string> = {
+  quick: "聚焦 Top 4 高危切片（推荐 Token 预算 500,000+）",
+  standard: "覆盖 Top 12 关键切片（推荐 Token 预算 1,500,000+）",
+  deep: "覆盖 Top 30 切片并开启变体扩扫（推荐 Token 预算 3,000,000+）",
+};
 const excludes = ["node_modules/**", ".git/**", "dist/**", "build/**", "*.log"];
 const lines = (text: string) => [...new Set(text.split(/\r?\n/).map(value => value.trim()).filter(Boolean))];
 
@@ -49,7 +59,8 @@ function Configuration({ projects, loading, close, createStaticTask }: {
   const [engine, setEngine] = useState<EngineMode>("standard");
   const [profile, setProfile] = useState<AuditProfile>("standard");
   const [concurrency, setConcurrency] = useState("4");
-  const [budget, setBudget] = useState("100000");
+  const [budget, setBudget] = useState(profileDefaultBudgets.standard);
+  const [budgetTouched, setBudgetTouched] = useState(false);
   const [timeout, setTimeoutSeconds] = useState("1800");
   const [targets, setTargets] = useState("");
   const [patterns, setPatterns] = useState(excludes.join("\n"));
@@ -112,7 +123,7 @@ function Configuration({ projects, loading, close, createStaticTask }: {
 
   const numericFields = [
     { key: "concurrency", label: "最大并发数", value: concurrency, set: setConcurrency },
-    { key: "tokens", label: "Token 预算", value: budget, set: setBudget },
+    { key: "tokens", label: "Token 预算", value: budget, set: (value: string) => { setBudgetTouched(true); setBudget(value); } },
     { key: "timeout", label: "超时（秒）", value: timeout, set: setTimeoutSeconds },
   ];
   return <form onSubmit={submit} className="flex min-h-0 flex-1 flex-col">
@@ -152,8 +163,12 @@ function Configuration({ projects, loading, close, createStaticTask }: {
       </fieldset>
       <fieldset><legend className="mb-2 text-sm font-semibold">审计档位</legend>
         <div className="grid gap-2 sm:grid-cols-[1fr_1fr_1.6fr]">{profiles.map(item => <label key={item.id} className={cn("flex cursor-pointer items-center justify-center rounded-md border border-border px-2 py-2 text-sm focus-within:ring-2 focus-within:ring-primary", profile === item.id && "border-primary/50 bg-primary/10 font-semibold")}>
-          <input type="radio" name="audit_profile" value={item.id} checked={profile === item.id} onChange={() => setProfile(item.id)} className="sr-only" />{item.label}
+          <input type="radio" name="audit_profile" value={item.id} checked={profile === item.id} onChange={() => {
+            setProfile(item.id);
+            if (!budgetTouched) setBudget(profileDefaultBudgets[item.id]);
+          }} className="sr-only" />{item.label}
         </label>)}</div>
+        <p className="mt-1.5 text-xs text-muted-foreground">{profileHints[profile]}</p>
       </fieldset>
       <fieldset><legend className="mb-2 text-sm font-semibold">并发与预算</legend>
         <div className="grid grid-cols-3 gap-2">{numericFields.map(field => <label key={field.key} className="space-y-1 text-xs text-muted-foreground">{field.label}

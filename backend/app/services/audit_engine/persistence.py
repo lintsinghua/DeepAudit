@@ -483,8 +483,17 @@ async def sync_pipeline_state(
         if snapshot.security_score is not None:
             task.security_score = float(snapshot.security_score)
             task.quality_score = float(snapshot.security_score)
+        else:
+            task.security_score = None
         if snapshot.error:
             task.error_message = snapshot.error
+        elif snapshot.status == "budget_exhausted":
+            budget_cap = f" / {task.token_budget:,}" if task.token_budget else ""
+            task.error_message = (
+                f"Token 预算已耗尽（已消耗 {task.tokens_used:,}{budget_cap}），"
+                f"已完成 {task.slices_completed}/{task.slices_total} 个切片；"
+                "建议在新建审计时提高 Token 预算后重试。"
+            )
         if task.status in {
             AgentTaskStatus.COMPLETED,
             AgentTaskStatus.FAILED,
@@ -757,8 +766,13 @@ def build_markdown_report(
         "## 漏洞明细",
         "",
     ]
+    if task.error_message:
+        lines.insert(len(lines) - 4, f"- **任务提示**: {task.error_message}")
     if not active:
-        lines.append("本次审计未发现有效安全漏洞。")
+        if (task.slices_completed or 0) == 0 and (task.slices_total or 0) > 0:
+            lines.append("本次审计未能完成任何切片（请检查 Token 预算或错误提示），暂无有效漏洞结论。")
+        else:
+            lines.append("本次审计未发现有效安全漏洞。")
         return "\n".join(lines) + "\n"
 
     for idx, f in enumerate(active, start=1):

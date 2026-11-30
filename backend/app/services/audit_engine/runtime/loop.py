@@ -62,6 +62,7 @@ class _RunState(BaseModel):
     last_signature: str = ""
     repeats: int = 0
     text_nudges: int = 0
+    wrap_up_sent: bool = False
     terminal: bool = False
     duration_ms: int = 0
 
@@ -224,6 +225,23 @@ class AgentRunner:
                 return "completed"
             if state.iterations >= self.config.max_iterations:
                 return "max_iterations"
+            if (
+                self.config.require_terminal_tool
+                and self.config.max_iterations >= 4
+                and state.iterations == self.config.max_iterations - 2
+                and not state.wrap_up_sent
+            ):
+                state.wrap_up_sent = True
+                self.context.messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "[SYSTEM NOTICE] Only 2 iterations remain for this agent. "
+                            "Stop broad exploration and call submit_artifact with your final "
+                            "structured result immediately."
+                        ),
+                    }
+                )
 
             self.gateway.budget.check()
             model = self.gateway.for_role(self.config.role).config.model
