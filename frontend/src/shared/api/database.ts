@@ -3,54 +3,15 @@ import { isAxiosError } from "axios";
 import i18n from "@/i18n";
 import { apiClient } from "./serverClient";
 import type {
-  Profile,
   Project,
-  ProjectMember,
   AuditTask,
   AuditIssue,
   InstantAnalysis,
   CreateProjectForm,
-  CreateAuditTaskForm,
-  InstantAnalysisForm
+  CreateAuditTaskForm
 } from "../types/index";
 
-// Implement the same interface as the original localDatabase.ts but using backend API
 export const api = {
-  // ==================== Profile 相关方法 ====================
-
-  async getProfilesById(_id: string): Promise<Profile | null> {
-    try {
-      const res = await apiClient.get('/users/me');
-      return res.data;
-    } catch (e) {
-      return null;
-    }
-  },
-
-  async getProfilesCount(): Promise<number> {
-    try {
-      const res = await apiClient.get('/users/');
-      return res.data.length;
-    } catch (e) {
-      return 0;
-    }
-  },
-
-  async createProfiles(profile: Partial<Profile>): Promise<Profile> {
-    // Registration is handled separately via /auth/register
-    return profile as Profile;
-  },
-
-  async updateProfile(id: string, updates: Partial<Profile>): Promise<Profile> {
-    const res = await apiClient.patch(`/users/${id}`, updates);
-    return res.data;
-  },
-
-  async getAllProfiles(): Promise<Profile[]> {
-    const res = await apiClient.get('/users/');
-    return res.data;
-  },
-
   // ==================== Project 相关方法 ====================
 
   async getProjects(): Promise<Project[]> {
@@ -134,29 +95,6 @@ export const api = {
     await apiClient.delete(`/projects/${id}/permanent`);
   },
 
-  // ==================== ProjectMember 相关方法 ====================
-
-  async getProjectMembers(projectId: string): Promise<ProjectMember[]> {
-    try {
-      const res = await apiClient.get(`/projects/${projectId}/members`);
-      return res.data;
-    } catch (e) {
-      return [];
-    }
-  },
-
-  async addProjectMember(projectId: string, userId: string, role: string = 'member'): Promise<ProjectMember> {
-    const res = await apiClient.post(`/projects/${projectId}/members`, {
-      user_id: userId,
-      role: role
-    });
-    return res.data;
-  },
-
-  async removeProjectMember(projectId: string, memberId: string): Promise<void> {
-    await apiClient.delete(`/projects/${projectId}/members/${memberId}`);
-  },
-
   // ==================== AuditTask 相关方法 ====================
 
   async getAuditTasks(projectId?: string): Promise<AuditTask[]> {
@@ -190,12 +128,6 @@ export const api = {
     return taskRes.data;
   },
 
-  async updateAuditTask(id: string, _updates: Partial<AuditTask>): Promise<AuditTask> {
-    // Tasks are updated by backend workers, not frontend
-    const current = await this.getAuditTaskById(id);
-    return current || ({} as AuditTask);
-  },
-
   async cancelAuditTask(id: string): Promise<void> {
     await apiClient.post(`/tasks/${id}/cancel`);
   },
@@ -205,11 +137,6 @@ export const api = {
   async getAuditIssues(taskId: string): Promise<AuditIssue[]> {
     const res = await apiClient.get(`/tasks/${taskId}/issues`);
     return res.data;
-  },
-
-  async createAuditIssue(_issue: Omit<AuditIssue, 'id' | 'created_at' | 'task' | 'resolver'>): Promise<AuditIssue> {
-    // Issues are created by backend workers during scan
-    return {} as AuditIssue;
   },
 
   async updateAuditIssue(taskId: string, issueId: string, updates: Partial<AuditIssue>): Promise<AuditIssue> {
@@ -226,18 +153,6 @@ export const api = {
     } catch (e) {
       return [];
     }
-  },
-
-  async createInstantAnalysis(_analysis: InstantAnalysisForm & {
-    user_id: string;
-    analysis_result?: string;
-    issues_count?: number;
-    quality_score?: number;
-    analysis_time?: number;
-  }): Promise<InstantAnalysis> {
-    // Instant analysis is handled via /scan/instant endpoint
-    // This method is kept for compatibility
-    return {} as InstantAnalysis;
   },
 
   async deleteInstantAnalysis(analysisId: string): Promise<void> {
