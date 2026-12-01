@@ -1,3 +1,4 @@
+import i18n from "@/i18n";
 import type { CodeAnalysisResult } from "@/shared/types";
 import { apiClient } from "@/shared/api/serverClient";
 import { SUPPORTED_LANGUAGES } from '@/shared/constants';
@@ -17,7 +18,7 @@ export class CodeAnalysisEngine {
       return response.data;
     } catch (error: any) {
       console.error('Analysis failed:', error);
-      throw new Error(error.response?.data?.detail || 'Analysis failed');
+      throw new Error(error.response?.data?.detail || i18n.t("common:uiAnalysisFailed"));
     }
   }
 

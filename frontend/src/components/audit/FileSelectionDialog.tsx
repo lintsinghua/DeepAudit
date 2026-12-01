@@ -3,6 +3,7 @@
  * Cyberpunk Terminal Aesthetic
  */
 
+import { useTranslation } from "react-i18next";
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import {
     Dialog,
@@ -129,6 +130,7 @@ export default function FileSelectionDialog({
     excludePatterns,
     onConfirm,
 }: FileSelectionDialogProps) {
+  const { t: translate } = useTranslation();
     const [files, setFiles] = useState<FileNode[]>([]);
     const [loading, setLoading] = useState(false);
     const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set());
@@ -166,7 +168,7 @@ export default function FileSelectionDialog({
             setExpandedFolders(folders);
         } catch (error) {
             console.error("Failed to load files:", error);
-            toast.error("加载文件列表失败");
+            toast.error(translate("audit:couldNotLoadFileList"));
         } finally {
             setLoading(false);
         }
@@ -298,7 +300,7 @@ export default function FileSelectionDialog({
 
     const handleConfirm = () => {
         if (selectedFiles.size === 0) {
-            toast.error("请至少选择一个文件");
+            toast.error(translate("audit:selectAtLeastOneFile"));
             return;
         }
         onConfirm(Array.from(selectedFiles));
@@ -471,12 +473,12 @@ export default function FileSelectionDialog({
                     <div className="flex items-center gap-3">
                         <FolderOpen className="w-5 h-5 text-primary" />
                         <DialogTitle className="text-lg font-bold uppercase tracking-wider text-foreground">
-                            选择要审计的文件
+                            {translate("audit:selectFilesToAudit")}
                         </DialogTitle>
                     </div>
                     {excludePatterns && excludePatterns.length > 0 && (
                         <Badge className="cyber-badge-muted font-mono text-xs ml-auto">
-                            已排除 {excludePatterns.length} 种模式
+                            {translate("audit:excluded")} {excludePatterns.length} {translate("audit:patterns")}
                         </Badge>
                     )}
                 </DialogHeader>
@@ -488,7 +490,7 @@ export default function FileSelectionDialog({
                         <div className="relative flex-1 min-w-[200px]">
                             <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground w-4 h-4" />
                             <Input
-                                placeholder="搜索文件..."
+                                placeholder={translate("audit:searchFiles")}
                                 value={searchTerm}
                                 onChange={(e) => setSearchTerm(e.target.value)}
                                 className="!pl-10 h-9 cyber-input"
@@ -504,7 +506,7 @@ export default function FileSelectionDialog({
                                     onChange={(e) => setFilterType(e.target.value)}
                                     className="h-9 px-2 py-1 border border-border rounded font-mono text-xs cyber-bg-elevated text-foreground"
                                 >
-                                    <option value="">全部类型</option>
+                                    <option value="">{translate("audit:allTypes")}</option>
                                     {fileTypes.slice(0, 10).map(([ext, count]) => (
                                         <option key={ext} value={ext}>
                                             .{ext} ({count})
@@ -520,13 +522,13 @@ export default function FileSelectionDialog({
                                 onClick={() => setViewMode("tree")}
                                 className={`px-3 py-1.5 text-xs font-mono uppercase ${viewMode === "tree" ? "bg-primary text-foreground" : "bg-muted text-muted-foreground hover:bg-muted"}`}
                             >
-                                树形
+                                {translate("audit:tree")}
                             </button>
                             <button
                                 onClick={() => setViewMode("flat")}
                                 className={`px-3 py-1.5 text-xs font-mono uppercase border-l border-border ${viewMode === "flat" ? "bg-primary text-foreground" : "bg-muted text-muted-foreground hover:bg-muted"}`}
                             >
-                                列表
+                                {translate("audit:list")}
                             </button>
                         </div>
 
@@ -542,7 +544,7 @@ export default function FileSelectionDialog({
                                 className="h-8 px-3 cyber-btn-outline font-mono text-xs"
                             >
                                 <CheckSquare className="w-3 h-3 mr-1" />
-                                全选
+                                {translate("audit:selectAll")}
                             </Button>
                             <Button
                                 variant="outline"
@@ -551,7 +553,7 @@ export default function FileSelectionDialog({
                                 className="h-8 px-3 cyber-btn-outline font-mono text-xs"
                             >
                                 <Square className="w-3 h-3 mr-1" />
-                                清空
+                                {translate("audit:clear")}
                             </Button>
                             <Button
                                 variant="outline"
@@ -560,7 +562,7 @@ export default function FileSelectionDialog({
                                 className="h-8 px-3 cyber-btn-outline font-mono text-xs"
                             >
                                 <RefreshCw className="w-3 h-3 mr-1" />
-                                反选
+                                {translate("audit:invertSelection")}
                             </Button>
                             {viewMode === "tree" && (
                                 <>
@@ -571,7 +573,7 @@ export default function FileSelectionDialog({
                                         className="h-8 px-3 cyber-btn-outline font-mono text-xs"
                                     >
                                         <ChevronDown className="w-3 h-3 mr-1" />
-                                        展开
+                                        {translate("common:expand")}
                                     </Button>
                                     <Button
                                         variant="outline"
@@ -580,7 +582,7 @@ export default function FileSelectionDialog({
                                         className="h-8 px-3 cyber-btn-outline font-mono text-xs"
                                     >
                                         <ChevronRight className="w-3 h-3 mr-1" />
-                                        折叠
+                                        {translate("common:collapse")}
                                     </Button>
                                 </>
                             )}
@@ -595,21 +597,15 @@ export default function FileSelectionDialog({
                                     className="h-8 px-3 cyber-btn-outline font-mono text-xs text-muted-foreground"
                                 >
                                     <RotateCcw className="w-3 h-3 mr-1" />
-                                    重置筛选
+                                    {translate("audit:resetFilters")}
                                 </Button>
                             )}
                         </div>
                         <div className="text-sm font-mono text-muted-foreground">
-                            {searchTerm || filterType ? (
-                                <span>
-                                    筛选: {filteredFiles.length}/{files.length} 个文件，
-                                    已选 <span className="text-primary font-bold">{selectedFiles.size}</span> 个
-                                </span>
-                            ) : (
-                                <span>
-                                    共 {files.length} 个文件，已选 <span className="text-primary font-bold">{selectedFiles.size}</span> 个
-                                </span>
-                            )}
+                            {searchTerm || filterType
+                              ? translate("audit:filteredFileCount", { visible: filteredFiles.length, total: files.length })
+                              : translate("audit:fileCount", { total: files.length })}
+                            {" / "}<span className="text-primary font-bold">{translate("audit:selectedFileCount", { selected: selectedFiles.size })}</span>
                         </div>
                     </div>
 
@@ -632,8 +628,8 @@ export default function FileSelectionDialog({
                                 <FileText className="w-12 h-12 mb-2 opacity-20" />
                                 <p className="font-mono text-sm">
                                     {searchTerm || filterType
-                                        ? "没有匹配的文件"
-                                        : "没有找到文件"}
+                                        ? translate("audit:noMatchingFiles")
+                                        : translate("audit:noFilesFound")}
                                 </p>
                             </div>
                         )}
@@ -643,7 +639,7 @@ export default function FileSelectionDialog({
                 <DialogFooter className="p-5 border-t border-border bg-muted flex-shrink-0 flex justify-between">
                     <div className="text-xs font-mono text-muted-foreground flex items-center gap-2">
                         <Terminal className="w-3 h-3" />
-                        提示：点击文件夹可展开/折叠，点击文件夹复选框可批量选择
+                        {translate("audit:clickAFolderToExpandOrCollapseItSelect")}
                     </div>
                     <div className="flex gap-3">
                         <Button
@@ -651,7 +647,7 @@ export default function FileSelectionDialog({
                             onClick={() => onOpenChange(false)}
                             className="px-4 h-10 cyber-btn-outline font-mono"
                         >
-                            取消
+                            {translate("common:cancel")}
                         </Button>
                         <Button
                             onClick={handleConfirm}
@@ -659,7 +655,7 @@ export default function FileSelectionDialog({
                             className="px-5 h-10 cyber-btn-primary font-mono font-bold uppercase"
                         >
                             <FileText className="w-4 h-4 mr-2" />
-                            确认选择 ({selectedFiles.size})
+                            {translate("audit:confirmSelection")}{selectedFiles.size})
                         </Button>
                     </div>
                 </DialogFooter>

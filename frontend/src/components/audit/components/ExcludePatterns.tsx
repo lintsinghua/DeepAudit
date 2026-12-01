@@ -1,3 +1,5 @@
+import { useTranslation } from "react-i18next";
+import i18n from "@/i18n";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -8,15 +10,15 @@ export const COMMON_EXCLUDE_PATTERNS = [
   {
     label: "node_modules",
     value: "node_modules/**",
-    description: "Node.js 依赖包",
+    get description() { return i18n.t("audit:nodeJsDependencies"); },
   },
-  { label: ".git", value: ".git/**", description: "Git 版本控制文件" },
-  { label: "dist/build", value: "dist/**", description: "构建输出目录" },
-  { label: "logs", value: "*.log", description: "日志文件" },
-  { label: "cache", value: ".cache/**", description: "缓存文件" },
-  { label: "temp", value: "temp/**", description: "临时文件" },
-  { label: "vendor", value: "vendor/**", description: "第三方库" },
-  { label: "coverage", value: "coverage/**", description: "测试覆盖率报告" },
+  { label: ".git", value: ".git/**", get description() { return i18n.t("audit:gitMetadata"); } },
+  { label: "dist/build", value: "dist/**", get description() { return i18n.t("audit:buildOutput"); } },
+  { label: "logs", value: "*.log", get description() { return i18n.t("audit:logFiles"); } },
+  { label: "cache", value: ".cache/**", get description() { return i18n.t("audit:cacheFiles"); } },
+  { label: "temp", value: "temp/**", get description() { return i18n.t("audit:temporaryFiles"); } },
+  { label: "vendor", value: "vendor/**", get description() { return i18n.t("audit:thirdPartyLibraries"); } },
+  { label: "coverage", value: "coverage/**", get description() { return i18n.t("audit:testCoverageReports"); } },
 ];
 
 interface ExcludePatternsProps {
@@ -32,12 +34,13 @@ export default function ExcludePatterns({
   onAdd,
   onRemove,
 }: ExcludePatternsProps) {
+  const { t: translate } = useTranslation();
   return (
     <div className="space-y-4">
       <div>
-        <Label className="text-base font-bold uppercase">排除模式</Label>
+        <Label className="text-base font-bold uppercase">{translate("audit:exclusionPatterns")}</Label>
         <p className="text-sm text-muted-foreground mt-1 font-bold">
-          选择要从审计中排除的文件和目录模式
+          {translate("audit:chooseFileAndDirectoryPatternsToExcludeFromThe")}
         </p>
       </div>
 
@@ -75,6 +78,7 @@ export default function ExcludePatterns({
 }
 
 function CustomPatternInput({ onAdd }: { onAdd: (pattern: string) => void }) {
+  const { t: translate } = useTranslation();
   const handleAdd = (input: HTMLInputElement) => {
     if (input.value.trim()) {
       onAdd(input.value);
@@ -84,10 +88,10 @@ function CustomPatternInput({ onAdd }: { onAdd: (pattern: string) => void }) {
 
   return (
     <div className="space-y-2">
-      <Label className="font-bold uppercase">自定义排除模式</Label>
+      <Label className="font-bold uppercase">{translate("audit:customExclusionPattern")}</Label>
       <div className="flex space-x-2">
         <Input
-          placeholder="例如: *.tmp, test/**"
+          placeholder={translate("audit:exampleTmpTest")}
           onKeyPress={(e) => {
             if (e.key === "Enter") {
               handleAdd(e.currentTarget);
@@ -105,7 +109,7 @@ function CustomPatternInput({ onAdd }: { onAdd: (pattern: string) => void }) {
           }}
           className="retro-btn bg-background text-foreground h-10"
         >
-          添加
+          {translate("common:add")}
         </Button>
       </div>
     </div>
@@ -119,9 +123,10 @@ function SelectedPatterns({
   patterns: string[];
   onRemove: (pattern: string) => void;
 }) {
+  const { t: translate } = useTranslation();
   return (
     <div className="space-y-2">
-      <Label className="font-bold uppercase">已选择的排除模式</Label>
+      <Label className="font-bold uppercase">{translate("audit:selectedExclusionPatterns")}</Label>
       <div className="flex flex-wrap gap-2">
         {patterns.map((pattern) => (
           <Badge

@@ -3,6 +3,7 @@
  * 提供统一的错误处理和用户反馈机制
  */
 
+import i18n from "@/i18n";
 import { toast } from 'sonner';
 import { logger, LogCategory } from './logger';
 
@@ -67,7 +68,7 @@ class ErrorHandler {
     if (error instanceof TypeError && error.message.includes('fetch')) {
       return {
         type: ErrorType.NETWORK,
-        message: '网络连接失败，请检查网络设置',
+        message: i18n.t("common:networkConnectionFailedCheckYourNetworkSettings"),
         originalError: error,
         timestamp,
       };
@@ -82,7 +83,7 @@ class ErrorHandler {
     if (error instanceof Error) {
       return {
         type: ErrorType.UNKNOWN,
-        message: error.message || '发生未知错误',
+        message: error.message || i18n.t("common:anUnknownErrorOccurred"),
         originalError: error,
         timestamp,
       };
@@ -91,7 +92,7 @@ class ErrorHandler {
     // 其他类型
     return {
       type: ErrorType.UNKNOWN,
-      message: typeof error === 'string' ? error : '发生未知错误',
+      message: typeof error === 'string' ? error : i18n.t("common:anUnknownErrorOccurred"),
       originalError: error,
       timestamp,
     };
@@ -108,7 +109,7 @@ class ErrorHandler {
     if (!response) {
       return {
         type: ErrorType.NETWORK,
-        message: '网络请求失败，请检查网络连接',
+        message: i18n.t("common:networkRequestFailedCheckYourConnection"),
         originalError: error,
         timestamp,
       };
@@ -119,7 +120,7 @@ class ErrorHandler {
       case 400:
         return {
           type: ErrorType.VALIDATION,
-          message: response.data?.message || '请求参数错误',
+          message: response.data?.message || i18n.t("common:invalidRequestParameters"),
           code: status,
           details: response.data,
           originalError: error,
@@ -129,7 +130,7 @@ class ErrorHandler {
       case 401:
         return {
           type: ErrorType.AUTHENTICATION,
-          message: '未登录或登录已过期，请重新登录',
+          message: i18n.t("common:yourSessionIsMissingOrHasExpiredSignIn"),
           code: status,
           originalError: error,
           timestamp,
@@ -138,7 +139,7 @@ class ErrorHandler {
       case 403:
         return {
           type: ErrorType.AUTHORIZATION,
-          message: '没有权限执行此操作',
+          message: i18n.t("common:youDoNotHavePermissionToPerformThisAction"),
           code: status,
           originalError: error,
           timestamp,
@@ -147,7 +148,7 @@ class ErrorHandler {
       case 404:
         return {
           type: ErrorType.NOT_FOUND,
-          message: '请求的资源不存在',
+          message: i18n.t("common:resourceNotFound"),
           code: status,
           originalError: error,
           timestamp,
@@ -157,7 +158,7 @@ class ErrorHandler {
       case 504:
         return {
           type: ErrorType.TIMEOUT,
-          message: '请求超时，请稍后重试',
+          message: i18n.t("common:requestTimedOutTryAgainLater"),
           code: status,
           originalError: error,
           timestamp,
@@ -168,7 +169,7 @@ class ErrorHandler {
       case 503:
         return {
           type: ErrorType.API,
-          message: '服务器错误，请稍后重试',
+          message: i18n.t("common:serverErrorTryAgainLater"),
           code: status,
           details: response.data,
           originalError: error,
@@ -178,7 +179,7 @@ class ErrorHandler {
       default:
         return {
           type: ErrorType.API,
-          message: response.data?.message || `请求失败 (${status})`,
+          message: response.data?.message || i18n.t("common:requestFailed", { status }),
           code: status,
           details: response.data,
           originalError: error,
@@ -197,7 +198,7 @@ class ErrorHandler {
       description: error.message,
       duration: 5000,
       action: error.code ? {
-        label: '查看详情',
+        label: i18n.t("common:viewDetails"),
         onClick: () => this.showErrorDetails(error),
       } : undefined,
     });
@@ -208,14 +209,14 @@ class ErrorHandler {
    */
   private getErrorTitle(type: ErrorType): string {
     const titles = {
-      [ErrorType.NETWORK]: '网络错误',
-      [ErrorType.API]: 'API错误',
-      [ErrorType.VALIDATION]: '验证错误',
-      [ErrorType.AUTHENTICATION]: '认证错误',
-      [ErrorType.AUTHORIZATION]: '权限错误',
-      [ErrorType.NOT_FOUND]: '资源不存在',
-      [ErrorType.TIMEOUT]: '请求超时',
-      [ErrorType.UNKNOWN]: '未知错误',
+      [ErrorType.NETWORK]: i18n.t("common:networkError"),
+      [ErrorType.API]: i18n.t("common:apiError"),
+      [ErrorType.VALIDATION]: i18n.t("common:validationError"),
+      [ErrorType.AUTHENTICATION]: i18n.t("common:authenticationError"),
+      [ErrorType.AUTHORIZATION]: i18n.t("common:permissionDenied"),
+      [ErrorType.NOT_FOUND]: i18n.t("common:notFoundTitle"),
+      [ErrorType.TIMEOUT]: i18n.t("common:requestTimeout"),
+      [ErrorType.UNKNOWN]: i18n.t("common:unknownError"),
     };
     return titles[type];
   }
@@ -224,7 +225,7 @@ class ErrorHandler {
    * 显示错误详情
    */
   private showErrorDetails(error: AppError) {
-    console.group('错误详情');
+    console.group('Error details');
     console.log('类型:', error.type);
     console.log('消息:', error.message);
     console.log('代码:', error.code);

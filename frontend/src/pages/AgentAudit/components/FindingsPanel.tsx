@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, FileCode2, GitPullRequest, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -12,8 +13,9 @@ const roles: Record<string, string> = {
 };
 
 export function EvidenceChainViewer({ steps }: { steps: EvidenceStep[] }) {
-  return <section aria-label="跨文件证据链" className="space-y-3">
-    <h3 className="flex items-center gap-2 text-sm font-semibold"><GitPullRequest size={16} />跨文件证据链</h3>
+  const { t: translate } = useTranslation();
+  return <section aria-label={translate("agent:crossFileEvidenceChain")} className="space-y-3">
+    <h3 className="flex items-center gap-2 text-sm font-semibold"><GitPullRequest size={16} />{translate("agent:crossFileEvidenceChain")}</h3>
     <ol className="ml-2 space-y-3 border-l border-border">
       {orderedEvidence(steps).map((step, index) => <li key={`${step.step}-${index}`} className="relative pl-5">
         <span aria-hidden="true" className="absolute -left-[5px] top-2 size-2 rounded-full bg-primary ring-4 ring-card" />
@@ -24,7 +26,7 @@ export function EvidenceChainViewer({ steps }: { steps: EvidenceStep[] }) {
         </div>
         {step.explanation && <p className="mt-1.5 whitespace-pre-wrap text-sm">{step.explanation}</p>}
         {step.code_snippet && <details className="mt-1">
-          <summary className="w-fit cursor-pointer rounded py-1 text-xs font-medium text-primary">查看代码</summary>
+          <summary className="w-fit cursor-pointer rounded py-1 text-xs font-medium text-primary">{translate("agent:viewCode")}</summary>
           <EvidenceCode code={step.code_snippet} start={step.line_start} />
         </details>}
       </li>)}
@@ -33,26 +35,28 @@ export function EvidenceChainViewer({ steps }: { steps: EvidenceStep[] }) {
 }
 
 export function CriticReviewCard({ finding }: { finding: AgentFinding }) {
+  const { t: translate } = useTranslation();
   const verdict = finding.critic_verdict;
   return <section className="space-y-3 rounded-lg border border-border bg-background/60 p-4">
     <div className="flex flex-wrap items-center gap-2">
-      <h3 className="mr-auto flex items-center gap-2 text-sm font-semibold"><ShieldCheck size={16} />Critic 审查</h3>
+      <h3 className="mr-auto flex items-center gap-2 text-sm font-semibold"><ShieldCheck size={16} />{translate("agent:criticReview")}</h3>
       <Tag className={verdict === "rejected_fp" ? "bg-amber-500/10" : verdict ? "bg-emerald-500/10" : ""}>{verdictLabel(verdict)}</Tag>
     </div>
     <dl className="flex flex-wrap gap-x-5 gap-y-2 text-xs">
-      {finding.critic_confidence != null && <div><dt className="text-muted-foreground">Critic 置信度</dt><dd>{Math.round(finding.critic_confidence * 100)}%</dd></div>}
-      {finding.hard_gate_passed != null && <div><dt className="text-muted-foreground">证据硬校验</dt><dd>{finding.hard_gate_passed ? "通过" : "未通过"}</dd></div>}
-      {finding.original_severity && <div><dt className="text-muted-foreground">原始严重度</dt><dd>{severityLabels[finding.original_severity] ?? finding.original_severity}</dd></div>}
+      {finding.critic_confidence != null && <div><dt className="text-muted-foreground">{translate("agent:criticConfidence")}</dt><dd>{Math.round(finding.critic_confidence * 100)}%</dd></div>}
+      {finding.hard_gate_passed != null && <div><dt className="text-muted-foreground">{translate("agent:hardgate")}</dt><dd>{finding.hard_gate_passed ? translate("common:passed") : translate("agent:failed")}</dd></div>}
+      {finding.original_severity && <div><dt className="text-muted-foreground">{translate("agent:originalSeverity")}</dt><dd>{severityLabels[finding.original_severity] ?? finding.original_severity}</dd></div>}
     </dl>
-    {finding.attack_preconditions && <div><h4 className="text-xs font-semibold text-muted-foreground">攻击前置条件</h4><p className="mt-1 whitespace-pre-wrap text-sm">{finding.attack_preconditions}</p></div>}
-    {finding.critic_reasoning && <div><h4 className="text-xs font-semibold text-muted-foreground">裁决依据</h4><p className="mt-1 whitespace-pre-wrap text-sm">{finding.critic_reasoning}</p></div>}
-    {!!finding.counter_evidence?.length && <div><h4 className="text-xs font-semibold text-muted-foreground">反证检查</h4>
+    {finding.attack_preconditions && <div><h4 className="text-xs font-semibold text-muted-foreground">{translate("agent:attackPrerequisites")}</h4><p className="mt-1 whitespace-pre-wrap text-sm">{finding.attack_preconditions}</p></div>}
+    {finding.critic_reasoning && <div><h4 className="text-xs font-semibold text-muted-foreground">{translate("agent:verdictRationale")}</h4><p className="mt-1 whitespace-pre-wrap text-sm">{finding.critic_reasoning}</p></div>}
+    {!!finding.counter_evidence?.length && <div><h4 className="text-xs font-semibold text-muted-foreground">{translate("agent:counterevidenceCheck")}</h4>
       <ul className="mt-1 space-y-1">{finding.counter_evidence.map((check, i) => <li key={i} className="rounded border border-border px-3"><RecordFields record={check} /></li>)}</ul>
     </div>}
   </section>;
 }
 
 function VerificationCard({ finding, legacy, refresh }: { finding: AgentFinding; legacy: boolean; refresh: () => void }) {
+  const { t: translate } = useTranslation();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   async function triage(status: string) {
@@ -63,42 +67,43 @@ function VerificationCard({ finding, legacy, refresh }: { finding: AgentFinding;
       await updateAgentFinding(finding.task_id, finding.id, { status });
       refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "更新状态失败");
+      setError(err instanceof Error ? err.message : translate("agent:couldNotUpdateStatus"));
     } finally {
       setSaving(false);
     }
   }
   return <section className="space-y-3 rounded-lg border border-border bg-background/60 p-4">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h3 className="flex items-center gap-2 text-sm font-semibold"><FileCode2 size={16} />验证与修复</h3>
+      <h3 className="flex items-center gap-2 text-sm font-semibold"><FileCode2 size={16} />{translate("agent:verificationAndRemediation")}</h3>
       <Tag>{tierLabel(finding.verification_tier, legacy)}</Tag>
     </div>
-    {finding.poc_code && <details><summary className="cursor-pointer rounded text-sm">验证脚本 / PoC</summary>
+    {finding.poc_code && <details><summary className="cursor-pointer rounded text-sm">{translate("agent:verificationScriptPoc")}</summary>
       <EvidenceCode code={finding.poc_code} />
     </details>}
-    {!!finding.poc_steps?.length && <div><h4 className="text-xs font-semibold text-muted-foreground">验证步骤</h4>
+    {!!finding.poc_steps?.length && <div><h4 className="text-xs font-semibold text-muted-foreground">{translate("agent:verificationSteps")}</h4>
       <ol className="mt-1 list-decimal space-y-1 pl-5 text-sm">{finding.poc_steps.map((step, idx) => <li key={idx} className="whitespace-pre-wrap">{step}</li>)}</ol>
     </div>}
-    {finding.poc_output && <details><summary className="cursor-pointer rounded text-sm">沙箱执行输出</summary>
+    {finding.poc_output && <details><summary className="cursor-pointer rounded text-sm">{translate("agent:sandboxOutput")}</summary>
       <pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-3 text-xs">{finding.poc_output}</pre>
     </details>}
-    {(finding.fix_description || finding.suggestion) && <div><h4 className="text-xs font-semibold text-muted-foreground">修复建议</h4>
+    {(finding.fix_description || finding.suggestion) && <div><h4 className="text-xs font-semibold text-muted-foreground">{translate("common:remediation")}</h4>
       <p className="mt-1 whitespace-pre-wrap text-sm">{finding.fix_description || finding.suggestion}</p></div>}
-    {finding.fix_code && <details><summary className="cursor-pointer rounded text-sm">修复代码 / Diff</summary><EvidenceCode code={finding.fix_code} diff /></details>}
+    {finding.fix_code && <details><summary className="cursor-pointer rounded text-sm">{translate("agent:fixDiff")}</summary><EvidenceCode code={finding.fix_code} diff /></details>}
     <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
-      <span className="mr-auto text-xs text-muted-foreground">人工处置 <strong className="font-medium text-foreground">{statusLabels[finding.status] ?? finding.status}</strong></span>
+      <span className="mr-auto text-xs text-muted-foreground">{translate("agent:manualTriage")} <strong className="font-medium text-foreground">{statusLabels[finding.status] ?? finding.status}</strong></span>
       {!legacy && (["confirmed", "false_positive", "fixed"] as const).map(status =>
         <Button key={status} size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={saving || finding.status === status} onClick={() => void triage(status)}>
-          {finding.status === status && <Check size={12} />}{({ confirmed: "确认漏洞", false_positive: "标为误报", fixed: "标为已修复" })[status]}
+          {finding.status === status && <Check size={12} />}{({ confirmed: translate("agent:confirmVulnerability"), false_positive: translate("agent:markAsFalsePositive"), fixed: translate("agent:markAsFixed") })[status]}
         </Button>)}
     </div>
-    {error && <p role="alert" className="text-sm text-destructive">更新失败 {error}</p>}
+    {error && <p role="alert" className="text-sm text-destructive">{translate("common:updateFailed")} {error}</p>}
   </section>;
 }
 
 export function FindingsPanel({ findings, legacy, focusId, refresh }: {
   findings: AgentFinding[]; legacy: boolean; focusId: string | null; refresh: () => void;
 }) {
+  const { t: translate } = useTranslation();
   const focused = focusId ? findings.find(item => item.id === focusId || item.candidate_id === focusId) : undefined;
   const linked = useRef<HTMLElement>(null);
   useEffect(() => { linked.current?.scrollIntoView?.({ block: "nearest" }); }, [focused?.id]);
@@ -120,22 +125,22 @@ export function FindingsPanel({ findings, legacy, focusId, refresh }: {
 
   return <div className="space-y-4">
     {focusId && !focused && <div role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
-      关联发现尚未载入<button type="button" onClick={refresh} className="rounded px-1 text-primary hover:underline">刷新发现</button>
+      {translate("agent:linkedFindingHasNotLoaded")}<button type="button" onClick={refresh} className="rounded px-1 text-primary hover:underline">{translate("agent:refreshFindings")}</button>
     </div>}
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <div aria-label="发现分组" role="group" className="flex flex-wrap gap-1.5">
+      <div aria-label={translate("agent:findingGroups")} role="group" className="flex flex-wrap gap-1.5">
         {available.map(key => <button key={key} type="button" aria-pressed={group === key}
           className={cn("rounded-full border border-border px-3 py-1.5 text-xs transition-colors hover:bg-muted", group === key && "border-primary/50 bg-primary/10 font-semibold")}
           onClick={() => { setGroup(key); setOpenId(undefined); }}>
-          {legacy && key === "confirmed" ? "已验证" : groupLabels[key]} <span className="ml-1 font-mono tabular-nums">{groups[key].length}</span>
+          {legacy && key === "confirmed" ? translate("common:verified") : groupLabels[key]} <span className="ml-1 font-mono tabular-nums">{groups[key].length}</span>
         </button>)}
       </div>
-      <FilterSelect aria-label="严重度" value={severity} onChange={e => { setSeverity(e.target.value); setOpenId(undefined); }}>
-        <option value="">全部严重度</option>
+      <FilterSelect aria-label={translate("agent:severity")} value={severity} onChange={e => { setSeverity(e.target.value); setOpenId(undefined); }}>
+        <option value="">{translate("agent:allSeverities")}</option>
         {Object.entries(severityLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
       </FilterSelect>
     </div>
-    {items.length === 0 && <Empty>{findings.length ? "当前筛选下没有发现" : "暂无漏洞发现"}</Empty>}
+    {items.length === 0 && <Empty>{findings.length ? translate("agent:noFindingsMatchTheseFilters") : translate("agent:noFindingsYet")}</Empty>}
     <div className="space-y-2">
       {items.map(item => {
         const open = expanded === item.id;
@@ -143,7 +148,7 @@ export function FindingsPanel({ findings, legacy, focusId, refresh }: {
           <button type="button" aria-expanded={open} aria-controls={`finding-${item.id}`} className="flex w-full items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-muted/40 focus-visible:-outline-offset-2"
             onClick={() => setOpenId(open ? null : item.id)}>
             <div className="min-w-0 flex-1 space-y-1.5">
-              <div className="flex flex-wrap items-center gap-2"><Severity value={item.severity} /><strong className="break-words text-sm">{formatTitle(item.title) || "漏洞发现"}</strong></div>
+              <div className="flex flex-wrap items-center gap-2"><Severity value={item.severity} /><strong className="break-words text-sm">{formatTitle(item.title) || translate("agent:vulnerabilityFindings")}</strong></div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                 {item.cwe_id && <span>{item.cwe_id}</span>}
                 <span className="break-all font-mono">{locationLabel(item.file_path, item.line_start, item.line_end)}</span>

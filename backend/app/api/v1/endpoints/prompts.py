@@ -283,7 +283,7 @@ async def test_prompt_template(
     """测试提示词效果"""
     from app.services.llm.service import LLMService
     from app.models.user_config import UserConfig
-    from app.core.encryption import decrypt_sensitive_data
+    from app.core.encryption import SENSITIVE_LLM_FIELDS, decrypt_config
     
     start_time = time.time()
     
@@ -295,20 +295,8 @@ async def test_prompt_template(
         )
         config = result_config.scalar_one_or_none()
         if config:
-            # 需要解密的敏感字段
-            SENSITIVE_LLM_FIELDS = [
-                'llmApiKey', 'geminiApiKey', 'openaiApiKey', 'claudeApiKey',
-                'qwenApiKey', 'deepseekApiKey', 'zhipuApiKey', 'moonshotApiKey',
-                'baiduApiKey', 'minimaxApiKey', 'doubaoApiKey'
-            ]
-            
-            llm_config = json.loads(config.llm_config) if config.llm_config else {}
-            for field in SENSITIVE_LLM_FIELDS:
-                if field in llm_config and llm_config[field]:
-                    llm_config[field] = decrypt_sensitive_data(llm_config[field])
-            
-            user_config = {'llmConfig': llm_config}
-        
+            llm_config = json.loads(config.llm_config or "{}")
+            user_config = {"llmConfig": decrypt_config(llm_config, SENSITIVE_LLM_FIELDS)}
         # 创建使用用户配置的LLM服务实例
         llm_service = LLMService(user_config=user_config)
         

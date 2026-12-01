@@ -2,6 +2,7 @@
  * @file 自定义下拉多选组件
  */
 
+import { useTranslation } from "react-i18next";
 import type React from "react";
 import { useEffect, useState, useRef } from "react";
 
@@ -25,6 +26,7 @@ const MultiSelect: React.FC<MultiSelectProps> = ({
   onChange,
   disabled = false,
 }) => {
+  const { t: translate } = useTranslation();
   const [selectedOptions, setSelectedOptions] =
     useState<string[]>(defaultSelected);
   const [isOpen, setIsOpen] = useState(false);
@@ -126,10 +128,10 @@ const MultiSelect: React.FC<MultiSelectProps> = ({
                 ))
               ) : (
                 <input
-                  placeholder="请选择选项..."
+                  placeholder={translate("common:selectOptions")}
                   className="w-full h-full p-1 pr-2 text-sm bg-transparent border-0 outline-hidden appearance-none placeholder:text-foreground focus:border-0 focus:outline-hidden focus:ring-0 dark:placeholder:text-foreground/90"
                   readOnly
-                  value="请选择选项..."
+                  value={translate("common:selectOptions")}
                 />
               )}
             </div>

@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
@@ -25,6 +26,7 @@ export default function ProjectSelector({
   onSelect,
   onSearchChange,
 }: ProjectSelectorProps) {
+  const { t: translate } = useTranslation();
   const filteredProjects = projects.filter(
     (p) =>
       p.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -35,20 +37,20 @@ export default function ProjectSelector({
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <Label className="text-base font-bold font-mono uppercase">
-          选择项目
+          {translate("common:selectProject")}
         </Label>
         <Badge
           variant="outline"
           className="text-xs rounded-none border-border font-mono"
         >
-          {filteredProjects.length} 个可用项目
+          {filteredProjects.length} {translate("projects:availableProjects")}
         </Badge>
       </div>
 
       <div className="relative">
         <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-foreground w-4 h-4" />
         <Input
-          placeholder="搜索项目名称..."
+          placeholder={translate("projects:searchByProjectName")}
           value={searchTerm}
           onChange={(e) => onSearchChange(e.target.value)}
           className="pl-10 retro-input h-10"
@@ -140,11 +142,12 @@ function LoadingSpinner() {
 }
 
 function EmptyState({ hasSearch }: { hasSearch: boolean }) {
+  const { t: translate } = useTranslation();
   return (
     <div className="col-span-2 text-center py-8 text-muted-foreground font-mono">
       <FileText className="w-8 h-8 mx-auto mb-2 opacity-50" />
       <p className="text-sm">
-        {hasSearch ? "未找到匹配的项目" : "暂无可用项目"}
+        {hasSearch ? translate("common:noMatchingProjects") : translate("projects:noProjectsAvailable")}
       </p>
     </div>
   );

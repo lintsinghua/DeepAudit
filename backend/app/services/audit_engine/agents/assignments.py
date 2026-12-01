@@ -275,6 +275,7 @@ class _HunterSubmissionTool(BaseAuditTool):
 
     def __init__(self, submission: _AssignedSubmission):
         self.submission = submission
+        self.timeout_seconds = submission.timeout_seconds
 
     async def execute(self, args: FindingInput | SliceComplete) -> ToolExecutionResult:
         return await self.submission.execute(HunterSubmission(artifact_type=self.artifact_type, payload=args))

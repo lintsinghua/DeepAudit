@@ -1,3 +1,5 @@
+import { useTranslation } from "react-i18next";
+import i18n from "@/i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, Filter, Loader2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -11,7 +13,12 @@ import { LogEntry } from "./LogEntry";
 import { Empty, FilterSelect } from "./WorkbenchUI";
 
 const connections: Record<TraceConnection, string> = {
-  loading: "加载执行记录", connecting: "正在连接", live: "实时连接", history: "历史回放", retrying: "正在重连", error: "加载失败",
+  get loading() { return i18n.t("agent:loadingExecutionTrace"); },
+  get connecting() { return i18n.t("agent:connecting"); },
+  get live() { return i18n.t("agent:connected"); },
+  get history() { return i18n.t("agent:historyReplay"); },
+  get retrying() { return i18n.t("agent:reconnecting"); },
+  get error() { return i18n.t("agent:couldNotLoad"); },
 };
 
 interface SerialEntry {
@@ -66,23 +73,24 @@ export function TraceToolbar({ connection, view, active, agent, onAgent, autoScr
   connection: TraceConnection; view: TraceView; active: boolean; agent: string; onAgent: (id: string) => void;
   autoScroll: boolean; onAutoScroll: () => void;
 }) {
+  const { t: translate } = useTranslation();
   return <div className="audit-trace-controls flex min-w-0 items-center gap-2 whitespace-nowrap font-mono text-[11px]">
     <span role="status" className={cn("inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-background px-2 py-0.5 text-muted-foreground",
       connection === "live" && "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
       (connection === "retrying" || connection === "error") && "border-amber-500/30 text-amber-700 dark:text-amber-300")}>
       <span aria-hidden="true" className="size-1.5 rounded-full bg-current" />{connections[connection]}
     </span>
-    <span className="rounded border border-border bg-background px-1.5 py-0.5 tabular-nums text-muted-foreground">{agent && active ? `${view.entries.length} / ` : ""}{view.total} 条记录</span>
+    <span className="rounded border border-border bg-background px-1.5 py-0.5 tabular-nums text-muted-foreground">{agent && active ? `${view.entries.length} / ` : ""}{view.total} {translate("agent:records")}</span>
     {active && <>
-      <FilterSelect aria-label="按 Agent 筛选" value={agent} onChange={e => onAgent(e.target.value)} className="ml-auto h-7 w-28 max-w-[9rem] shrink overflow-hidden text-ellipsis px-1.5 text-[11px]">
-        <option value="">全部 Agent</option>
+      <FilterSelect aria-label={translate("agent:filterByAgent")} value={agent} onChange={e => onAgent(e.target.value)} className="ml-auto h-7 w-28 max-w-[9rem] shrink overflow-hidden text-ellipsis px-1.5 text-[11px]">
+        <option value="">{translate("agent:allAgents")}</option>
         {Array.from(view.agents, ([id, name]) => <option key={id} value={id}>{name}</option>)}
         {agent && !view.agents.has(agent) && <option value={agent}>{formatTitle(agent)}</option>}
       </FilterSelect>
-      <button type="button" aria-pressed={autoScroll} onClick={onAutoScroll} title="自动滚动" aria-label="自动滚动"
+      <button type="button" aria-pressed={autoScroll} onClick={onAutoScroll} title={translate("agent:autoScroll")} aria-label={translate("agent:autoScroll")}
         className={cn("inline-flex h-7 shrink-0 items-center gap-1 rounded border border-border px-1.5 text-muted-foreground transition-colors",
           autoScroll && "border-primary/40 bg-primary/10 text-primary")}>
-        <ArrowDown className="size-3" /><span className="audit-auto-label">自动滚动</span>
+        <ArrowDown className="size-3" /><span className="audit-auto-label">{translate("agent:autoScroll")}</span>
       </button>
     </>}
   </div>;
@@ -93,6 +101,7 @@ export function LiveTrace({ trace, view, findingsById, task, running, agent, onA
   findingsById: ReadonlyMap<string, AgentFinding>;
   agent: string; onAgent: (id: string) => void; onFinding: (id: string) => void; autoScroll: boolean; onPause: () => void;
 }) {
+  const { t: translate } = useTranslation();
   const [limit, setLimit] = useState(120);
   const viewport = useRef<HTMLDivElement>(null);
   const { entries, agents, runningNames } = view;
@@ -104,17 +113,17 @@ export function LiveTrace({ trace, view, findingsById, task, running, agent, onA
   return <>
     {agent && <div className="flex shrink-0 items-center justify-between gap-2 border-b border-primary/25 bg-primary/10 px-4 py-1.5 font-mono text-xs text-primary">
       <span className="flex min-w-0 items-center gap-2"><Filter className="size-3.5 shrink-0" /><span className="truncate">{agents.get(agent) || formatTitle(agent)}</span></span>
-      <button type="button" onClick={() => onAgent("")} className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 hover:bg-primary/10"><X className="size-3" />清除筛选</button>
+      <button type="button" onClick={() => onAgent("")} className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 hover:bg-primary/10"><X className="size-3" />{translate("agent:clearFilters")}</button>
     </div>}
     {trace.error && <div role="alert" className="flex items-center justify-between gap-2 px-4 py-2 text-xs text-destructive">
-      <span>{trace.error}</span><Button size="sm" variant="outline" onClick={trace.retry}>重试</Button>
+      <span>{trace.error}</span><Button size="sm" variant="outline" onClick={trace.retry}>{translate("common:retry")}</Button>
     </div>}
-    <div ref={viewport} tabIndex={0} aria-label="执行流记录" className="custom-scrollbar max-h-[65svh] min-h-0 flex-1 overflow-y-auto bg-muted/20 p-4 lg:max-h-none lg:p-5">
-      {entries.length > limit && <Button className="mb-2" variant="outline" size="sm" onClick={() => { onPause(); setLimit(limit + 120); }}>加载更早的记录</Button>}
+    <div ref={viewport} tabIndex={0} aria-label={translate("agent:executionTrace")} className="custom-scrollbar max-h-[65svh] min-h-0 flex-1 overflow-y-auto bg-muted/20 p-4 lg:max-h-none lg:p-5">
+      {entries.length > limit && <Button className="mb-2" variant="outline" size="sm" onClick={() => { onPause(); setLimit(limit + 120); }}>{translate("agent:loadEarlierRecords")}</Button>}
       {entries.length ? <ol className="space-y-2.5">{entries.slice(-limit).map(({ key, row, call, agentId }) =>
         <LogEntry key={key} row={row} call={call} agentId={agentId} agentName={agents.get(agentId) || ""} onAgent={onAgent} onFinding={onFinding}
           finding={row.kind === "event" && row.findingId ? findingsById.get(row.findingId) : undefined} />)}</ol>
-        : <Empty>{trace.connection === "loading" ? "正在加载执行记录…" : "暂无匹配的执行记录"}</Empty>}
+        : <Empty>{trace.connection === "loading" ? translate("agent:loadingTraceProgress") : translate("agent:noMatchingTraceRecords")}</Empty>}
     </div>
     <footer className="relative flex h-10 shrink-0 items-center justify-between gap-2 overflow-hidden border-t border-border bg-card px-4 font-mono text-[11px]">
       <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-0 bg-primary/10 motion-safe:transition-[width]" style={{ width: `${task.progress_percentage}%` }} />
@@ -123,8 +132,8 @@ export function LiveTrace({ trace, view, findingsById, task, running, agent, onA
         <span className="truncate" title={formatTitle(action || "")}>{formatTitle(action || "")}</span>
       </span>
       <span className="relative flex shrink-0 items-center gap-2 tabular-nums text-muted-foreground">
-        {isV2Task(task) ? <span>切片 {task.slices_completed}/{task.slices_total}</span> : <span>文件 {task.analyzed_files}/{task.total_files}</span>}
-        <span className="border-l border-border pl-2">工具 {task.tool_calls_count}</span>
+        {isV2Task(task) ? <span>{translate("agent:slices")} {task.slices_completed}/{task.slices_total}</span> : <span>{translate("common:files")} {task.analyzed_files}/{task.total_files}</span>}
+        <span className="border-l border-border pl-2">{translate("agent:tools")} {task.tool_calls_count}</span>
         <span className="border-l border-border pl-2">Token {auditTokens(task).toLocaleString()}</span>
       </span>
     </footer>

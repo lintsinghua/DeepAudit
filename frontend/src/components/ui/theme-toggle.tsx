@@ -3,6 +3,7 @@
  * Cyberpunk-styled theme switcher with smooth animations
  */
 
+import { useTranslation } from "react-i18next";
 import { useTheme } from "next-themes";
 import { useEffect, useState, useCallback } from "react";
 import { Sun, Moon, Monitor } from "lucide-react";
@@ -10,6 +11,7 @@ import { cn } from "@/shared/utils/utils";
 
 interface ThemeToggleProps {
   collapsed?: boolean;
+  iconsOnly?: boolean;
   className?: string;
 }
 
@@ -24,7 +26,8 @@ const enableTransition = () => {
   }, 280);
 };
 
-export function ThemeToggle({ collapsed = false, className }: ThemeToggleProps) {
+export function ThemeToggle({ collapsed = false, iconsOnly = false, className }: ThemeToggleProps) {
+  const { t: translate } = useTranslation();
   const { theme, setTheme, resolvedTheme } = useTheme();
   const [mounted, setMounted] = useState(false);
 
@@ -46,9 +49,9 @@ export function ThemeToggle({ collapsed = false, className }: ThemeToggleProps) 
   }
 
   const themes = [
-    { value: "light", icon: Sun, label: "浅色" },
-    { value: "dark", icon: Moon, label: "深色" },
-    { value: "system", icon: Monitor, label: "系统" },
+    { value: "light", icon: Sun, label: translate("common:light") },
+    { value: "dark", icon: Moon, label: translate("common:dark") },
+    { value: "system", icon: Monitor, label: translate("common:system") },
   ];
 
   const currentTheme = themes.find((t) => t.value === theme) || themes[2];
@@ -73,7 +76,7 @@ export function ThemeToggle({ collapsed = false, className }: ThemeToggleProps) 
           "text-muted-foreground hover:text-primary hover:bg-primary/5 hover:border-primary/20",
           className
         )}
-        title={`当前: ${currentTheme.label}模式`}
+        title={translate("common:currentTheme", { label: currentTheme.label })}
       >
         <CurrentIcon
           className={cn(
@@ -89,14 +92,15 @@ export function ThemeToggle({ collapsed = false, className }: ThemeToggleProps) 
   // Expanded mode - segmented control
   return (
     <div className={cn("w-full", className)}>
-      <div className="flex items-center gap-2 px-3 py-2">
+      <div className={iconsOnly ? "sr-only" : "flex items-center gap-2 px-3 py-2"}>
         <span className="text-xs text-muted-foreground dark:text-muted-foreground font-mono uppercase tracking-wider">
-          主题
+          {translate("common:theme")}
         </span>
       </div>
       <div
         className={cn(
-          "flex items-center gap-1 p-1 mx-3 mb-2 rounded-lg",
+          "flex items-center gap-1 p-1 rounded-lg",
+          !iconsOnly && "mx-3 mb-2",
           "dark:cyber-bg-elevated dark:border dark:border-[#1a2535]",
           "bg-muted border border-border"
         )}
@@ -120,7 +124,8 @@ export function ThemeToggle({ collapsed = false, className }: ThemeToggleProps) 
                       "text-muted-foreground hover:text-muted-foreground hover:bg-background"
                     )
               )}
-              title={`${label}模式`}
+              aria-pressed={isActive}
+              title={translate("common:namedTheme", { label })}
             >
               <Icon
                 className={cn(
@@ -130,7 +135,7 @@ export function ThemeToggle({ collapsed = false, className }: ThemeToggleProps) 
                   isActive && value === "system" && "text-cyan-400"
                 )}
               />
-              <span className="hidden sm:inline">{label}</span>
+              <span className={iconsOnly ? "sr-only" : "hidden sm:inline"}>{label}</span>
             </button>
           );
         })}
@@ -141,6 +146,7 @@ export function ThemeToggle({ collapsed = false, className }: ThemeToggleProps) 
 
 // Compact version for dropdown menus
 export function ThemeToggleCompact({ className }: { className?: string }) {
+  const { t: translate } = useTranslation();
   const { setTheme, resolvedTheme } = useTheme();
   const [mounted, setMounted] = useState(false);
 
@@ -167,7 +173,7 @@ export function ThemeToggleCompact({ className }: { className?: string }) {
         "group transition-colors duration-200",
         className
       )}
-      title={isDark ? "切换到浅色模式" : "切换到深色模式"}
+      title={isDark ? translate("common:switchToLightTheme") : translate("common:switchToDarkTheme")}
     >
       {/* Sun icon */}
       <Sun

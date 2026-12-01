@@ -1,3 +1,4 @@
+import i18n from "@/i18n";
 import type { AgentFinding, AgentTask, CriticVerdict, EvidenceStep, VerificationTier } from "@/shared/api/agentTasks";
 
 export const phases = [
@@ -28,21 +29,45 @@ export function orderedEvidence(steps: EvidenceStep[] | null | undefined) {
 }
 
 export const severityLabels: Record<string, string> = {
-  critical: "严重", high: "高危", medium: "中危", low: "低危", info: "提示",
+  get critical() { return i18n.t("common:critical"); },
+  get high() { return i18n.t("agent:high"); },
+  get medium() { return i18n.t("agent:medium"); },
+  get low() { return i18n.t("agent:low"); },
+  get info() { return i18n.t("agent:severityInfo"); },
 };
 
 export const statusLabels: Record<string, string> = {
-  created: "已创建", pending: "待处理", initializing: "初始化中", running: "执行中", waiting: "等待中",
-  indexing: "索引中", planning: "规划中", analyzing: "分析中", verifying: "验证中", reporting: "生成报告",
-  completed: "已完成", failed: "失败", cancelled: "已取消", paused: "已暂停", skipped_budget: "预算不足，已跳过",
-  superseded: "已重跑",
-  confirmed: "已确认", false_positive: "误报", duplicate: "重复", skipped: "已跳过", new: "新发现",
-  fixed: "已修复", verified: "已验证", needs_review: "待复核", wont_fix: "暂不修复",
+  get created() { return i18n.t("agent:created"); },
+  get pending() { return i18n.t("common:pending"); },
+  get initializing() { return i18n.t("agent:initializing"); },
+  get running() { return i18n.t("agent:running"); },
+  get waiting() { return i18n.t("common:waiting"); },
+  get indexing() { return i18n.t("agent:indexing"); },
+  get planning() { return i18n.t("agent:planning"); },
+  get analyzing() { return i18n.t("common:analyzing"); },
+  get verifying() { return i18n.t("agent:verifying"); },
+  get reporting() { return i18n.t("agent:generatingReport"); },
+  get completed() { return i18n.t("common:completed"); },
+  get failed() { return i18n.t("common:failed"); },
+  get cancelled() { return i18n.t("common:cancelled"); },
+  get paused() { return i18n.t("common:paused"); },
+  get skipped_budget() { return i18n.t("agent:skippedDueToBudget"); },
+  get superseded() { return i18n.t("agent:rerun"); },
+  get confirmed() { return i18n.t("agent:confirmedStatus"); },
+  get false_positive() { return i18n.t("common:falsePositive"); },
+  get duplicate() { return i18n.t("common:duplicate"); },
+  get skipped() { return i18n.t("agent:skipped"); },
+  get new() { return i18n.t("agent:newFinding"); },
+  get fixed() { return i18n.t("common:fixed"); },
+  get verified() { return i18n.t("common:verified"); },
+  get needs_review() { return i18n.t("agent:needsReview"); },
+  get wont_fix() { return i18n.t("agent:wontFix"); },
 };
 
 const tiers: Record<VerificationTier, string> = {
-  tier_a_poc: "Tier A / PoC 已复现", tier_b_script: "Tier B / 脚本实测",
-  tier_c_static: "Tier C / 静态证据链确证", legacy_verified: "Legacy v1", unverified: "待验证",
+  get tier_a_poc() { return i18n.t("agent:tierAPocReproduced"); },
+  get tier_b_script() { return i18n.t("agent:tierBScriptVerified"); },
+  get tier_c_static() { return i18n.t("agent:tierCStaticEvidenceChainConfirmed"); }, legacy_verified: "Legacy v1", get unverified() { return i18n.t("agent:awaitingVerification"); },
 };
 
 export function tierLabel(tier: VerificationTier | undefined, legacy = false) {
@@ -50,11 +75,13 @@ export function tierLabel(tier: VerificationTier | undefined, legacy = false) {
 }
 
 const verdicts: Record<CriticVerdict, string> = {
-  accepted: "采纳", downgraded: "降级采纳", rejected_fp: "拦截误报",
+  get accepted() { return i18n.t("agent:accepted"); },
+  get downgraded() { return i18n.t("agent:acceptedAtLowerSeverity"); },
+  get rejected_fp() { return i18n.t("agent:falsePositiveRejected"); },
 };
 
 export function verdictLabel(verdict: CriticVerdict | null) {
-  return verdict ? verdicts[verdict] : "待审查";
+  return verdict ? verdicts[verdict] : i18n.t("agent:awaitingReview");
 }
 
 export type FindingGroup = "confirmed" | "review" | "rejected";
@@ -66,7 +93,9 @@ export function findingGroup(finding: Pick<AgentFinding, "critic_verdict" | "ver
 }
 
 export const groupLabels: Record<FindingGroup, string> = {
-  confirmed: "已确证高置信", review: "待复核", rejected: "Critic 已拦截误报 (FP)",
+  get confirmed() { return i18n.t("agent:highConfidenceFindings"); },
+  get review() { return i18n.t("agent:needsReview"); },
+  get rejected() { return i18n.t("agent:falsePositivesRejectedByCritic"); },
 };
 
 export function elapsedTime(task: Pick<AgentTask, "status" | "started_at" | "completed_at" | "active_duration_ms" | "run_started_at">, now: number) {

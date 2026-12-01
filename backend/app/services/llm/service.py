@@ -4,16 +4,16 @@ LLM服务 - 代码分析核心服务
 """
 
 import json
+import os
 from contextlib import aclosing
 from dataclasses import asdict
 import re
 import logging
 from typing import Dict, Any, Optional, List
-from pydantic_settings import BaseSettings
 
-from .types import LLMConfig, LLMProvider, LLMMessage, LLMRequest, LLMUsage, LLMError, DEFAULT_MODELS
+from .types import LLMConfig, LLMProvider, LLMMessage, LLMRequest, LLMUsage, LLMError, DEFAULT_MODELS, DEFAULT_BASE_URLS, operator_endpoints
 from .factory import LLMFactory, NATIVE_ONLY_PROVIDERS
-from app.core.config import Settings, settings
+from app.core.config import settings
 
 # json-repair 库用于修复损坏的 JSON
 try:
@@ -25,11 +25,11 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 
-class _ToolCallingSettings(BaseSettings):
-    model_config = Settings.model_config
-
-    OPENROUTER_API_KEY: str = ""
-    LLM_REASONING_EFFORT: Optional[str] = None
+def _clean_api_key(value: Optional[str]) -> str:
+    key = (value or "").strip()
+    if key.lower() == "your-api-key-here" or key.lower().startswith("sk-your-") or "***" in key:
+        return ""
+    return key
 
 
 class OutputLimitError(ValueError):
@@ -83,34 +83,30 @@ class LLMService:
         if self._config is None:
             user_llm_config = self._user_config.get('llmConfig', {})
             
-            tool_settings = _ToolCallingSettings()
+            env_provider = self._parse_provider(settings.LLM_PROVIDER)
+            provider = self._parse_provider(user_llm_config.get("llmProvider") or env_provider)
+            same_provider_as_env = provider == env_provider
 
-            # 🔥 Provider 优先级：用户配置 > 环境变量
-            provider_str = user_llm_config.get('llmProvider') or getattr(settings, 'LLM_PROVIDER', 'openai')
-            provider = self._parse_provider(provider_str)
-            
-            # 🔥 API Key 优先级：用户配置 > 环境变量通用配置 > 环境变量平台专属配置
-            api_key = (
-                user_llm_config.get('llmApiKey') or
-                getattr(settings, 'LLM_API_KEY', '') or
-                self._get_provider_api_key_from_user_config(provider, user_llm_config) or
-                self._get_provider_api_key(provider, tool_settings)
-            )
-            
-            # 🔥 Base URL 优先级：用户配置 > 环境变量
-            base_url = (
-                user_llm_config.get('llmBaseUrl') or
-                getattr(settings, 'LLM_BASE_URL', None) or
-                self._get_provider_base_url(provider)
-            )
-            
-            # 🔥 Model 优先级：用户配置 > 环境变量 > 默认模型
-            model = (
-                user_llm_config.get('llmModel') or
-                getattr(settings, 'LLM_MODEL', '') or
-                DEFAULT_MODELS.get(provider, 'gpt-4o-mini')
-            )
-            
+            user_base_url = (user_llm_config.get("llmBaseUrl") or "").strip()
+            if provider == LLMProvider.OLLAMA and not user_base_url:
+                user_base_url = (user_llm_config.get("ollamaBaseUrl") or "").strip()
+            base_url = (user_base_url or (settings.LLM_BASE_URL if same_provider_as_env else None)
+                        or self._get_provider_base_url(provider))
+
+            owned_urls = operator_endpoints() | {DEFAULT_BASE_URLS[provider]}
+            is_custom_unowned_endpoint = user_base_url and user_base_url.rstrip("/") not in owned_urls
+            api_key = (_clean_api_key(user_llm_config.get("llmApiKey"))
+                       or _clean_api_key(self._get_provider_api_key_from_user_config(provider, user_llm_config)))
+            if not api_key and not is_custom_unowned_endpoint:
+                api_key = self.env_api_key(provider)
+            if not api_key and provider == LLMProvider.OLLAMA:
+                api_key = "ollama"
+
+            model = ((user_llm_config.get("llmModel") or "").strip()
+                     or ((settings.LLM_MODEL or "").strip() if same_provider_as_env else "")
+                     or DEFAULT_MODELS.get(provider, "gpt-6.2-astra"))
+            timeouts = self.get_agent_timeout_config()
+
             # 🔥 Timeout 优先级：用户配置（毫秒） > 环境变量（秒）
             timeout_ms = user_llm_config.get('llmTimeout')
             if timeout_ms:
@@ -134,52 +130,35 @@ class LLMService:
                 timeout=timeout,
                 temperature=temperature,
                 max_tokens=max_tokens,
-                reasoning_effort=user_llm_config.get("llmReasoningEffort") or tool_settings.LLM_REASONING_EFFORT,
+                reasoning_effort=(user_llm_config.get("llmReasoningEffort")
+                                  or os.getenv("LLM_REASONING_EFFORT", settings.LLM_REASONING_EFFORT) or None),
+                custom_headers=user_llm_config.get("llmCustomHeaders"),
+                llm_first_token_timeout=timeouts["llm_first_token_timeout"],
+                llm_stream_timeout=timeouts["llm_stream_timeout"],
             )
         return self._config
     
-    def _get_provider_api_key_from_user_config(self, provider: LLMProvider, user_llm_config: Dict[str, Any]) -> Optional[str]:
-        """从用户配置中获取平台专属API Key"""
-        provider_key_map = {
-            LLMProvider.OPENAI: 'openaiApiKey',
-            LLMProvider.OPENROUTER: 'openrouterApiKey',
-            LLMProvider.GEMINI: 'geminiApiKey',
-            LLMProvider.CLAUDE: 'claudeApiKey',
-            LLMProvider.QWEN: 'qwenApiKey',
-            LLMProvider.DEEPSEEK: 'deepseekApiKey',
-            LLMProvider.ZHIPU: 'zhipuApiKey',
-            LLMProvider.MOONSHOT: 'moonshotApiKey',
-            LLMProvider.BAIDU: 'baiduApiKey',
-            LLMProvider.MINIMAX: 'minimaxApiKey',
-            LLMProvider.DOUBAO: 'doubaoApiKey',
-        }
-        key_name = provider_key_map.get(provider)
-        if key_name:
-            return user_llm_config.get(key_name)
+    @staticmethod
+    def _get_provider_api_key_from_user_config(provider: LLMProvider, user_llm_config: dict) -> Optional[str]:
+        if provider not in {LLMProvider.OLLAMA, LLMProvider.OPENAI_COMPATIBLE}:
+            return user_llm_config.get(f"{provider.value}ApiKey")
         return None
-    
-    def _get_provider_api_key(self, provider: LLMProvider, tool_settings: Optional[_ToolCallingSettings] = None) -> str:
-        """根据提供商获取API Key"""
-        provider_key_map = {
-            LLMProvider.OPENAI: 'OPENAI_API_KEY',
-            LLMProvider.OPENROUTER: 'OPENROUTER_API_KEY',
-            LLMProvider.GEMINI: 'GEMINI_API_KEY',
-            LLMProvider.CLAUDE: 'CLAUDE_API_KEY',
-            LLMProvider.QWEN: 'QWEN_API_KEY',
-            LLMProvider.DEEPSEEK: 'DEEPSEEK_API_KEY',
-            LLMProvider.ZHIPU: 'ZHIPU_API_KEY',
-            LLMProvider.MOONSHOT: 'MOONSHOT_API_KEY',
-            LLMProvider.BAIDU: 'BAIDU_API_KEY',
-            LLMProvider.MINIMAX: 'MINIMAX_API_KEY',
-            LLMProvider.DOUBAO: 'DOUBAO_API_KEY',
-            LLMProvider.OLLAMA: None,  # Ollama 不需要 API Key
-        }
-        key_name = provider_key_map.get(provider)
-        if key_name:
-            source = (tool_settings or _ToolCallingSettings()) if provider == LLMProvider.OPENROUTER else settings
-            return getattr(source, key_name, '') or ''
-        return 'ollama'  # Ollama的默认值
-    
+
+    @staticmethod
+    def _get_provider_api_key(provider: LLMProvider) -> Optional[str]:
+        field = f"{provider.value.upper()}_API_KEY"
+        if provider == LLMProvider.OPENROUTER:
+            return os.getenv(field, settings.OPENROUTER_API_KEY)
+        return getattr(settings, field, None)
+
+    @classmethod
+    def env_api_key(cls, provider: LLMProvider) -> str:
+        if provider == cls._parse_provider(settings.LLM_PROVIDER):
+            generic = _clean_api_key(settings.LLM_API_KEY)
+            if generic:
+                return generic
+        return _clean_api_key(cls._get_provider_api_key(provider))
+
     def _get_provider_base_url(self, provider: LLMProvider) -> Optional[str]:
         """根据提供商获取Base URL"""
         if provider == LLMProvider.OPENAI:
@@ -188,24 +167,11 @@ class LLMService:
             return getattr(settings, 'OLLAMA_BASE_URL', 'http://localhost:11434/v1')
         return None
     
-    def _parse_provider(self, provider_str: str) -> LLMProvider:
-        """解析provider字符串"""
-        provider_map = {
-            'gemini': LLMProvider.GEMINI,
-            'openai': LLMProvider.OPENAI,
-            'openrouter': LLMProvider.OPENROUTER,
-            'claude': LLMProvider.CLAUDE,
-            'qwen': LLMProvider.QWEN,
-            'deepseek': LLMProvider.DEEPSEEK,
-            'zhipu': LLMProvider.ZHIPU,
-            'moonshot': LLMProvider.MOONSHOT,
-            'baidu': LLMProvider.BAIDU,
-            'minimax': LLMProvider.MINIMAX,
-            'doubao': LLMProvider.DOUBAO,
-            'ollama': LLMProvider.OLLAMA,
-        }
-        return provider_map.get(provider_str.lower(), LLMProvider.OPENAI)
-    
+    @staticmethod
+    def _parse_provider(provider_str: str) -> LLMProvider:
+        name = provider_str.strip().lower()
+        return LLMProvider.OPENAI_COMPATIBLE if name == "custom" else LLMProvider(name)
+
     def _get_output_language(self) -> str:
         """获取输出语言配置（优先使用用户配置）"""
         user_other_config = self._user_config.get('otherConfig', {})

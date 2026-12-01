@@ -3,15 +3,17 @@
  * Cyberpunk Terminal Aesthetic
  */
 
+import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import PageMeta from "@/components/layout/PageMeta";
 import { Button } from "@/components/ui/button";
 import { Terminal, AlertTriangle, Home } from "lucide-react";
 
 export default function NotFound() {
+  const { t: translate } = useTranslation();
   return (
     <>
-      <PageMeta title="页面未找到" description="" />
+      <PageMeta title={translate("common:pageNotFound")} description="" />
       <div className="relative flex flex-col items-center justify-center min-h-screen p-6 cyber-bg-elevated font-mono overflow-hidden">
         {/* Grid background */}
         <div className="absolute inset-0 cyber-grid-subtle pointer-events-none" />
@@ -56,21 +58,21 @@ export default function NotFound() {
                 <span className="text-muted-foreground">STATUS:</span> 404
               </div>
               <div className="text-muted-foreground text-sm mt-1">
-                <span className="text-muted-foreground">MESSAGE:</span> 请求的页面不存在或已被移除
+                <span className="text-muted-foreground">MESSAGE:</span> {translate("common:theRequestedPageIsMissingOrHasBeenRemoved")}
               </div>
             </div>
           </div>
 
           {/* Description */}
           <p className="text-muted-foreground mb-8 text-sm">
-            页面可能已被删除或不存在，请检查网址是否正确。
+            {translate("common:checkTheUrlAndTryAgain")}
           </p>
 
           {/* Back Button */}
           <Link to="/">
             <Button className="cyber-btn-primary h-12 px-8 text-base font-bold uppercase">
               <Home className="w-5 h-5 mr-2" />
-              返回首页
+              {translate("common:goToHomePage")}
             </Button>
           </Link>
         </div>

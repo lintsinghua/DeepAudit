@@ -11,6 +11,7 @@ import os
 import uuid
 import json
 
+from app.core.encryption import SENSITIVE_LLM_FIELDS, SENSITIVE_OTHER_FIELDS, decrypt_config
 from app.api import deps
 from app.db.session import get_db, AsyncSessionLocal
 from app.models.project import Project
@@ -421,8 +422,6 @@ async def get_project_files(
         from app.core.config import settings
         from app.services.git_ssh_service import GitSSHOperations
 
-        SENSITIVE_OTHER_FIELDS = ['githubToken', 'gitlabToken', 'giteaToken', 'sshPrivateKey']
-
         result = await db.execute(
             select(UserConfig).where(UserConfig.user_id == current_user.id)
         )
@@ -434,18 +433,12 @@ async def get_project_files(
         ssh_private_key = None
 
         if config and config.other_config:
-            other_config = json.loads(config.other_config)
-            for field in SENSITIVE_OTHER_FIELDS:
-                if field in other_config and other_config[field]:
-                    decrypted_val = decrypt_sensitive_data(other_config[field])
-                    if field == 'githubToken':
-                        github_token = decrypted_val
-                    elif field == 'gitlabToken':
-                        gitlab_token = decrypted_val
-                    elif field == 'giteaToken':
-                        gitea_token = decrypted_val
-                    elif field == 'sshPrivateKey':
-                        ssh_private_key = decrypted_val
+            other_config = decrypt_config(json.loads(config.other_config), SENSITIVE_OTHER_FIELDS)
+            github_token = other_config.get("githubToken") or github_token
+            gitlab_token = other_config.get("gitlabToken") or gitlab_token
+            gitea_token = other_config.get("giteaToken") or gitea_token
+            if other_config.get("sshPrivateKey"):
+                ssh_private_key = decrypt_sensitive_data(other_config["sshPrivateKey"])
 
         # 检查是否为SSH URL
         is_ssh_url = GitSSHOperations.is_ssh_url(project.repository_url)
@@ -539,24 +532,6 @@ async def scan_project(
     await db.refresh(task)
 
     # 获取用户配置（包含解密敏感字段）
-    from app.core.encryption import decrypt_sensitive_data
-
-    # 需要解密的敏感字段列表
-    SENSITIVE_LLM_FIELDS = [
-        'llmApiKey', 'geminiApiKey', 'openaiApiKey', 'claudeApiKey',
-        'qwenApiKey', 'deepseekApiKey', 'zhipuApiKey', 'moonshotApiKey',
-        'baiduApiKey', 'minimaxApiKey', 'doubaoApiKey'
-    ]
-    SENSITIVE_OTHER_FIELDS = ['githubToken', 'gitlabToken', 'giteaToken']
-
-    def decrypt_config(config_dict: dict, sensitive_fields: list) -> dict:
-        """解密配置中的敏感字段"""
-        decrypted = config_dict.copy()
-        for field in sensitive_fields:
-            if field in decrypted and decrypted[field]:
-                decrypted[field] = decrypt_sensitive_data(decrypted[field])
-        return decrypted
-
     result = await db.execute(
         select(UserConfig).where(UserConfig.user_id == current_user.id)
     )
@@ -732,7 +707,6 @@ async def get_project_branches(
     
     # 获取用户配置的 Token
     from app.core.config import settings
-    from app.core.encryption import decrypt_sensitive_data
     
     config = await db.execute(
         select(UserConfig).where(UserConfig.user_id == current_user.id)
@@ -743,21 +717,12 @@ async def get_project_branches(
     gitea_token = settings.GITEA_TOKEN
     gitlab_token = settings.GITLAB_TOKEN
 
-    SENSITIVE_OTHER_FIELDS = ['githubToken', 'gitlabToken', 'giteaToken']
-    
     if config and config.other_config:
-        import json
-        other_config = json.loads(config.other_config)
-        for field in SENSITIVE_OTHER_FIELDS:
-            if field in other_config and other_config[field]:
-                decrypted_val = decrypt_sensitive_data(other_config[field])
-                if field == 'githubToken':
-                    github_token = decrypted_val
-                elif field == 'gitlabToken':
-                    gitlab_token = decrypted_val
-                elif field == 'giteaToken':
-                    gitea_token = decrypted_val
-    
+        other_config = decrypt_config(json.loads(config.other_config), SENSITIVE_OTHER_FIELDS)
+        github_token = other_config.get("githubToken") or github_token
+        gitlab_token = other_config.get("gitlabToken") or gitlab_token
+        gitea_token = other_config.get("giteaToken") or gitea_token
+
     repo_type = project.repository_type or "other"
     
     # 详细日志

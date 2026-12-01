@@ -29,6 +29,8 @@ _write_locks: WeakKeyDictionary[AuditBlackboard, asyncio.Lock] = WeakKeyDictiona
 class AuditTool(BaseAuditTool[Args]):
     def __init__(self, ctx: "AuditToolContext"):
         self.ctx = ctx
+        if (timeout := getattr(ctx, "tool_timeout_seconds", None)) is not None:
+            self.set_timeout(timeout)
 
     @property
     def board(self) -> AuditBlackboard:

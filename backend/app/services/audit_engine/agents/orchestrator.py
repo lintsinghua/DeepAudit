@@ -464,6 +464,7 @@ class AuditOrchestrator:
             del self.nodes[agent_id]
         self.nodes[agent_id] = node
         ctx = AuditToolContext(
+            tool_timeout_seconds=self.config.tool_timeout_seconds,
             task_id=self.config.task_id,
             agent_id=agent_id,
             role=role.value,

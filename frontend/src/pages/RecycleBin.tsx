@@ -3,6 +3,8 @@
  * Cyberpunk Terminal Aesthetic
  */
 
+import { uiLocale } from "@/i18n";
+import { useTranslation } from "react-i18next";
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -25,6 +27,7 @@ import { toast } from "sonner";
 import { isRepositoryProject, getSourceTypeBadge } from "@/shared/utils/projectUtils";
 
 export default function RecycleBin() {
+  const { t: translate } = useTranslation();
   const [deletedProjects, setDeletedProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
@@ -43,7 +46,7 @@ export default function RecycleBin() {
       setDeletedProjects(data);
     } catch (error) {
       console.error('Failed to load deleted projects:', error);
-      toast.error("加载已删除项目失败");
+      toast.error(translate("dashboard:couldNotLoadDeletedProjects"));
     } finally {
       setLoading(false);
     }
@@ -64,13 +67,13 @@ export default function RecycleBin() {
 
     try {
       await api.restoreProject(selectedProject.id);
-      toast.success(`项目 "${selectedProject.name}" 已恢复`);
+      toast.success(translate("dashboard:projectRestored", { name: selectedProject.name }));
       setShowRestoreDialog(false);
       setSelectedProject(null);
       loadDeletedProjects();
     } catch (error) {
       console.error('Failed to restore project:', error);
-      toast.error("恢复项目失败");
+      toast.error(translate("dashboard:couldNotRestoreProject"));
     }
   };
 
@@ -80,13 +83,13 @@ export default function RecycleBin() {
     try {
       await api.permanentlyDeleteProject(selectedProject.id);
 
-      toast.success(`项目 "${selectedProject.name}" 已永久删除`);
+      toast.success(translate("dashboard:projectPermanentlyDeleted", { name: selectedProject.name }));
       setShowPermanentDeleteDialog(false);
       setSelectedProject(null);
       loadDeletedProjects();
     } catch (error) {
       console.error('Failed to permanently delete project:', error);
-      toast.error("永久删除项目失败");
+      toast.error(translate("dashboard:couldNotPermanentlyDeleteProject"));
     }
   };
 
@@ -104,7 +107,7 @@ export default function RecycleBin() {
   };
 
   const formatDate = (dateString: string) => {
-    return new Date(dateString).toLocaleDateString('zh-CN');
+    return new Date(dateString).toLocaleDateString(uiLocale());
   };
 
   if (loading) {
@@ -112,7 +115,7 @@ export default function RecycleBin() {
       <div className="flex items-center justify-center min-h-screen cyber-bg-elevated">
         <div className="text-center space-y-4">
           <div className="loading-spinner mx-auto" />
-          <p className="text-muted-foreground font-mono text-sm uppercase tracking-wider">加载中...</p>
+          <p className="text-muted-foreground font-mono text-sm uppercase tracking-wider">{translate("common:loading")}</p>
         </div>
       </div>
     );
@@ -127,14 +130,14 @@ export default function RecycleBin() {
       <div className="cyber-card p-0 relative z-10">
         <div className="cyber-card-header">
           <Trash2 className="w-5 h-5 text-rose-400" />
-          <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">回收站</h3>
-          <Badge className="ml-2 cyber-badge-muted">{deletedProjects.length} 个项目</Badge>
+          <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">{translate("common:recycleBin")}</h3>
+          <Badge className="ml-2 cyber-badge-muted">{deletedProjects.length} {translate("dashboard:projects")}</Badge>
         </div>
         <div className="p-4">
           <div className="relative">
             <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground w-4 h-4" />
             <Input
-              placeholder="搜索已删除的项目..."
+              placeholder={translate("dashboard:searchDeletedProjects")}
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               className="!pl-10 cyber-input h-10"
@@ -167,7 +170,7 @@ export default function RecycleBin() {
                     </div>
                   </div>
                   <div className="flex flex-col items-end gap-1">
-                    <Badge className="cyber-badge-danger">已删除</Badge>
+                    <Badge className="cyber-badge-danger">{translate("dashboard:deleted")}</Badge>
                     <Badge className={`${isRepositoryProject(project) ? 'cyber-badge-info' : 'cyber-badge-warning'}`}>
                       {getSourceTypeBadge(project.source_type)}
                     </Badge>
@@ -196,11 +199,11 @@ export default function RecycleBin() {
                   <div className="flex items-center justify-between text-xs text-muted-foreground">
                     <div className="flex items-center">
                       <Calendar className="w-4 h-4 mr-2 text-muted-foreground" />
-                      删除于 {formatDate(project.updated_at)}
+                      {translate("dashboard:deletedOn")} {formatDate(project.updated_at)}
                     </div>
                     <div className="flex items-center">
                       <Users className="w-4 h-4 mr-2 text-muted-foreground" />
-                      {project.owner?.full_name || '未知'}
+                      {project.owner?.full_name || translate("common:unknown")}
                     </div>
                   </div>
                 </div>
@@ -230,7 +233,7 @@ export default function RecycleBin() {
                     onClick={() => handleRestoreClick(project)}
                   >
                     <RotateCcw className="w-4 h-4 mr-2" />
-                    恢复
+                    {translate("common:restore")}
                   </Button>
                   <Button
                     size="sm"
@@ -239,7 +242,7 @@ export default function RecycleBin() {
                     onClick={() => handlePermanentDeleteClick(project)}
                   >
                     <Trash2 className="w-4 h-4 mr-2" />
-                    永久删除
+                    {translate("dashboard:permanentlyDelete")}
                   </Button>
                 </div>
               </div>
@@ -250,10 +253,10 @@ export default function RecycleBin() {
             <div className="empty-state">
               <Inbox className="empty-state-icon" />
               <p className="empty-state-title">
-                {searchTerm ? '未找到匹配的项目' : '回收站为空'}
+                {searchTerm ? translate("common:noMatchingProjects") : translate("dashboard:recycleBinIsEmpty")}
               </p>
               <p className="empty-state-description">
-                {searchTerm ? '尝试调整搜索条件' : '回收站中没有已删除的项目'}
+                {searchTerm ? translate("dashboard:tryChangingYourSearch") : translate("dashboard:thereAreNoDeletedProjectsInTheRecycleBin")}
               </p>
             </div>
           </div>
@@ -266,21 +269,21 @@ export default function RecycleBin() {
           <AlertDialogHeader className="cyber-card-header">
             <RotateCcw className="w-5 h-5 text-emerald-400" />
             <AlertDialogTitle className="text-lg font-bold uppercase tracking-wider text-foreground">
-              确认恢复项目
+              {translate("dashboard:restoreProject")}
             </AlertDialogTitle>
           </AlertDialogHeader>
           <AlertDialogDescription className="p-6 text-muted-foreground">
-            您确定要恢复项目 <span className="font-bold text-foreground">"{selectedProject?.name}"</span> 吗？
+            {translate("dashboard:restoreProjectPrompt", { name: selectedProject?.name })}
             <br /><br />
-            恢复后，该项目将重新出现在项目列表中，您可以继续使用该项目的所有功能。
+            {translate("dashboard:theProjectWillReappearInTheProjectsListWith")}
           </AlertDialogDescription>
           <AlertDialogFooter className="p-4 border-t border-border flex gap-3">
-            <AlertDialogCancel className="cyber-btn-outline">取消</AlertDialogCancel>
+            <AlertDialogCancel className="cyber-btn-outline">{translate("common:cancel")}</AlertDialogCancel>
             <AlertDialogAction
               onClick={handleConfirmRestore}
               className="cyber-btn-primary bg-emerald-600 hover:bg-emerald-500 border-emerald-500"
             >
-              确认恢复
+              {translate("dashboard:confirmRestore")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -292,31 +295,31 @@ export default function RecycleBin() {
           <AlertDialogHeader className="p-4 border-b border-rose-500/30 bg-rose-500/10 flex flex-row items-center gap-2">
             <AlertTriangle className="w-5 h-5 text-rose-400" />
             <AlertDialogTitle className="text-lg font-bold uppercase tracking-wider text-rose-400">
-              警告：永久删除项目
+              {translate("dashboard:permanentlyDeleteProject")}
             </AlertDialogTitle>
           </AlertDialogHeader>
           <AlertDialogDescription className="p-6 text-muted-foreground">
-            您确定要<span className="font-bold text-rose-400 uppercase">永久删除</span>项目 <span className="font-bold text-foreground">"{selectedProject?.name}"</span> 吗？
+            {translate("dashboard:deleteProjectPrompt", { name: selectedProject?.name })}
             <br /><br />
             <div className="bg-rose-500/10 border border-rose-500/30 p-4 rounded">
               <p className="text-rose-400 font-bold mb-2 uppercase flex items-center">
                 <AlertTriangle className="w-4 h-4 mr-2" />
-                此操作不可撤销！
+                {translate("dashboard:thisActionCannotBeUndone")}
               </p>
               <ul className="list-disc list-inside text-rose-300/80 space-y-1 text-xs">
-                <li>项目数据将被永久删除</li>
-                <li>相关的审计任务可能会受影响</li>
-                <li>无法通过任何方式恢复</li>
+                <li>{translate("dashboard:projectDataWillBePermanentlyDeleted")}</li>
+                <li>{translate("dashboard:relatedAuditTasksMayBeAffected")}</li>
+                <li>{translate("dashboard:recoveryWillBeImpossible")}</li>
               </ul>
             </div>
           </AlertDialogDescription>
           <AlertDialogFooter className="p-4 border-t border-border flex gap-3">
-            <AlertDialogCancel className="cyber-btn-outline">取消</AlertDialogCancel>
+            <AlertDialogCancel className="cyber-btn-outline">{translate("common:cancel")}</AlertDialogCancel>
             <AlertDialogAction
               onClick={handleConfirmPermanentDelete}
               className="cyber-btn-primary bg-rose-600 hover:bg-rose-500 border-rose-500"
             >
-              确认永久删除
+              {translate("dashboard:confirmPermanentDeletion")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

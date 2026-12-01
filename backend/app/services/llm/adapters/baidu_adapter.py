@@ -2,10 +2,9 @@
 百度文心一言适配器
 """
 
-import httpx
 from typing import Optional
 from ..base_adapter import BaseLLMAdapter
-from ..types import LLMConfig, LLMRequest, LLMResponse, LLMError, LLMProvider, LLMUsage
+from ..types import LLMConfig, LLMRequest, LLMResponse, LLMError, LLMProvider, LLMUsage, DEFAULT_BASE_URLS
 
 
 class BaiduAdapter(BaseLLMAdapter):
@@ -23,7 +22,10 @@ class BaiduAdapter(BaseLLMAdapter):
     def __init__(self, config: LLMConfig):
         super().__init__(config)
         self._access_token: Optional[str] = None
-        self._base_url = config.base_url or "https://aip.baidubce.com"
+        # OAuth is rooted at the service origin; the catalog URL contains the chat prefix.
+        self._base_url = config.base_url
+        if not self._base_url or self._base_url == DEFAULT_BASE_URLS[LLMProvider.BAIDU]:
+            self._base_url = "https://aip.baidubce.com"
     
     async def _get_access_token(self) -> str:
         """获取百度API的access_token
@@ -50,25 +52,24 @@ class BaiduAdapter(BaseLLMAdapter):
             "client_secret": secret_key,
         }
         
-        async with httpx.AsyncClient(timeout=30) as client:
-            response = await client.post(url, params=params)
-            if response.status_code != 200:
-                raise LLMError(
-                    f"获取百度access_token失败: {response.text}",
-                    provider="baidu",
-                    status_code=response.status_code
-                )
-            
-            data = response.json()
-            self._access_token = data.get("access_token")
-            if not self._access_token:
-                raise LLMError(
-                    f"百度API返回的access_token为空: {response.text}",
-                    provider="baidu"
-                )
-            
-            return self._access_token
-    
+        response = await self.client.post(url, params=params, timeout=30, headers=self.build_headers())
+        if response.status_code != 200:
+            raise LLMError(
+                f"获取百度access_token失败: {response.text}",
+                provider="baidu",
+                status_code=response.status_code
+            )
+
+        data = response.json()
+        self._access_token = data.get("access_token")
+        if not self._access_token:
+            raise LLMError(
+                f"百度API返回的access_token为空: {response.text}",
+                provider="baidu"
+            )
+
+        return self._access_token
+
     async def complete(self, request: LLMRequest) -> LLMResponse:
         """执行实际的API调用"""
         try:

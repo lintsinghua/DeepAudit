@@ -940,8 +940,9 @@ async def test_worker_resumes_pipeline_once_and_materializes_each_write(api_env,
                "tool_calls": [{"id": str(uuid4()), "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}],
                "usage": {"prompt_tokens": 8, "completion_tokens": 4, "total_tokens": 12}}
 
-    service = SimpleNamespace(config=LLMConfig(LLMProvider.OPENAI, "unused", "gpt-4", max_tokens=128),
-                              chat_completion_stream=stream)
+    service = persistence.LLMService()
+    service._config = LLMConfig(LLMProvider.OPENAI, "unused", "gpt-4", max_tokens=128)
+    monkeypatch.setattr(service, "chat_completion_stream", stream)
     monkeypatch.setattr(persistence, "LLMService", lambda user_config: service)
     monkeypatch.setattr(persistence.LLMFactory, "create_adapter", lambda config: AsyncMock())
     monkeypatch.setattr(PersistentSandbox, "start", AsyncMock(side_effect=OSError("source index only")))

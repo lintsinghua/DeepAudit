@@ -3,6 +3,8 @@
  * Cyberpunk Terminal Aesthetic
  */
 
+import { uiLocale } from "@/i18n";
+import { useTranslation } from "react-i18next";
 import { useMemo, useState, useEffect } from "react";
 import { useParams, Link } from "react-router-dom";
 
@@ -49,6 +51,7 @@ import { ProjectTasksTab } from "@/pages/project-detail/components/ProjectTasksT
 import { ProjectStatsCards, type ProjectCombinedStats } from "@/pages/project-detail/components/ProjectStatsCards";
 
 export default function ProjectDetail() {
+  const { t: translate } = useTranslation();
   const { id } = useParams<{ id: string }>();
   const [project, setProject] = useState<Project | null>(null);
   const [auditTasks, setAuditTasks] = useState<AuditTask[]>([]);
@@ -224,7 +227,7 @@ export default function ProjectDetail() {
       setLatestFindings(flatFindings);
       } catch (error) {
         console.error('Failed to load issues:', error);
-        toast.error("加载问题列表失败");
+        toast.error(translate("projects:couldNotLoadIssues"));
       } finally {
         setLoadingIssues(false);
       }
@@ -276,7 +279,7 @@ export default function ProjectDetail() {
       task_created_at: i.task_created_at,
       created_at: i.created_at,
       severity: normalizeSeverity(i.severity),
-      title: i.title || '(未命名问题)',
+      title: i.title || translate("projects:untitledIssue"),
       description:
         i.description ??
         (i as any).message ??
@@ -291,7 +294,7 @@ export default function ProjectDetail() {
     }));
 
     const agent: LatestProblem[] = latestFindings.map((f) => {
-      const rawTitle = f.title || '(未命名漏洞)';
+      const rawTitle = f.title || translate("projects:untitledVulnerability");
       const parsed = (!f.file_path || f.file_path === '-') ? parsePathLineFromTitle(rawTitle) : null;
 
       return {
@@ -330,7 +333,7 @@ export default function ProjectDetail() {
       return taskCreatedAtB - taskCreatedAtA;
     });
     return merged;
-  }, [latestIssues, latestFindings]);
+  }, [latestIssues, latestFindings, translate]);
 
   const handleStatusChange = async (problem: LatestProblem, newStatus: string) => {
     try {
@@ -339,11 +342,11 @@ export default function ProjectDetail() {
       } else {
         await api.updateAuditIssue(problem.task_id, problem.id, { status: newStatus } as any);
       }
-      toast.success("状态已更新");
+      toast.success(translate("common:statusUpdated"));
       await loadLatestIssues();
     } catch (error) {
       console.error("Failed to update status:", error);
-      toast.error("状态更新失败");
+      toast.error(translate("common:couldNotUpdateStatus"));
     }
   };
 
@@ -424,7 +427,7 @@ export default function ProjectDetail() {
 
     } catch (error) {
       console.error('Failed to load project data:', error);
-      toast.error("加载项目数据失败");
+      toast.error(translate("projects:couldNotLoadProjectData"));
     } finally {
       setLoading(false);
     }
@@ -464,17 +467,17 @@ export default function ProjectDetail() {
     if (!id) return;
 
     if (!editForm.name.trim()) {
-      toast.error("项目名称不能为空");
+      toast.error(translate("projects:enterAProjectName"));
       return;
     }
 
     try {
       await api.updateProject(id, editForm);
-      toast.success("项目信息已保存");
+      toast.success(translate("projects:projectDetailsSaved"));
       loadProjectData();
     } catch (error) {
       console.error('Failed to update project:', error);
-      toast.error("保存失败");
+      toast.error(translate("projects:couldNotSave"));
     }
   };
 
@@ -490,15 +493,15 @@ export default function ProjectDetail() {
   const getStatusBadge = (status: string) => {
     switch (status) {
       case 'completed':
-        return <Badge className="cyber-badge-success">完成</Badge>;
+        return <Badge className="cyber-badge-success">{translate("common:complete")}</Badge>;
       case 'running':
-        return <Badge className="cyber-badge-info">运行中</Badge>;
+        return <Badge className="cyber-badge-info">{translate("common:running")}</Badge>;
       case 'failed':
-        return <Badge className="cyber-badge-danger">失败</Badge>;
+        return <Badge className="cyber-badge-danger">{translate("common:failed")}</Badge>;
       case 'cancelled':
-        return <Badge className="cyber-badge-muted">已取消</Badge>;
+        return <Badge className="cyber-badge-muted">{translate("common:cancelled")}</Badge>;
       default:
-        return <Badge className="cyber-badge-muted">等待中</Badge>;
+        return <Badge className="cyber-badge-muted">{translate("common:waiting")}</Badge>;
     }
   };
 
@@ -513,7 +516,7 @@ export default function ProjectDetail() {
   };
 
   const formatDate = (dateString: string) => {
-    return new Date(dateString).toLocaleDateString('zh-CN', {
+    return new Date(dateString).toLocaleDateString(uiLocale(), {
       year: 'numeric',
       month: 'short',
       day: 'numeric',
@@ -527,8 +530,8 @@ export default function ProjectDetail() {
   };
 
   const handleTaskCreated = () => {
-    toast.success("审计任务已创建", {
-      description: '因为网络和代码文件大小等因素，审计时长通常至少需要1分钟，请耐心等待...',
+    toast.success(translate("projects:auditTaskCreated"), {
+      description: translate("projects:auditsUsuallyTakeAtLeastAMinuteDependingOn"),
       duration: 5000
     });
     loadProjectData();
@@ -544,7 +547,7 @@ export default function ProjectDetail() {
       <div className="flex items-center justify-center min-h-[60vh]">
         <div className="text-center space-y-4">
           <div className="loading-spinner mx-auto" />
-          <p className="text-muted-foreground font-mono text-sm uppercase tracking-wider">加载项目数据...</p>
+          <p className="text-muted-foreground font-mono text-sm uppercase tracking-wider">{translate("projects:loadingProjectData")}</p>
         </div>
       </div>
     );
@@ -555,12 +558,12 @@ export default function ProjectDetail() {
       <div className="flex items-center justify-center min-h-[60vh]">
         <div className="cyber-card p-8 text-center">
           <AlertTriangle className="w-16 h-16 text-rose-400 mx-auto mb-4" />
-          <h2 className="text-2xl font-bold text-foreground mb-2 uppercase">项目未找到</h2>
-          <p className="text-muted-foreground mb-4 font-mono">请检查项目ID是否正确</p>
+          <h2 className="text-2xl font-bold text-foreground mb-2 uppercase">{translate("projects:projectNotFound")}</h2>
+          <p className="text-muted-foreground mb-4 font-mono">{translate("projects:checkTheProjectId")}</p>
           <Link to="/projects">
             <Button className="cyber-btn-primary">
               <ArrowLeft className="w-4 h-4 mr-2" />
-              返回项目列表
+              {translate("projects:backToProjects")}
             </Button>
           </Link>
         </div>
@@ -584,7 +587,7 @@ export default function ProjectDetail() {
           <div className="flex items-center gap-3">
             <h1 className="text-2xl font-bold text-foreground uppercase tracking-wider">{project.name}</h1>
             <Badge className={`${project.is_active ? 'cyber-badge-success' : 'cyber-badge-muted'}`}>
-              {project.is_active ? '活跃' : '暂停'}
+              {project.is_active ? translate("common:activeStatus") : translate("common:pausedStatus")}
             </Badge>
           </div>
         </div>
@@ -592,11 +595,11 @@ export default function ProjectDetail() {
         <div className="flex items-center space-x-3">
           <Button onClick={handleRunAudit} className="cyber-btn-primary">
             <Shield className="w-4 h-4 mr-2" />
-            启动审计
+            {translate("projects:startAudit")}
           </Button>
           <Button variant="outline" onClick={handleOpenSettings} className="cyber-btn-outline">
             <Edit className="w-4 h-4 mr-2" />
-            编辑
+            {translate("common:edit")}
           </Button>
         </div>
       </div>
@@ -607,10 +610,10 @@ export default function ProjectDetail() {
       {/* 主要内容 */}
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full relative z-10">
         <TabsList className="grid w-full grid-cols-4 bg-muted border border-border p-1 h-auto gap-1 rounded">
-          <TabsTrigger value="overview" className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm">项目概览</TabsTrigger>
-          <TabsTrigger value="tasks" className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm">审计任务</TabsTrigger>
-          <TabsTrigger value="issues" className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm">问题管理</TabsTrigger>
-          <TabsTrigger value="settings" className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm">项目设置</TabsTrigger>
+          <TabsTrigger value="overview" className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm">{translate("common:projectOverview")}</TabsTrigger>
+          <TabsTrigger value="tasks" className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm">{translate("common:auditTasks")}</TabsTrigger>
+          <TabsTrigger value="issues" className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm">{translate("projects:issueManagement")}</TabsTrigger>
+          <TabsTrigger value="settings" className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm">{translate("projects:projectSettings")}</TabsTrigger>
         </TabsList>
 
         <TabsContent value="overview" className="flex flex-col gap-6 mt-6">
@@ -619,27 +622,27 @@ export default function ProjectDetail() {
             <div className="cyber-card p-4">
               <div className="section-header">
                 <Terminal className="w-5 h-5 text-primary" />
-                <h3 className="section-title">项目信息</h3>
+                <h3 className="section-title">{translate("common:projectInformation")}</h3>
               </div>
               <div className="space-y-4 font-mono">
                 <div className="space-y-3">
                   {project.repository_url && (
                     <div className="flex items-center justify-between">
-                      <span className="text-sm text-muted-foreground uppercase">仓库地址</span>
+                      <span className="text-sm text-muted-foreground uppercase">{translate("projects:repositoryUrl")}</span>
                       <a
                         href={project.repository_url}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="text-sm text-primary hover:underline flex items-center font-bold"
                       >
-                        查看仓库
+                        {translate("projects:viewRepository")}
                         <ExternalLink className="w-3 h-3 ml-1" />
                       </a>
                     </div>
                   )}
 
                   <div className="flex items-center justify-between">
-                    <span className="text-sm text-muted-foreground uppercase">项目类型</span>
+                    <span className="text-sm text-muted-foreground uppercase">{translate("common:projectType")}</span>
                     <Badge className={`${isRepositoryProject(project) ? 'cyber-badge-info' : 'cyber-badge-warning'}`}>
                       {getSourceTypeLabel(project.source_type)}
                     </Badge>
@@ -648,33 +651,33 @@ export default function ProjectDetail() {
                   {isRepositoryProject(project) && (
                     <>
                       <div className="flex items-center justify-between">
-                        <span className="text-sm text-muted-foreground uppercase">仓库平台</span>
+                        <span className="text-sm text-muted-foreground uppercase">{translate("common:repositoryPlatform")}</span>
                         <Badge className="cyber-badge-muted">
                           {getRepositoryPlatformLabel(project.repository_type)}
                         </Badge>
                       </div>
 
                       <div className="flex items-center justify-between">
-                        <span className="text-sm text-muted-foreground uppercase">默认分支</span>
+                        <span className="text-sm text-muted-foreground uppercase">{translate("common:defaultBranch")}</span>
                         <span className="text-sm font-bold text-foreground bg-muted px-2 py-0.5 rounded border border-border">{project.default_branch}</span>
                       </div>
                     </>
                   )}
 
                   <div className="flex items-center justify-between">
-                    <span className="text-sm text-muted-foreground uppercase">创建时间</span>
+                    <span className="text-sm text-muted-foreground uppercase">{translate("common:created")}</span>
                     <span className="text-sm text-foreground">{formatDate(project.created_at)}</span>
                   </div>
 
                   <div className="flex items-center justify-between">
-                    <span className="text-sm text-muted-foreground uppercase">所有者</span>
-                    <span className="text-sm text-foreground">{project.owner?.full_name || project.owner?.phone || '未知'}</span>
+                    <span className="text-sm text-muted-foreground uppercase">{translate("projects:owner")}</span>
+                    <span className="text-sm text-foreground">{project.owner?.full_name || project.owner?.phone || translate("common:unknown")}</span>
                   </div>
                 </div>
 
                 {project.programming_languages && (
                   <div className="pt-4 border-t border-border">
-                    <h4 className="text-sm font-bold mb-2 uppercase text-muted-foreground">支持的编程语言</h4>
+                    <h4 className="text-sm font-bold mb-2 uppercase text-muted-foreground">{translate("projects:supportedLanguages")}</h4>
                     <div className="flex flex-wrap gap-2">
                       {JSON.parse(project.programming_languages).map((lang: string) => (
                         <Badge key={lang} className="cyber-badge-primary">
@@ -691,7 +694,7 @@ export default function ProjectDetail() {
             <div className="cyber-card p-4">
               <div className="section-header">
                 <Clock className="w-5 h-5 text-emerald-400" />
-                <h3 className="section-title">最近活动</h3>
+                <h3 className="section-title">{translate("projects:recentActivity")}</h3>
               </div>
               <div>
                 {unifiedTasks.length > 0 ? (
@@ -713,8 +716,8 @@ export default function ProjectDetail() {
                           <div>
                             <p className="text-sm font-bold text-foreground group-hover:text-primary transition-colors uppercase">
                               {t.kind === 'audit'
-                                ? ((t.task as AuditTask).task_type === 'repository' ? '审计任务' : '即时分析')
-                                : 'Agent 审计'}
+                                ? ((t.task as AuditTask).task_type === 'repository' ? translate("common:auditTasks") : translate("common:instantAnalysis"))
+                                : translate("common:agentAuditMode")}
                             </p>
                             <p className="text-xs text-muted-foreground font-mono">
                               {formatDate(t.task.created_at)}
@@ -733,7 +736,7 @@ export default function ProjectDetail() {
                 ) : (
                   <div className="empty-state">
                     <Activity className="empty-state-icon" />
-                    <p className="empty-state-description">暂无活动记录</p>
+                    <p className="empty-state-description">{translate("common:noActivityYet")}</p>
                   </div>
                 )}
               </div>
@@ -766,30 +769,30 @@ export default function ProjectDetail() {
           <div className="cyber-card p-6">
             <div className="section-header">
               <Edit className="w-5 h-5 text-primary" />
-              <h3 className="section-title">编辑项目配置</h3>
+              <h3 className="section-title">{translate("projects:editProjectSettings")}</h3>
             </div>
 
             <div className="flex flex-col gap-6">
               {/* 基本信息 */}
               <div className="space-y-4">
                 <div>
-                  <Label htmlFor="edit-name" className="font-mono font-bold uppercase text-xs text-muted-foreground">项目名称 *</Label>
+                  <Label htmlFor="edit-name" className="font-mono font-bold uppercase text-xs text-muted-foreground">{translate("projects:projectName")}</Label>
                   <Input
                     id="edit-name"
                     value={editForm.name}
                     onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
-                    placeholder="输入项目名称"
+                    placeholder={translate("projects:enterProjectName")}
                     className="cyber-input mt-1"
                   />
                 </div>
 
                 <div>
-                  <Label htmlFor="edit-description" className="font-mono font-bold uppercase text-xs text-muted-foreground">项目描述</Label>
+                  <Label htmlFor="edit-description" className="font-mono font-bold uppercase text-xs text-muted-foreground">{translate("common:projectDescription")}</Label>
                   <Textarea
                     id="edit-description"
                     value={editForm.description}
                     onChange={(e) => setEditForm({ ...editForm, description: e.target.value })}
-                    placeholder="输入项目描述"
+                    placeholder={translate("projects:enterProjectDescription")}
                     rows={3}
                     className="cyber-input mt-1 min-h-[80px]"
                   />
@@ -801,11 +804,11 @@ export default function ProjectDetail() {
                 <div className="space-y-4 border-t border-border pt-4">
                   <h3 className="font-mono font-bold uppercase text-sm text-muted-foreground flex items-center gap-2">
                     <GitBranch className="w-4 h-4" />
-                    仓库信息
+                    {translate("projects:repositoryDetails")}
                   </h3>
 
                   <div>
-                    <Label htmlFor="edit-repo-url" className="font-mono font-bold uppercase text-xs text-muted-foreground">仓库地址</Label>
+                    <Label htmlFor="edit-repo-url" className="font-mono font-bold uppercase text-xs text-muted-foreground">{translate("projects:repositoryUrl")}</Label>
                     <Input
                       id="edit-repo-url"
                       value={editForm.repository_url}
@@ -817,7 +820,7 @@ export default function ProjectDetail() {
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
-                      <Label htmlFor="edit-repo-type" className="font-mono font-bold uppercase text-xs text-muted-foreground">仓库平台</Label>
+                      <Label htmlFor="edit-repo-type" className="font-mono font-bold uppercase text-xs text-muted-foreground">{translate("common:repositoryPlatform")}</Label>
                       <Select
                         value={editForm.repository_type}
                         onValueChange={(value: any) => setEditForm({ ...editForm, repository_type: value })}
@@ -836,7 +839,7 @@ export default function ProjectDetail() {
                     </div>
 
                     <div>
-                      <Label htmlFor="edit-branch" className="font-mono font-bold uppercase text-xs text-muted-foreground">默认分支</Label>
+                      <Label htmlFor="edit-branch" className="font-mono font-bold uppercase text-xs text-muted-foreground">{translate("common:defaultBranch")}</Label>
                       <Input
                         id="edit-branch"
                         value={editForm.default_branch}
@@ -856,9 +859,9 @@ export default function ProjectDetail() {
                     <div className="flex items-start space-x-3">
                       <Upload className="w-5 h-5 text-amber-400 mt-0.5" />
                       <div className="text-sm font-mono">
-                        <p className="font-bold text-amber-300 mb-1 uppercase">ZIP上传项目</p>
+                        <p className="font-bold text-amber-300 mb-1 uppercase">{translate("projects:zipProject")}</p>
                         <p className="text-amber-400/80 text-xs">
-                          此项目通过ZIP文件上传创建。每次进行代码审计时，需要在创建任务时重新上传ZIP文件。
+                          {translate("projects:thisProjectWasCreatedFromAZipFileUpload")}
                         </p>
                       </div>
                     </div>
@@ -868,7 +871,7 @@ export default function ProjectDetail() {
 
               {/* 编程语言 */}
               <div className="space-y-4 border-t border-border pt-4">
-                <h3 className="font-mono font-bold uppercase text-sm text-muted-foreground">编程语言</h3>
+                <h3 className="font-mono font-bold uppercase text-sm text-muted-foreground">{translate("common:programmingLanguage")}</h3>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                   {supportedLanguages.map((lang) => (
                     <div
@@ -898,7 +901,7 @@ export default function ProjectDetail() {
               <div className="flex justify-end space-x-3 pt-6 border-t border-border">
                 <Button onClick={handleSaveSettings} className="cyber-btn-primary">
                   <Edit className="w-4 h-4 mr-2" />
-                  保存修改
+                  {translate("common:saveChanges")}
                 </Button>
               </div>
             </div>

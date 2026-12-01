@@ -3,6 +3,8 @@
  * Cyberpunk Terminal Aesthetic
  */
 
+import { LanguageToggle } from "@/components/ui/language-toggle";
+import { useTranslation } from "react-i18next";
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiClient } from '@/shared/api/serverClient';
@@ -14,6 +16,7 @@ import { User, Mail, Lock, Terminal, Shield, Cpu } from 'lucide-react';
 import { version } from '../../package.json';
 
 export default function Register() {
+  const { t: translate } = useTranslation();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
@@ -29,17 +32,17 @@ export default function Register() {
         password,
         full_name: fullName,
       });
-      toast.success('注册成功，请登录');
+      toast.success(translate("auth:accountCreatedSignInToContinue"));
       navigate('/login');
     } catch (error: any) {
       const detail = error.response?.data?.detail;
       if (Array.isArray(detail)) {
         const messages = detail.map((err: any) => err.msg || err.message || JSON.stringify(err)).join('; ');
-        toast.error(messages || '注册失败');
+        toast.error(messages || translate("auth:registrationFailed"));
       } else if (typeof detail === 'object') {
         toast.error(detail.msg || detail.message || JSON.stringify(detail));
       } else {
-        toast.error(detail || '注册失败');
+        toast.error(detail || translate("auth:registrationFailed"));
       }
     } finally {
       setLoading(false);
@@ -95,6 +98,7 @@ export default function Register() {
       </div>
 
       <div className="absolute top-4 right-4 text-xs font-mono text-muted-foreground text-right z-30 space-y-1">
+        <LanguageToggle compact />
         <div>SECURE_CONN: TRUE</div>
         <div>VALIDATION: ENABLED</div>
         <div>HASH: SHA-256</div>
@@ -128,7 +132,7 @@ export default function Register() {
             <span className="text-foreground">AUDIT</span>
           </div>
           <p className="text-sm font-mono text-muted-foreground">
-            // Create New Account
+            {translate("common:uiCreateNewAccount")}
           </p>
         </div>
 
@@ -154,12 +158,12 @@ export default function Register() {
                   htmlFor="fullName"
                   className="font-mono text-xs text-muted-foreground uppercase tracking-wider"
                 >
-                  姓名
+                  {translate("auth:name")}
                 </Label>
                 <div className="relative">
                   <Input
                     id="fullName"
-                    placeholder="您的姓名"
+                    placeholder={translate("auth:yourName")}
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
                     required
@@ -174,7 +178,7 @@ export default function Register() {
                   htmlFor="email"
                   className="font-mono text-xs text-muted-foreground uppercase tracking-wider"
                 >
-                  邮箱地址
+                  {translate("auth:emailAddress")}
                 </Label>
                 <div className="relative">
                   <Input
@@ -195,7 +199,7 @@ export default function Register() {
                   htmlFor="password"
                   className="font-mono text-xs text-muted-foreground uppercase tracking-wider"
                 >
-                  密码
+                  {translate("auth:password")}
                 </Label>
                 <div className="relative">
                   <Input
@@ -220,10 +224,10 @@ export default function Register() {
                 {loading ? (
                   <span className="flex items-center gap-2">
                     <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                    注册中...
+                    {translate("auth:registering")}
                   </span>
                 ) : (
-                  "注 册"
+                  translate("auth:register")
                 )}
               </Button>
             </form>
@@ -231,12 +235,12 @@ export default function Register() {
             {/* Footer */}
             <div className="mt-6 pt-5 border-t border-border text-center">
               <p className="text-sm font-mono text-muted-foreground">
-                已有账号？{" "}
+                {translate("auth:alreadyHaveAnAccount")}{" "}
                 <span
                   className="text-primary font-bold cursor-pointer hover:underline"
                   onClick={() => navigate('/login')}
                 >
-                  直接登录
+                  {translate("auth:existingAccountSignIn")}
                 </span>
               </p>
             </div>
@@ -246,7 +250,7 @@ export default function Register() {
         {/* Version Info */}
         <div className="mt-6 text-center">
           <p className="font-mono text-xs text-muted-foreground uppercase">
-            Version {version} · Secure Registration
+            {translate("common:uiVersion")} {version} {translate("common:uiSecureRegistration")}
           </p>
         </div>
       </div>

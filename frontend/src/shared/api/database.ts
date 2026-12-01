@@ -1,3 +1,5 @@
+import type { LLMProvider, UserConfigResponse, UserConfigUpdate } from "./llmConfig";
+import i18n from "@/i18n";
 import { apiClient } from "./serverClient";
 import type {
   Profile,
@@ -291,8 +293,8 @@ export const api = {
   // ==================== 用户配置相关方法 ====================
 
   async getDefaultConfig(): Promise<{
-    llmConfig: any;
-    otherConfig: any;
+    llmConfig: UserConfigResponse["llmConfig"];
+    otherConfig: UserConfigResponse["otherConfig"];
   } | null> {
     try {
       const res = await apiClient.get('/config/defaults');
@@ -303,39 +305,16 @@ export const api = {
     }
   },
 
-  async getUserConfig(): Promise<{
-    id: string;
-    user_id: string;
-    llmConfig: any;
-    otherConfig: any;
-    created_at: string;
-    updated_at?: string;
-  } | null> {
+  async getUserConfig(): Promise<UserConfigResponse | null> {
     try {
       const res = await apiClient.get('/config/me');
-      console.log('[API] getUserConfig 成功:', {
-        hasLlmConfig: !!res.data?.llmConfig,
-        hasApiKey: !!res.data?.llmConfig?.llmApiKey,
-        provider: res.data?.llmConfig?.llmProvider,
-      });
       return res.data;
-    } catch (e: any) {
-      console.error('[API] getUserConfig 失败:', e?.response?.status, e?.message);
+    } catch {
       return null;
     }
   },
 
-  async updateUserConfig(config: {
-    llmConfig?: any;
-    otherConfig?: any;
-  }): Promise<{
-    id: string;
-    user_id: string;
-    llmConfig: any;
-    otherConfig: any;
-    created_at: string;
-    updated_at?: string;
-  }> {
+  async updateUserConfig(config: UserConfigUpdate): Promise<UserConfigResponse> {
     const res = await apiClient.put('/config/me', config);
     return res.data;
   },
@@ -346,7 +325,9 @@ export const api = {
 
   async testLLMConnection(params: {
     provider: string;
-    apiKey: string;
+    apiKey?: string;
+    reasoningEffort?: string;
+    customHeaders?: string;
     model?: string;
     baseUrl?: string;
   }): Promise<{
@@ -354,20 +335,13 @@ export const api = {
     message: string;
     model?: string;
     response?: string;
+    debug?: Record<string, unknown>;
   }> {
     const res = await apiClient.post('/config/test-llm', params);
     return res.data;
   },
 
-  async getLLMProviders(): Promise<{
-    providers: Array<{
-      id: string;
-      name: string;
-      defaultModel: string;
-      models: string[];
-      defaultBaseUrl: string;
-    }>;
-  }> {
+  async getLLMProviders(): Promise<{ providers: LLMProvider[] }> {
     const res = await apiClient.get('/config/llm-providers');
     return res.data;
   },
@@ -482,7 +456,7 @@ export const api = {
         database_connected: false,
         total_records: 0,
         last_backup_date: null,
-        issues: ['无法连接到数据库服务'],
+        issues: [i18n.t("system:couldNotConnectToTheDatabase")],
         warnings: [],
       };
     }

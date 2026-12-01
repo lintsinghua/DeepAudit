@@ -34,8 +34,9 @@ describe("v2 task configuration", () => {
     expect(timeout).toHaveValue(0);
     expect(timeout).toHaveAttribute("min", "0");
     expect(timeout).toBeValid();
-    await screen.findByRole("option", { name: "Example" });
-    await user.selectOptions(screen.getByLabelText("项目"), "project");
+    await waitFor(() => expect(vi.mocked(api.getProjects)).toHaveBeenCalled());
+    await user.click(screen.getByRole("combobox", { name: "项目" }));
+    await user.click(await screen.findByRole("option", { name: "Example" }));
     await screen.findByText("release");
     await user.click(screen.getByRole("radio", { name: /CodeQL/ }));
     expect(screen.getByRole("link", { name: /许可条款/ })).toBeVisible();
@@ -46,7 +47,7 @@ describe("v2 task configuration", () => {
     await user.click(screen.getByRole("button", { name: "创建并启动审计" }));
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
     expect(save.mock.calls[0][0]).toEqual({
-      project_id: "project", name: "Example 白盒审计", description: undefined, branch_name: "release",
+      project_id: "project", name: "Example Agent 审计", description: undefined, branch_name: "release",
       engine_mode: "deep_codeql", max_concurrency: 6, token_budget: 0, timeout_seconds: 0,
       target_files: ["src/a,b.ts", "src/b.ts"], target_vulnerabilities: ["weak_crypto"],
       exclude_patterns: ["node_modules/**", ".git/**", "dist/**", "build/**", "*.log"],

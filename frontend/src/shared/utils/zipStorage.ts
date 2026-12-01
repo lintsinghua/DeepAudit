@@ -3,6 +3,7 @@
  * 通过后端API管理项目的ZIP文件
  */
 
+import i18n from "@/i18n";
 import { apiClient } from '@/shared/api/serverClient';
 
 export interface ZipFileMeta {
@@ -20,7 +21,7 @@ export async function getZipFileInfo(projectId: string): Promise<ZipFileMeta> {
     const response = await apiClient.get(`/projects/${projectId}/zip`);
     return response.data;
   } catch (error) {
-    console.error('获取ZIP文件信息失败:', error);
+    console.error('Could not fetch ZIP details:', error);
     return { has_file: false };
   }
 }
@@ -50,10 +51,10 @@ export async function uploadZipFile(projectId: string, file: File): Promise<{
       file_size: response.data.file_size,
     };
   } catch (error: any) {
-    console.error('上传ZIP文件失败:', error);
+    console.error('Could not upload ZIP file:', error);
     return {
       success: false,
-      message: error.response?.data?.detail || '上传失败',
+      message: error.response?.data?.detail || i18n.t("common:uploadFailed"),
     };
   }
 }
@@ -66,7 +67,7 @@ export async function deleteZipFile(projectId: string): Promise<boolean> {
     await apiClient.delete(`/projects/${projectId}/zip`);
     return true;
   } catch (error) {
-    console.error('删除ZIP文件失败:', error);
+    console.error('Could not delete ZIP file:', error);
     return false;
   }
 }

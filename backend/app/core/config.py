@@ -56,9 +56,11 @@ class Settings(BaseSettings):
         return str(f"postgresql+asyncpg://{values.get('POSTGRES_USER')}:{values.get('POSTGRES_PASSWORD')}@{values.get('POSTGRES_SERVER')}/{values.get('POSTGRES_DB')}")
 
     # LLM配置
-    LLM_PROVIDER: str = "openai"  # gemini, openai, claude, qwen, deepseek, zhipu, moonshot, baidu, minimax, doubao, ollama
+    LLM_PROVIDER: str = "openai"
     LLM_API_KEY: Optional[str] = None
     LLM_MODEL: Optional[str] = None  # 不指定时使用provider的默认模型
+    LLM_REASONING_EFFORT: Optional[str] = None
+    ALLOW_CUSTOM_MODEL_ENDPOINTS: bool = True
     MODEL_ALLOWED_ENDPOINTS: str = ""
     LLM_BASE_URL: Optional[str] = None  # 自定义API端点（如中转站）
     LLM_TIMEOUT: int = 150  # 超时时间（秒）
@@ -73,6 +75,14 @@ class Settings(BaseSettings):
     
     # 各LLM提供商的API Key配置（兼容单独配置）
     OPENAI_API_KEY: Optional[str] = None
+    OPENROUTER_API_KEY: Optional[str] = None
+    XAI_API_KEY: Optional[str] = None
+    MISTRAL_API_KEY: Optional[str] = None
+    SILICONFLOW_API_KEY: Optional[str] = None
+    GROQ_API_KEY: Optional[str] = None
+    TOGETHER_API_KEY: Optional[str] = None
+    FIREWORKS_API_KEY: Optional[str] = None
+    AZURE_API_KEY: Optional[str] = None
     OPENAI_BASE_URL: Optional[str] = None
     GEMINI_API_KEY: Optional[str] = None
     CLAUDE_API_KEY: Optional[str] = None

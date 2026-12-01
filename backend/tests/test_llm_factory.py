@@ -85,7 +85,7 @@ class TestGetDefaultModel:
 
     def test_known_provider_returns_default(self):
         model = LLMFactory.get_default_model(LLMProvider.OPENAI)
-        assert model == "gpt-5"
+        assert model == "gpt-6.2-astra"
 
     def test_unknown_provider_returns_fallback(self):
         # All current providers have defaults, but the fallback is tested
@@ -245,7 +245,7 @@ class TestInstantiateAdapter:
                 model="",
             )
             LLMFactory._instantiate_adapter(config)
-            assert config.model == "gpt-5"
+            assert config.model == "gpt-6.2-astra"
 
 
 class TestCreateNativeAdapter:

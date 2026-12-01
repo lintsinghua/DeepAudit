@@ -2,6 +2,7 @@
  * 项目类型相关常量
  */
 
+import i18n from "@/i18n";
 import type { ProjectSourceType, RepositoryPlatform } from '@/shared/types';
 
 // 项目来源类型选项
@@ -12,13 +13,13 @@ export const PROJECT_SOURCE_TYPES: Array<{
 }> = [
     {
       value: 'repository',
-      label: '远程仓库',
-      description: '从 GitHub/GitLab 等远程仓库拉取代码'
+      get label() { return i18n.t("common:remoteRepository"); },
+      get description() { return i18n.t("projects:fetchCodeFromARemoteRepositorySuchAsGithub"); }
     },
     {
       value: 'zip',
-      label: 'ZIP上传',
-      description: '上传本地ZIP压缩包进行扫描'
+      get label() { return i18n.t("common:zipUpload"); },
+      get description() { return i18n.t("projects:uploadALocalZipArchiveToScan"); }
     }
   ];
 
@@ -27,7 +28,7 @@ export const REPOSITORY_PLATFORM_LABELS: Record<RepositoryPlatform, string> = {
   github: 'GitHub',
   gitlab: 'GitLab',
   gitea: 'Gitea',
-  other: '其他',
+  get other() { return i18n.t("projects:other"); },
 };
 
 // 仓库平台选项
@@ -35,9 +36,9 @@ export const REPOSITORY_PLATFORMS: Array<{
   value: RepositoryPlatform;
   label: string;
   icon?: string;
-}> = Object.entries(REPOSITORY_PLATFORM_LABELS).map(([value, label]) => ({
-  value: value as RepositoryPlatform,
-  label
+}> = (Object.keys(REPOSITORY_PLATFORM_LABELS) as RepositoryPlatform[]).map(value => ({
+  value,
+  get label() { return REPOSITORY_PLATFORM_LABELS[value]; }
 }));
 
 // 项目来源类型的颜色配置

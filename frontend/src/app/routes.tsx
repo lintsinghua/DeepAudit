@@ -13,7 +13,7 @@ import PromptManager from "@/pages/PromptManager";
 import type { ReactNode } from 'react';
 
 export interface RouteConfig {
-  name: string;
+  titleKey: string;
   path: string;
   element: ReactNode;
   visible?: boolean;
@@ -21,79 +21,79 @@ export interface RouteConfig {
 
 const routes: RouteConfig[] = [
   {
-    name: "Agent审计",
+    titleKey: "common:agentAudit",
     path: "/",
     element: <AgentAudit />,
     visible: true,
   },
   {
-    name: "Agent审计任务",
+    titleKey: "common:agentAuditTask",
     path: "/agent-audit/:taskId?",
     element: <AgentAudit />,
     visible: false,
   },
   {
-    name: "仪表盘",
+    titleKey: "common:dashboard",
     path: "/dashboard",
     element: <Dashboard />,
     visible: true,
   },
   {
-    name: "项目管理",
+    titleKey: "common:projects",
     path: "/projects",
     element: <Projects />,
     visible: true,
   },
   {
-    name: "项目详情",
+    titleKey: "common:projectDetails",
     path: "/projects/:id",
     element: <ProjectDetail />,
     visible: false,
   },
   {
-    name: "即时分析",
+    titleKey: "common:instantAnalysis",
     path: "/instant-analysis",
     element: <InstantAnalysis />,
     visible: true,
   },
   {
-    name: "审计任务",
+    titleKey: "common:auditTasks",
     path: "/audit-tasks",
     element: <AuditTasks />,
     visible: true,
   },
   {
-    name: "任务详情",
+    titleKey: "common:taskDetails",
     path: "/tasks/:id",
     element: <TaskDetail />,
     visible: false,
   },
   {
-    name: "审计规则",
+    titleKey: "common:auditRules",
     path: "/audit-rules",
     element: <AuditRules />,
     visible: true,
   },
   {
-    name: "提示词管理",
+    titleKey: "common:promptTemplates",
     path: "/prompts",
     element: <PromptManager />,
     visible: true,
   },
   {
-    name: "系统管理",
+    titleKey: "common:systemSettings",
     path: "/admin",
     element: <AdminDashboard />,
     visible: true,
   },
   {
-    name: "回收站",
+    titleKey: "common:recycleBin",
     path: "/recycle-bin",
     element: <RecycleBin />,
     visible: true,
   },
   {
-    name: "账号管理",
+    titleKey: "common:account",
     path: "/account",
     element: <Account />,
     visible: false, // 不在主导航显示，在侧边栏底部单独显示

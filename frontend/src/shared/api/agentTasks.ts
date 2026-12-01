@@ -3,6 +3,7 @@
  * Agent 审计任务相关的 API 调用
  */
 
+import i18n from "@/i18n";
 import { apiClient } from "./serverClient";
 import { isAxiosError } from "axios";
 import { EventSourceParserStream } from "eventsource-parser/stream";
@@ -387,7 +388,7 @@ export async function updateAgentFinding(
   } catch (error) {
     // The legacy PATCH handler names human confirmation "verified".
     if (data.status !== "confirmed" || !isAxiosError(error) || error.response?.status !== 400 ||
-        error.response.data?.detail !== "无效的状态: confirmed") throw error;
+        error.response.data?.detail !== i18n.t("common:invalidStatusConfirmed")) throw error;
     return (await apiClient.patch(url, { status: "verified" })).data;
   }
 }
@@ -434,10 +435,10 @@ export async function* streamAgentEvents(
   });
 
   if (!response.ok) {
-    throw new Error(`Failed to connect to event stream: ${response.statusText}`);
+    throw new Error(i18n.t("agent:eventStreamError", { status: response.statusText }));
   }
 
-  if (!response.body) throw new Error("No response body");
+  if (!response.body) throw new Error(i18n.t("common:uiNoResponseBody"));
   const reader = response.body.pipeThrough(new TextDecoderStream())
     .pipeThrough(new EventSourceParserStream()).getReader();
   onOpen?.();

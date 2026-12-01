@@ -3,6 +3,8 @@
  * Premium Terminal Aesthetic with Enhanced Visual Design
  */
 
+import { LanguageToggle } from "@/components/ui/language-toggle";
+import { useTranslation } from "react-i18next";
 import { useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Button } from "@/components/ui/button";
@@ -46,6 +48,7 @@ interface SidebarProps {
 }
 
 export default function Sidebar({ collapsed, setCollapsed }: SidebarProps) {
+  const { t: translate } = useTranslation();
     const location = useLocation();
     const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -193,7 +196,7 @@ export default function Sidebar({ collapsed, setCollapsed }: SidebarProps) {
                                             color: isActive ? 'hsl(var(--primary))' : 'var(--cyber-text-muted)'
                                         }}
                                         onClick={() => setMobileOpen(false)}
-                                        title={collapsed ? route.name : undefined}
+                                        title={collapsed ? translate(route.titleKey) : undefined}
                                         onMouseEnter={(e) => {
                                             if (!isActive) {
                                                 e.currentTarget.style.color = 'var(--cyber-text)';
@@ -221,7 +224,7 @@ export default function Sidebar({ collapsed, setCollapsed }: SidebarProps) {
                                         {/* Label */}
                                         {!collapsed && (
                                             <span className={`font-mono text-sm tracking-wide transition-all duration-300 ${isActive ? 'font-semibold' : 'font-medium'}`}>
-                                                {route.name}
+                                                {translate(route.titleKey)}
                                             </span>
                                         )}
 
@@ -249,7 +252,10 @@ export default function Sidebar({ collapsed, setCollapsed }: SidebarProps) {
                         <div className="absolute top-0 left-0 right-0 h-px bg-gradient-to-r from-transparent via-primary/20 to-transparent" />
 
                         {/* Theme Toggle */}
-                        <ThemeToggle collapsed={collapsed} />
+                        <div className={collapsed ? "flex flex-col items-center gap-1" : "flex items-center gap-2 px-1"}>
+                            <ThemeToggle collapsed={collapsed} iconsOnly className="min-w-0" />
+                            <LanguageToggle compact={collapsed} />
+                        </div>
 
                         {/* Account Link */}
                         <Link
@@ -265,13 +271,13 @@ export default function Sidebar({ collapsed, setCollapsed }: SidebarProps) {
                                 color: location.pathname === '/account' ? 'hsl(var(--primary))' : 'var(--cyber-text-muted)'
                             }}
                             onClick={() => setMobileOpen(false)}
-                            title={collapsed ? "账号管理" : undefined}
+                            title={collapsed ? translate("common:account") : undefined}
                         >
                             <span className={`p-1.5 rounded-md transition-all duration-300 ${location.pathname === '/account' ? 'bg-primary/20' : 'group-hover:bg-muted/50'}`}>
                                 <UserCircle className="w-[18px] h-[18px] flex-shrink-0" />
                             </span>
                             {!collapsed && (
-                                <span className="font-mono text-sm">账号管理</span>
+                                <span className="font-mono text-sm">{translate("common:account")}</span>
                             )}
                         </Link>
 
@@ -300,7 +306,7 @@ export default function Sidebar({ collapsed, setCollapsed }: SidebarProps) {
                                         />
                                         <div className="absolute inset-0 w-2 h-2 rounded-full bg-emerald-400 animate-ping opacity-50" />
                                     </div>
-                                    <span className="text-xs font-mono text-emerald-500">Online</span>
+                                    <span className="text-xs font-mono text-emerald-500">{translate("common:uiOnline")}</span>
                                 </div>
                             )}
 

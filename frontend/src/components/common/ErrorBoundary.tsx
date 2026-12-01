@@ -3,6 +3,7 @@
  * 捕获组件树中的JavaScript错误并记录
  */
 
+import i18n from "@/i18n";
 import React, { Component, ReactNode } from 'react';
 import { logger, LogCategory } from '@/shared/utils/logger';
 import { Button } from '@/components/ui/button';
@@ -37,11 +38,23 @@ export class ErrorBoundary extends Component<Props, State> {
     };
   }
 
+  private refreshLanguage = () => {
+    if (this.state.hasError) this.forceUpdate();
+  };
+
+  componentDidMount() {
+    i18n.on("languageChanged", this.refreshLanguage);
+  }
+
+  componentWillUnmount() {
+    i18n.off("languageChanged", this.refreshLanguage);
+  }
+
   componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
     // 记录错误到日志系统
     logger.error(
       LogCategory.CONSOLE_ERROR,
-      `React组件错误: ${error.message}`,
+      `React component error: ${error.message}`,
       {
         error: error.toString(),
         componentStack: errorInfo.componentStack,
@@ -89,8 +102,8 @@ export class ErrorBoundary extends Component<Props, State> {
                 <AlertTriangle className="h-6 w-6 text-destructive" />
               </div>
               <div>
-                <h2 className="text-xl font-semibold">出错了</h2>
-                <p className="text-sm text-muted-foreground">应用遇到了一个错误</p>
+                <h2 className="text-xl font-semibold">{i18n.t("common:somethingWentWrong")}</h2>
+                <p className="text-sm text-muted-foreground">{i18n.t("common:theApplicationEncounteredAnError")}</p>
               </div>
             </div>
 
@@ -105,7 +118,7 @@ export class ErrorBoundary extends Component<Props, State> {
                 {import.meta.env.DEV && this.state.error.stack && (
                   <details className="text-xs">
                     <summary className="cursor-pointer font-medium text-muted-foreground">
-                      查看错误堆栈
+                      {i18n.t("common:viewErrorStack")}
                     </summary>
                     <pre className="mt-2 overflow-auto rounded bg-muted p-2 text-xs">
                       {this.state.error.stack}
@@ -116,7 +129,7 @@ export class ErrorBoundary extends Component<Props, State> {
                 {import.meta.env.DEV && this.state.errorInfo?.componentStack && (
                   <details className="text-xs">
                     <summary className="cursor-pointer font-medium text-muted-foreground">
-                      查看组件堆栈
+                      {i18n.t("common:viewComponentStack")}
                     </summary>
                     <pre className="mt-2 overflow-auto rounded bg-muted p-2 text-xs">
                       {this.state.errorInfo.componentStack}
@@ -129,19 +142,19 @@ export class ErrorBoundary extends Component<Props, State> {
             <div className="flex gap-2">
               <Button onClick={this.handleReset} variant="outline" className="flex-1">
                 <RefreshCw className="mr-2 h-4 w-4" />
-                重试
+                {i18n.t("common:retry")}
               </Button>
               <Button onClick={this.handleGoHome} variant="outline" className="flex-1">
                 <Home className="mr-2 h-4 w-4" />
-                返回首页
+                {i18n.t("common:goToHomePage")}
               </Button>
               <Button onClick={this.handleReload} className="flex-1">
-                刷新页面
+                {i18n.t("common:reloadPage")}
               </Button>
             </div>
 
             <p className="text-center text-xs text-muted-foreground">
-              错误已被记录，我们会尽快修复
+              {i18n.t("common:theErrorHasBeenLogged")}
             </p>
           </div>
         </div>

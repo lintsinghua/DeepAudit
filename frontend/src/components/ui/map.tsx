@@ -18,6 +18,7 @@
  * </Map>
  */
 
+import i18n from "@/i18n";
 import {
     createContext,
     useCallback,
@@ -40,7 +41,7 @@ const defaultOption = {
 zoom: 15, /** 默认缩放级别 */
 lng: 116.404, /** 默认经度(北京天安门) */
 lat: 39.915, /** 默认纬度(北京天安门) */
-address: "北京市东城区长安街", /** 默认地址 */
+get address() { return i18n.t("common:changanAvenueDongchengBeijing"); }, /** 默认地址 */
 };
 
 const loadScript = (src: string) => {

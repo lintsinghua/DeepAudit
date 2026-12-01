@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { Activity, AlertTriangle, CheckCircle, Code } from "lucide-react";
 
 export type ProjectCombinedStats = {
@@ -8,13 +9,14 @@ export type ProjectCombinedStats = {
 };
 
 export function ProjectStatsCards(props: { stats: ProjectCombinedStats }) {
+  const { t: translate } = useTranslation();
   const { stats } = props;
   return (
     <div className="grid grid-cols-1 md:grid-cols-4 gap-4 relative z-10">
       <div className="cyber-card p-4">
         <div className="flex items-center justify-between">
           <div>
-            <p className="stat-label">审计任务</p>
+            <p className="stat-label">{translate("common:auditTasks")}</p>
             <p className="stat-value">{stats.totalTasks}</p>
           </div>
           <div className="stat-icon text-sky-400">
@@ -26,7 +28,7 @@ export function ProjectStatsCards(props: { stats: ProjectCombinedStats }) {
       <div className="cyber-card p-4">
         <div className="flex items-center justify-between">
           <div>
-            <p className="stat-label">已完成</p>
+            <p className="stat-label">{translate("common:completed")}</p>
             <p className="stat-value">{stats.completedTasks}</p>
           </div>
           <div className="stat-icon text-emerald-400">
@@ -38,7 +40,7 @@ export function ProjectStatsCards(props: { stats: ProjectCombinedStats }) {
       <div className="cyber-card p-4">
         <div className="flex items-center justify-between">
           <div>
-            <p className="stat-label">发现问题</p>
+            <p className="stat-label">{translate("common:issuesFound")}</p>
             <p className="stat-value">{stats.totalIssues}</p>
           </div>
           <div className="stat-icon text-amber-400">
@@ -50,7 +52,7 @@ export function ProjectStatsCards(props: { stats: ProjectCombinedStats }) {
       <div className="cyber-card p-4">
         <div className="flex items-center justify-between">
           <div>
-            <p className="stat-label">平均质量分</p>
+            <p className="stat-label">{translate("common:averageQualityScore")}</p>
             <p className="stat-value">{stats.avgQualityScore.toFixed(1)}</p>
           </div>
           <div className="stat-icon text-violet-400">

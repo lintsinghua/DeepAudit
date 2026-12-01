@@ -3,6 +3,8 @@
  * Cyberpunk Terminal Aesthetic
  */
 
+import { uiLocale } from "@/i18n";
+import { useTranslation } from "react-i18next";
 import { useState, useEffect, useRef } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -48,6 +50,7 @@ import TerminalProgressDialog from "@/components/audit/TerminalProgressDialog";
 import { SUPPORTED_LANGUAGES, REPOSITORY_PLATFORMS } from "@/shared/constants";
 
 export default function Projects() {
+  const { t: translate } = useTranslation();
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
@@ -122,7 +125,7 @@ export default function Projects() {
       setProjects(data);
     } catch (error) {
       console.error('Failed to load projects:', error);
-      toast.error("加载项目失败");
+      toast.error(translate("common:couldNotLoadProjects"));
     } finally {
       setLoading(false);
     }
@@ -135,7 +138,7 @@ export default function Projects() {
 
   const handleCreateProject = async () => {
     if (!createForm.name.trim()) {
-      toast.error("请输入项目名称");
+      toast.error(translate("projects:projectNamePrompt"));
       return;
     }
 
@@ -145,24 +148,24 @@ export default function Projects() {
       } as any);
 
       import('@/shared/utils/logger').then(({ logger }) => {
-        logger.logUserAction('创建项目', {
+        logger.logUserAction('Create project', {
           projectName: createForm.name,
           repositoryType: createForm.repository_type,
           languages: createForm.programming_languages,
         });
       });
 
-      toast.success("项目创建成功");
+      toast.success(translate("projects:projectCreated"));
       setShowCreateDialog(false);
       resetCreateForm();
       loadProjects();
     } catch (error) {
       console.error('Failed to create project:', error);
       import('@/shared/utils/errorHandler').then(({ handleError }) => {
-        handleError(error, '创建项目失败');
+        handleError(error, translate("projects:couldNotCreateProject"));
       });
-      const errorMessage = error instanceof Error ? error.message : '未知错误';
-      toast.error(`创建项目失败: ${errorMessage}`);
+      const errorMessage = error instanceof Error ? error.message : translate("common:unknownError");
+      toast.error(translate("projects:projectCreationError", { errorMessage }));
     }
   };
 
@@ -198,12 +201,12 @@ export default function Projects() {
 
   const handleUploadAndCreate = async () => {
     if (!selectedFile) {
-      toast.error("请先选择ZIP文件");
+      toast.error(translate("projects:selectAZipFileFirst"));
       return;
     }
 
     if (!createForm.name.trim()) {
-      toast.error("请先输入项目名称");
+      toast.error(translate("projects:enterAProjectNameFirst"));
       return;
     }
 
@@ -231,14 +234,14 @@ export default function Projects() {
       try {
         await uploadZipFile(project.id, selectedFile);
       } catch (error) {
-        console.error('保存ZIP文件失败:', error);
+        console.error('Could not save ZIP file:', error);
       }
 
       clearInterval(progressInterval);
       setUploadProgress(100);
 
       import('@/shared/utils/logger').then(({ logger }) => {
-        logger.logUserAction('上传ZIP文件创建项目', {
+        logger.logUserAction('Create project from ZIP', {
           projectName: project.name,
           fileName: selectedFile.name,
           fileSize: selectedFile.size,
@@ -249,18 +252,18 @@ export default function Projects() {
       resetCreateForm();
       loadProjects();
 
-      toast.success(`项目 "${project.name}" 已创建`, {
-        description: 'ZIP文件已保存，您可以启动代码审计',
+      toast.success(translate("projects:namedProjectCreated", { name: project.name }), {
+        description: translate("projects:zipSavedTheProjectIsReadyToAudit"),
         duration: 4000
       });
 
     } catch (error: any) {
       console.error('Upload failed:', error);
       import('@/shared/utils/errorHandler').then(({ handleError }) => {
-        handleError(error, '上传ZIP文件失败');
+        handleError(error, translate("projects:couldNotUploadZip"));
       });
-      const errorMessage = error?.message || '未知错误';
-      toast.error(`上传失败: ${errorMessage}`);
+      const errorMessage = error?.message || translate("common:unknownError");
+      toast.error(translate("projects:uploadFailed", { errorMessage }));
     } finally {
       setUploading(false);
       setUploadProgress(0);
@@ -283,7 +286,7 @@ export default function Projects() {
   };
 
   const formatDate = (dateString: string) => {
-    return new Date(dateString).toLocaleDateString('zh-CN');
+    return new Date(dateString).toLocaleDateString(uiLocale());
   };
 
   const handleCreateTask = (projectId: string) => {
@@ -312,7 +315,7 @@ export default function Projects() {
         const zipInfo = await getZipFileInfo(project.id);
         setEditZipInfo(zipInfo);
       } catch (error) {
-        console.error('加载ZIP文件信息失败:', error);
+        console.error('Could not load ZIP details:', error);
       } finally {
         setLoadingEditZipInfo(false);
       }
@@ -323,7 +326,7 @@ export default function Projects() {
     if (!projectToEdit) return;
 
     if (!editForm.name.trim()) {
-      toast.error("项目名称不能为空");
+      toast.error(translate("projects:enterAProjectName"));
       return;
     }
 
@@ -333,13 +336,13 @@ export default function Projects() {
       if (editZipFile && editForm.source_type === 'zip') {
         const result = await uploadZipFile(projectToEdit.id, editZipFile);
         if (result.success) {
-          toast.success(`ZIP文件已更新: ${result.original_filename}`);
+          toast.success(translate("projects:zipUpdated", { original_filename: result.original_filename }));
         } else {
-          toast.error(`ZIP文件上传失败: ${result.message}`);
+          toast.error(translate("projects:zipUploadFailed", { message: result.message }));
         }
       }
 
-      toast.success(`项目 "${editForm.name}" 已更新`);
+      toast.success(translate("projects:projectUpdated", { name: editForm.name }));
       setShowEditDialog(false);
       setProjectToEdit(null);
       setEditZipFile(null);
@@ -347,7 +350,7 @@ export default function Projects() {
       loadProjects();
     } catch (error) {
       console.error('Failed to update project:', error);
-      toast.error("更新项目失败");
+      toast.error(translate("projects:couldNotUpdateProject"));
     }
   };
 
@@ -372,14 +375,14 @@ export default function Projects() {
       await api.deleteProject(projectToDelete.id);
 
       import('@/shared/utils/logger').then(({ logger }) => {
-        logger.logUserAction('删除项目', {
+        logger.logUserAction('Delete project', {
           projectId: projectToDelete.id,
           projectName: projectToDelete.name,
         });
       });
 
-      toast.success(`项目 "${projectToDelete.name}" 已移到回收站`, {
-        description: '您可以在回收站中恢复此项目',
+      toast.success(translate("projects:projectMovedToTheRecycleBin", { name: projectToDelete.name }), {
+        description: translate("projects:restoreThisProjectFromTheRecycleBin"),
         duration: 4000
       });
       setShowDeleteDialog(false);
@@ -388,16 +391,16 @@ export default function Projects() {
     } catch (error) {
       console.error('Failed to delete project:', error);
       import('@/shared/utils/errorHandler').then(({ handleError }) => {
-        handleError(error, '删除项目失败');
+        handleError(error, translate("projects:couldNotDeleteProject"));
       });
-      const errorMessage = error instanceof Error ? error.message : '未知错误';
-      toast.error(`删除项目失败: ${errorMessage}`);
+      const errorMessage = error instanceof Error ? error.message : translate("common:unknownError");
+      toast.error(translate("projects:projectDeletionError", { errorMessage }));
     }
   };
 
   const handleTaskCreated = () => {
-    toast.success("审计任务已创建", {
-      description: '因为网络和代码文件大小等因素，审计时长通常至少需要1分钟，请耐心等待...',
+    toast.success(translate("projects:auditTaskCreated"), {
+      description: translate("projects:auditsUsuallyTakeAtLeastAMinuteDependingOn"),
       duration: 5000
     });
   };
@@ -407,7 +410,7 @@ export default function Projects() {
       <div className="flex items-center justify-center min-h-[60vh]">
         <div className="text-center space-y-4">
           <div className="loading-spinner mx-auto" />
-          <p className="text-muted-foreground font-mono text-sm uppercase tracking-wider">加载项目数据...</p>
+          <p className="text-muted-foreground font-mono text-sm uppercase tracking-wider">{translate("projects:loadingProjectData")}</p>
         </div>
       </div>
     );
@@ -423,7 +426,7 @@ export default function Projects() {
         <DialogTrigger asChild className="hidden">
           <Button className="cyber-btn-primary">
             <Plus className="w-5 h-5 mr-2" />
-            初始化项目
+            {translate("projects:initializeProject")}
           </Button>
         </DialogTrigger>
         <DialogContent className="!w-[min(90vw,700px)] !max-w-none max-h-[85vh] flex flex-col p-0 gap-0 cyber-dialog border border-border rounded-lg">
@@ -442,7 +445,7 @@ export default function Projects() {
           <DialogHeader className="px-6 pt-4 flex-shrink-0">
             <DialogTitle className="font-mono text-lg uppercase tracking-wider flex items-center gap-2 text-foreground">
               <Terminal className="w-5 h-5 text-primary" />
-              初始化新项目
+              {translate("projects:initializeNewProject")}
             </DialogTitle>
           </DialogHeader>
 
@@ -454,31 +457,31 @@ export default function Projects() {
                   className="flex-1 data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm"
                 >
                   <GitBranch className="w-4 h-4 mr-2" />
-                  Git 仓库
+                  {translate("projects:gitRepository")}
                 </TabsTrigger>
                 <TabsTrigger
                   value="upload"
                   className="flex-1 data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm"
                 >
                   <Upload className="w-4 h-4 mr-2" />
-                  上传源码
+                  {translate("projects:uploadSource")}
                 </TabsTrigger>
               </TabsList>
 
               <TabsContent value="repository" className="flex flex-col gap-5 mt-5">
                 <div className="grid grid-cols-2 gap-5">
                   <div className="space-y-1.5">
-                    <Label htmlFor="name" className="font-mono font-bold uppercase text-xs text-muted-foreground">项目名称 *</Label>
+                    <Label htmlFor="name" className="font-mono font-bold uppercase text-xs text-muted-foreground">{translate("projects:projectName")}</Label>
                     <Input
                       id="name"
                       value={createForm.name}
                       onChange={(e) => setCreateForm({ ...createForm, name: e.target.value })}
-                      placeholder="输入项目名称"
+                      placeholder={translate("projects:enterProjectName")}
                       className="cyber-input"
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="repository_type" className="font-mono font-bold uppercase text-xs text-muted-foreground">认证类型</Label>
+                    <Label htmlFor="repository_type" className="font-mono font-bold uppercase text-xs text-muted-foreground">{translate("projects:authenticationMethod")}</Label>
                     <Select
                       value={createForm.repository_type}
                       onValueChange={(value: any) => setCreateForm({ ...createForm, repository_type: value })}
@@ -498,12 +501,12 @@ export default function Projects() {
                 </div>
 
                 <div className="space-y-1.5">
-                  <Label htmlFor="description" className="font-mono font-bold uppercase text-xs text-muted-foreground">描述</Label>
+                  <Label htmlFor="description" className="font-mono font-bold uppercase text-xs text-muted-foreground">{translate("common:description")}</Label>
                   <Textarea
                     id="description"
                     value={createForm.description}
                     onChange={(e) => setCreateForm({ ...createForm, description: e.target.value })}
-                    placeholder="// 项目描述..."
+                    placeholder={translate("projects:projectDescription")}
                     rows={3}
                     className="cyber-input min-h-[80px]"
                   />
@@ -511,7 +514,7 @@ export default function Projects() {
 
                 <div className="grid grid-cols-2 gap-5">
                   <div className="space-y-1.5">
-                    <Label htmlFor="repository_url" className="font-mono font-bold uppercase text-xs text-muted-foreground">仓库地址</Label>
+                    <Label htmlFor="repository_url" className="font-mono font-bold uppercase text-xs text-muted-foreground">{translate("projects:repositoryUrl")}</Label>
                     <Input
                       id="repository_url"
                       value={createForm.repository_url}
@@ -525,17 +528,17 @@ export default function Projects() {
                     />
                     {createForm.repository_type === 'other' && (
                       <p className="text-xs text-muted-foreground font-mono">
-                        💡 SSH Key认证请使用 git@ 格式的SSH URL
+                        {translate("projects:forSshKeyAuthenticationUseAnSshUrlStarting")}
                       </p>
                     )}
                     {createForm.repository_type !== 'other' && (
                       <p className="text-xs text-muted-foreground font-mono">
-                        💡 Token认证请使用 https:// 格式的URL
+                        {translate("projects:forTokenAuthenticationUseAnHttpsUrl")}
                       </p>
                     )}
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="default_branch" className="font-mono font-bold uppercase text-xs text-muted-foreground">默认分支</Label>
+                    <Label htmlFor="default_branch" className="font-mono font-bold uppercase text-xs text-muted-foreground">{translate("common:defaultBranch")}</Label>
                     <Input
                       id="default_branch"
                       value={createForm.default_branch}
@@ -547,7 +550,7 @@ export default function Projects() {
                 </div>
 
                 <div className="space-y-2">
-                  <Label className="font-mono font-bold uppercase text-xs text-muted-foreground">技术栈</Label>
+                  <Label className="font-mono font-bold uppercase text-xs text-muted-foreground">{translate("projects:technologyStack")}</Label>
                   <div className="flex flex-wrap gap-2">
                     {supportedLanguages.map((lang) => (
                       <label key={lang} className={`flex items-center space-x-2 px-3 py-1.5 border cursor-pointer transition-all rounded ${createForm.programming_languages.includes(lang)
@@ -580,40 +583,40 @@ export default function Projects() {
 
                 <div className="flex justify-end space-x-4 pt-4 border-t border-border">
                   <Button variant="outline" onClick={() => setShowCreateDialog(false)} className="cyber-btn-outline">
-                    取消
+                    {translate("common:cancel")}
                   </Button>
                   <Button onClick={handleCreateProject} className="cyber-btn-primary">
-                    执行创建
+                    {translate("projects:createProject")}
                   </Button>
                 </div>
               </TabsContent>
 
               <TabsContent value="upload" className="flex flex-col gap-5 mt-5">
                 <div className="space-y-1.5">
-                  <Label htmlFor="upload-name" className="font-mono font-bold uppercase text-xs text-muted-foreground">项目名称 *</Label>
+                  <Label htmlFor="upload-name" className="font-mono font-bold uppercase text-xs text-muted-foreground">{translate("projects:projectName")}</Label>
                   <Input
                     id="upload-name"
                     value={createForm.name}
                     onChange={(e) => setCreateForm({ ...createForm, name: e.target.value })}
-                    placeholder="输入项目名称"
+                    placeholder={translate("projects:enterProjectName")}
                     className="cyber-input"
                   />
                 </div>
 
                 <div className="space-y-1.5">
-                  <Label htmlFor="upload-description" className="font-mono font-bold uppercase text-xs text-muted-foreground">描述</Label>
+                  <Label htmlFor="upload-description" className="font-mono font-bold uppercase text-xs text-muted-foreground">{translate("common:description")}</Label>
                   <Textarea
                     id="upload-description"
                     value={createForm.description}
                     onChange={(e) => setCreateForm({ ...createForm, description: e.target.value })}
-                    placeholder="// 项目描述..."
+                    placeholder={translate("projects:projectDescription")}
                     rows={3}
                     className="cyber-input min-h-[80px]"
                   />
                 </div>
 
                 <div className="space-y-2">
-                  <Label className="font-mono font-bold uppercase text-xs text-muted-foreground">技术栈</Label>
+                  <Label className="font-mono font-bold uppercase text-xs text-muted-foreground">{translate("projects:technologyStack")}</Label>
                   <div className="flex flex-wrap gap-2">
                     {supportedLanguages.map((lang) => (
                       <label key={lang} className={`flex items-center space-x-2 px-3 py-1.5 border cursor-pointer transition-all rounded ${createForm.programming_languages.includes(lang)
@@ -645,7 +648,7 @@ export default function Projects() {
                 </div>
 
                 <div className="space-y-4">
-                  <Label className="font-mono font-bold uppercase text-xs text-muted-foreground">源代码</Label>
+                  <Label className="font-mono font-bold uppercase text-xs text-muted-foreground">{translate("projects:sourceCode")}</Label>
 
                   {!selectedFile ? (
                     <div
@@ -653,9 +656,9 @@ export default function Projects() {
                       onClick={() => fileInputRef.current?.click()}
                     >
                       <Upload className="w-10 h-10 text-muted-foreground mx-auto mb-3 group-hover:text-primary transition-colors" />
-                      <h3 className="text-base font-bold text-foreground uppercase mb-1">上传 ZIP 归档</h3>
+                      <h3 className="text-base font-bold text-foreground uppercase mb-1">{translate("projects:uploadZipArchive")}</h3>
                       <p className="text-xs font-mono text-muted-foreground mb-3">
-                        最大: 500MB // 格式: .ZIP
+                        {translate("projects:maximum500MbFormatZip")}
                       </p>
                       <input
                         ref={fileInputRef}
@@ -676,7 +679,7 @@ export default function Projects() {
                         }}
                       >
                         <FileText className="w-3 h-3 mr-2" />
-                        选择文件
+                        {translate("common:selectFiles")}
                       </Button>
                     </div>
                   ) : (
@@ -705,7 +708,7 @@ export default function Projects() {
                   {uploading && (
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between text-xs font-mono text-muted-foreground">
-                        <span>上传并分析中...</span>
+                        <span>{translate("projects:uploadingAndAnalyzing")}</span>
                         <span className="text-primary">{uploadProgress}%</span>
                       </div>
                       <Progress value={uploadProgress} className="h-2 bg-muted [&>div]:bg-primary" />
@@ -716,11 +719,11 @@ export default function Projects() {
                     <div className="flex items-start space-x-3">
                       <AlertCircle className="w-4 h-4 text-amber-400 mt-0.5" />
                       <div className="text-xs font-mono text-amber-300">
-                        <p className="font-bold mb-1 uppercase">上传协议:</p>
+                        <p className="font-bold mb-1 uppercase">{translate("projects:uploadChecklist")}</p>
                         <ul className="space-y-0.5 list-disc list-inside text-amber-400/80">
-                          <li>确保完整的项目代码</li>
-                          <li>移除 node_modules 等依赖目录</li>
-                          <li>包含必要的配置文件</li>
+                          <li>{translate("projects:includeTheCompleteProjectSource")}</li>
+                          <li>{translate("projects:removeDependencyDirectoriesSuchAsNodeModules")}</li>
+                          <li>{translate("projects:includeRequiredConfigurationFiles")}</li>
                         </ul>
                       </div>
                     </div>
@@ -729,14 +732,14 @@ export default function Projects() {
 
                 <div className="flex justify-end space-x-4 pt-4 border-t border-border mt-auto">
                   <Button variant="outline" onClick={() => setShowCreateDialog(false)} disabled={uploading} className="cyber-btn-outline">
-                    取消
+                    {translate("common:cancel")}
                   </Button>
                   <Button
                     onClick={handleUploadAndCreate}
                     className="cyber-btn-primary"
                     disabled={!selectedFile || uploading}
                   >
-                    {uploading ? '上传中...' : '执行创建'}
+                    {uploading ? translate("projects:uploading") : translate("projects:createProject")}
                   </Button>
                 </div>
               </TabsContent>
@@ -751,7 +754,7 @@ export default function Projects() {
           <div className="cyber-card p-4">
             <div className="flex items-center justify-between">
               <div>
-                <p className="stat-label">项目总数</p>
+                <p className="stat-label">{translate("projects:totalProjects")}</p>
                 <p className="stat-value">{projects.length}</p>
               </div>
               <div className="stat-icon text-primary">
@@ -763,7 +766,7 @@ export default function Projects() {
           <div className="cyber-card p-4">
             <div className="flex items-center justify-between">
               <div>
-                <p className="stat-label">活跃项目</p>
+                <p className="stat-label">{translate("common:activeProjects")}</p>
                 <p className="stat-value">{projects.filter(p => p.is_active).length}</p>
               </div>
               <div className="stat-icon text-emerald-400">
@@ -775,7 +778,7 @@ export default function Projects() {
           <div className="cyber-card p-4">
             <div className="flex items-center justify-between">
               <div>
-                <p className="stat-label">远程仓库</p>
+                <p className="stat-label">{translate("common:remoteRepository")}</p>
                 <p className="stat-value">{projects.filter(p => isRepositoryProject(p)).length}</p>
               </div>
               <div className="stat-icon text-sky-400">
@@ -787,7 +790,7 @@ export default function Projects() {
           <div className="cyber-card p-4">
             <div className="flex items-center justify-between">
               <div>
-                <p className="stat-label">ZIP上传</p>
+                <p className="stat-label">{translate("common:zipUpload")}</p>
                 <p className="stat-value">{projects.filter(p => isZipProject(p)).length}</p>
               </div>
               <div className="stat-icon text-amber-400">
@@ -803,7 +806,7 @@ export default function Projects() {
         <div className="flex-1 relative">
           <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground w-4 h-4 z-10" />
           <Input
-            placeholder="搜索项目..."
+            placeholder={translate("common:searchProjects")}
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             className="cyber-input !pl-10"
@@ -811,7 +814,7 @@ export default function Projects() {
         </div>
         <Button className="cyber-btn-primary h-10" onClick={() => setShowCreateDialog(true)}>
           <Plus className="w-4 h-4 mr-2" />
-          新建项目
+          {translate("projects:newProject")}
         </Button>
       </div>
 
@@ -834,7 +837,7 @@ export default function Projects() {
                     </h3>
                     <div className="flex items-center mt-1 space-x-2">
                       <Badge className={`cyber-badge ${project.is_active ? 'cyber-badge-success' : 'cyber-badge-muted'}`}>
-                        {project.is_active ? '活跃' : '暂停'}
+                        {project.is_active ? translate("common:activeStatus") : translate("common:pausedStatus")}
                       </Badge>
                       <Badge className={`cyber-badge ${isRepositoryProject(project) ? 'cyber-badge-info' : 'cyber-badge-warning'}`}>
                         {getSourceTypeBadge(project.source_type)}
@@ -869,7 +872,7 @@ export default function Projects() {
 
                   <div className="flex justify-between items-center text-xs font-mono text-muted-foreground">
                     <span className="flex items-center"><Calendar className="w-3 h-3 mr-1" /> {formatDate(project.created_at)}</span>
-                    <span className="flex items-center"><Users className="w-3 h-3 mr-1" /> {project.owner?.full_name || '未知'}</span>
+                    <span className="flex items-center"><Users className="w-3 h-3 mr-1" /> {project.owner?.full_name || translate("common:unknown")}</span>
                   </div>
                 </div>
 
@@ -894,13 +897,13 @@ export default function Projects() {
                 <Link to={`/projects/${project.id}`} className="col-span-2">
                   <Button variant="outline" className="w-full cyber-btn-outline h-8 text-xs">
                     <Code className="w-3 h-3 mr-2" />
-                    查看详情
+                    {translate("common:viewDetails")}
                     <ArrowUpRight className="w-3 h-3 ml-auto" />
                   </Button>
                 </Link>
                 <Button size="sm" className="cyber-btn-primary h-8 text-xs" onClick={() => handleCreateTask(project.id)}>
                   <Shield className="w-3 h-3 mr-2" />
-                  审计
+                  {translate("projects:audit")}
                 </Button>
                 <div className="grid grid-cols-2 gap-2">
                   <Button size="sm" variant="outline" className="cyber-btn-ghost h-8 px-0" onClick={() => handleEditClick(project)}>
@@ -918,15 +921,15 @@ export default function Projects() {
             <div className="cyber-card p-16 text-center border-dashed">
               <Code className="w-16 h-16 text-muted-foreground mx-auto mb-4" />
               <h3 className="text-xl font-bold text-foreground mb-2">
-                {searchTerm ? '未找到匹配项' : '未初始化项目'}
+                {searchTerm ? translate("projects:noMatches") : translate("projects:noProjectsYet")}
               </h3>
               <p className="text-muted-foreground font-mono mb-6">
-                {searchTerm ? '调整搜索参数' : '初始化第一个项目以开始'}
+                {searchTerm ? translate("projects:adjustYourSearch") : translate("projects:initializeYourFirstProjectToGetStarted")}
               </p>
               {!searchTerm && (
                 <Button onClick={() => setShowCreateDialog(true)} className="cyber-btn-primary">
                   <Plus className="w-4 h-4 mr-2" />
-                  初始化项目
+                  {translate("projects:initializeProject")}
                 </Button>
               )}
             </div>
@@ -969,10 +972,10 @@ export default function Projects() {
           <DialogHeader className="px-6 pt-4 flex-shrink-0">
             <DialogTitle className="font-mono text-lg uppercase tracking-wider flex items-center gap-2 text-foreground">
               <Edit className="w-5 h-5 text-primary" />
-              编辑项目配置
+              {translate("projects:editProjectSettings")}
               {projectToEdit && (
                 <Badge className={`ml-2 ${editForm.source_type === 'repository' ? 'cyber-badge-info' : 'cyber-badge-warning'}`}>
-                  {editForm.source_type === 'repository' ? '远程仓库' : 'ZIP上传'}
+                  {editForm.source_type === 'repository' ? translate("common:remoteRepository") : translate("common:zipUpload")}
                 </Badge>
               )}
             </DialogTitle>
@@ -981,9 +984,9 @@ export default function Projects() {
           <div className="flex-1 overflow-y-auto p-6 space-y-6">
             {/* 基本信息 */}
             <div className="space-y-4">
-              <h3 className="font-mono font-bold uppercase text-sm text-muted-foreground border-b border-border pb-2">基本信息</h3>
+              <h3 className="font-mono font-bold uppercase text-sm text-muted-foreground border-b border-border pb-2">{translate("common:profileDetails")}</h3>
               <div>
-                <Label htmlFor="edit-name" className="font-mono font-bold uppercase text-xs text-muted-foreground">项目名称 *</Label>
+                <Label htmlFor="edit-name" className="font-mono font-bold uppercase text-xs text-muted-foreground">{translate("projects:projectName")}</Label>
                 <Input
                   id="edit-name"
                   value={editForm.name}
@@ -992,7 +995,7 @@ export default function Projects() {
                 />
               </div>
               <div>
-                <Label htmlFor="edit-description" className="font-mono font-bold uppercase text-xs text-muted-foreground">描述</Label>
+                <Label htmlFor="edit-description" className="font-mono font-bold uppercase text-xs text-muted-foreground">{translate("common:description")}</Label>
                 <Textarea
                   id="edit-description"
                   value={editForm.description}
@@ -1008,11 +1011,11 @@ export default function Projects() {
               <div className="space-y-4">
                 <h3 className="font-mono font-bold uppercase text-sm text-muted-foreground border-b border-border pb-2 flex items-center gap-2">
                   <GitBranch className="w-4 h-4" />
-                  仓库信息
+                  {translate("projects:repositoryDetails")}
                 </h3>
 
                 <div>
-                  <Label htmlFor="edit-repo-url" className="font-mono font-bold uppercase text-xs text-muted-foreground">仓库地址</Label>
+                  <Label htmlFor="edit-repo-url" className="font-mono font-bold uppercase text-xs text-muted-foreground">{translate("projects:repositoryUrl")}</Label>
                   <Input
                     id="edit-repo-url"
                     value={editForm.repository_url}
@@ -1026,19 +1029,19 @@ export default function Projects() {
                   />
                   {editForm.repository_type === 'other' && (
                     <p className="text-xs text-muted-foreground font-mono mt-1">
-                      💡 SSH Key认证请使用 git@ 格式的SSH URL
+                      {translate("projects:forSshKeyAuthenticationUseAnSshUrlStarting")}
                     </p>
                   )}
                   {editForm.repository_type !== 'other' && (
                     <p className="text-xs text-muted-foreground font-mono mt-1">
-                      💡 Token认证请使用 https:// 格式的URL
+                      {translate("projects:forTokenAuthenticationUseAnHttpsUrl")}
                     </p>
                   )}
                 </div>
 
                 <div className="grid grid-cols-2 gap-4">
                   <div>
-                    <Label htmlFor="edit-repo-type" className="font-mono font-bold uppercase text-xs text-muted-foreground">认证类型</Label>
+                    <Label htmlFor="edit-repo-type" className="font-mono font-bold uppercase text-xs text-muted-foreground">{translate("projects:authenticationMethod")}</Label>
                     <Select
                       value={editForm.repository_type}
                       onValueChange={(value: any) => setEditForm({ ...editForm, repository_type: value })}
@@ -1057,7 +1060,7 @@ export default function Projects() {
                   </div>
 
                   <div>
-                    <Label htmlFor="edit-default-branch" className="font-mono font-bold uppercase text-xs text-muted-foreground">默认分支</Label>
+                    <Label htmlFor="edit-default-branch" className="font-mono font-bold uppercase text-xs text-muted-foreground">{translate("common:defaultBranch")}</Label>
                     <Input
                       id="edit-default-branch"
                       value={editForm.default_branch}
@@ -1075,22 +1078,22 @@ export default function Projects() {
               <div className="space-y-4">
                 <h3 className="font-mono font-bold uppercase text-sm text-muted-foreground border-b border-border pb-2 flex items-center gap-2">
                   <Upload className="w-4 h-4" />
-                  ZIP文件管理
+                  {translate("projects:manageZipFile")}
                 </h3>
 
                 {loadingEditZipInfo ? (
                   <div className="flex items-center space-x-3 p-4 bg-sky-500/10 border border-sky-500/30 rounded">
                     <div className="loading-spinner w-5 h-5"></div>
-                    <p className="text-sm text-sky-400 font-bold font-mono">正在加载ZIP文件信息...</p>
+                    <p className="text-sm text-sky-400 font-bold font-mono">{translate("projects:loadingZipDetails")}</p>
                   </div>
                 ) : editZipInfo?.has_file ? (
                   <div className="bg-emerald-500/10 border border-emerald-500/30 p-4 rounded">
                     <div className="flex items-start space-x-3">
                       <FileText className="w-5 h-5 text-emerald-400 mt-0.5" />
                       <div className="flex-1 text-sm font-mono">
-                        <p className="font-bold text-emerald-300 mb-1 uppercase">当前存储的ZIP文件</p>
+                        <p className="font-bold text-emerald-300 mb-1 uppercase">{translate("projects:storedZipFile")}</p>
                         <p className="text-emerald-400/80 text-xs">
-                          文件名: {editZipInfo.original_filename}
+                          {translate("projects:filename")} {editZipInfo.original_filename}
                           {editZipInfo.file_size && (
                             <> ({editZipInfo.file_size >= 1024 * 1024
                               ? `${(editZipInfo.file_size / 1024 / 1024).toFixed(2)} MB`
@@ -1100,7 +1103,7 @@ export default function Projects() {
                         </p>
                         {editZipInfo.uploaded_at && (
                           <p className="text-emerald-500/60 text-xs mt-0.5">
-                            上传时间: {new Date(editZipInfo.uploaded_at).toLocaleString('zh-CN')}
+                            {translate("projects:uploaded")} {new Date(editZipInfo.uploaded_at).toLocaleString(uiLocale())}
                           </p>
                         )}
                       </div>
@@ -1111,9 +1114,9 @@ export default function Projects() {
                     <div className="flex items-start space-x-3">
                       <AlertCircle className="w-5 h-5 text-amber-400 mt-0.5" />
                       <div className="text-sm font-mono">
-                        <p className="font-bold text-amber-300 mb-1 uppercase">暂无ZIP文件</p>
+                        <p className="font-bold text-amber-300 mb-1 uppercase">{translate("projects:noZipFileYet")}</p>
                         <p className="text-amber-400/80 text-xs">
-                          此项目还没有上传ZIP文件，请上传文件以便进行代码审计。
+                          {translate("projects:uploadAZipFileToAuditThisProject")}
                         </p>
                       </div>
                     </div>
@@ -1123,7 +1126,7 @@ export default function Projects() {
                 {/* 上传新文件 */}
                 <div className="space-y-2">
                   <Label className="font-mono font-bold uppercase text-xs text-muted-foreground">
-                    {editZipInfo?.has_file ? '更新ZIP文件' : '上传ZIP文件'}
+                    {editZipInfo?.has_file ? translate("projects:updateZip") : translate("projects:uploadZip")}
                   </Label>
                   <input
                     ref={editZipInputRef}
@@ -1135,12 +1138,12 @@ export default function Projects() {
                       if (file) {
                         const validation = validateZipFile(file);
                         if (!validation.valid) {
-                          toast.error(validation.error || "文件无效");
+                          toast.error(validation.error || translate("common:invalidFile"));
                           e.target.value = '';
                           return;
                         }
                         setEditZipFile(file);
-                        toast.success(`已选择文件: ${file.name}`);
+                        toast.success(translate("projects:selectedFile", { name: file.name }));
                       }
                     }}
                   />
@@ -1160,7 +1163,7 @@ export default function Projects() {
                         onClick={() => setEditZipFile(null)}
                         className="cyber-btn-ghost h-7 text-xs"
                       >
-                        取消
+                        {translate("common:cancel")}
                       </Button>
                     </div>
                   ) : (
@@ -1170,7 +1173,7 @@ export default function Projects() {
                       className="cyber-btn-outline w-full"
                     >
                       <Upload className="w-4 h-4 mr-2" />
-                      {editZipInfo?.has_file ? '选择新文件替换' : '选择ZIP文件'}
+                      {editZipInfo?.has_file ? translate("projects:selectReplacementFile") : translate("projects:selectZipFile")}
                     </Button>
                   )}
                 </div>
@@ -1179,7 +1182,7 @@ export default function Projects() {
 
             {/* 技术栈 */}
             <div className="space-y-4">
-              <h3 className="font-mono font-bold uppercase text-sm text-muted-foreground border-b border-border pb-2">技术栈</h3>
+              <h3 className="font-mono font-bold uppercase text-sm text-muted-foreground border-b border-border pb-2">{translate("projects:technologyStack")}</h3>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                 {supportedLanguages.map((lang) => (
                   <div
@@ -1209,10 +1212,10 @@ export default function Projects() {
 
           <div className="flex-shrink-0 flex justify-end gap-3 px-6 py-4 bg-muted border-t border-border">
             <Button variant="outline" onClick={() => setShowEditDialog(false)} className="cyber-btn-outline">
-              取消
+              {translate("common:cancel")}
             </Button>
             <Button onClick={handleSaveEdit} className="cyber-btn-primary">
-              保存更改
+              {translate("projects:saveChanges")}
             </Button>
           </div>
         </DialogContent>
@@ -1236,32 +1239,32 @@ export default function Projects() {
           <AlertDialogHeader className="p-6">
             <AlertDialogTitle className="font-mono text-lg uppercase tracking-wider flex items-center gap-2 text-foreground">
               <Trash2 className="w-5 h-5 text-rose-400" />
-              确认删除
+              {translate("common:confirmDeletion")}
             </AlertDialogTitle>
             <AlertDialogDescription className="text-muted-foreground font-mono">
-              您确定要移动 <span className="font-bold text-rose-400">"{projectToDelete?.name}"</span> 到回收站吗？
+              {translate("projects:recycleProjectPrompt", { name: projectToDelete?.name })}
             </AlertDialogDescription>
           </AlertDialogHeader>
 
           <div className="px-6 pb-6">
             <div className="bg-sky-500/10 border border-sky-500/30 p-4 rounded">
-              <p className="text-sky-300 font-bold mb-2 font-mono uppercase text-sm">系统通知:</p>
+              <p className="text-sky-300 font-bold mb-2 font-mono uppercase text-sm">{translate("projects:systemNotice")}</p>
               <ul className="list-none text-sky-400/80 space-y-1 text-xs font-mono">
-                <li className="flex items-center gap-2"><span className="text-sky-400">&gt;</span> 项目移至回收站</li>
-                <li className="flex items-center gap-2"><span className="text-sky-400">&gt;</span> 可恢复</li>
-                <li className="flex items-center gap-2"><span className="text-sky-400">&gt;</span> 审计数据保留</li>
-                <li className="flex items-center gap-2"><span className="text-sky-400">&gt;</span> 在回收站中永久删除</li>
+                <li className="flex items-center gap-2"><span className="text-sky-400">&gt;</span> {translate("projects:projectMovesToTheRecycleBin")}</li>
+                <li className="flex items-center gap-2"><span className="text-sky-400">&gt;</span> {translate("projects:recoverable")}</li>
+                <li className="flex items-center gap-2"><span className="text-sky-400">&gt;</span> {translate("projects:auditDataIsRetained")}</li>
+                <li className="flex items-center gap-2"><span className="text-sky-400">&gt;</span> {translate("projects:deletePermanentlyFromTheRecycleBin")}</li>
               </ul>
             </div>
           </div>
 
           <AlertDialogFooter className="p-4 border-t border-border bg-muted/50">
-            <AlertDialogCancel className="cyber-btn-outline">取消</AlertDialogCancel>
+            <AlertDialogCancel className="cyber-btn-outline">{translate("common:cancel")}</AlertDialogCancel>
             <AlertDialogAction
               onClick={handleConfirmDelete}
               className="cyber-btn bg-rose-500/90 border-rose-500/50 text-foreground hover:bg-rose-500"
             >
-              确认删除
+              {translate("common:confirmDeletion")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

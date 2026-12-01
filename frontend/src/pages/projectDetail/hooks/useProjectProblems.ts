@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { useEffect, useMemo, useState } from "react";
 
 import { apiClient } from "@/shared/api/serverClient";
@@ -111,6 +112,7 @@ export function useProjectProblems(params: {
   agentTasks: AgentTask[];
 }) {
   const { enabled, auditTasks, agentTasks } = params;
+  const { t: translate } = useTranslation();
   const [latestIssues, setLatestIssues] = useState<AggregatedAuditIssue[]>([]);
   const [latestFindings, setLatestFindings] = useState<AggregatedAgentFinding[]>([]);
   const [loading, setLoading] = useState(false);
@@ -207,7 +209,7 @@ export function useProjectProblems(params: {
       task_created_at: issue.task_created_at,
       created_at: issue.created_at,
       severity: normalizeSeverity(issue.severity),
-      title: issue.title || "(未命名问题)",
+      title: issue.title || translate("projects:untitledIssue"),
       description:
         issue.description ??
         issue.message ??
@@ -223,7 +225,7 @@ export function useProjectProblems(params: {
     }));
 
     const agentProblems: LatestProblem[] = latestFindings.map((finding: any) => {
-      const rawTitle = finding.title || "(未命名漏洞)";
+      const rawTitle = finding.title || translate("projects:untitledVulnerability");
       const parsed = (!finding.file_path || finding.file_path === "-") ? parsePathLineFromTitle(rawTitle) : null;
 
       return {
@@ -257,7 +259,7 @@ export function useProjectProblems(params: {
       return taskCreatedAtB - taskCreatedAtA;
     });
     return merged;
-  }, [latestIssues, latestFindings]);
+  }, [latestIssues, latestFindings, translate]);
 
   return {
     loading,

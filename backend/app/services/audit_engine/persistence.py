@@ -15,7 +15,7 @@ from uuid import uuid4
 
 from sqlalchemy import delete, func, or_, select, update
 
-from app.api.v1.endpoints.config import SENSITIVE_LLM_FIELDS, SENSITIVE_OTHER_FIELDS, decrypt_config
+from app.core.encryption import SENSITIVE_LLM_FIELDS, SENSITIVE_OTHER_FIELDS, decrypt_config
 from app.models.agent_task import (
     AgentCheckpoint,
     AgentEvent,
@@ -986,7 +986,10 @@ async def run_v2_task_worker(
                 )
                 llm_service = LLMService(user_config=user_bundle)
                 adapter = LLMFactory.create_adapter(llm_service.config)
+                timeouts = llm_service.get_agent_timeout_config()
                 pipeline_cfg = AuditPipelineConfig(
+                    agent_timeout_seconds=timeouts["sub_agent_timeout"],
+                    tool_timeout_seconds=timeouts["tool_timeout"],
                     project_root=Path(project_root), task_id=task_id, audit_profile=task_meta["audit_profile"],
                     engine_mode=task_meta["engine_mode"], verification_level=task_meta["verification_level"],
                     max_concurrency=task_meta["max_concurrency"], token_budget=task_meta["token_budget"],

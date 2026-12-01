@@ -1,3 +1,4 @@
+import i18n from "@/i18n";
 import { useState, useEffect, useCallback } from "react";
 import type { Project } from "@/shared/types";
 import { getZipFileInfo, type ZipFileMeta } from "@/shared/utils/zipStorage";
@@ -25,7 +26,7 @@ export function useZipFile(project: Project | undefined, projects: Project[]) {
         setStoredZipInfo(zipInfo);
         setUseStoredZip(zipInfo.has_file);
       } catch (error) {
-        console.error("检查ZIP文件失败:", error);
+        console.error("Could not check ZIP file:", error);
         setStoredZipInfo(null);
       } finally {
         setLoading(false);
@@ -44,14 +45,14 @@ export function useZipFile(project: Project | undefined, projects: Project[]) {
 
       const validation = validateZipFile(file);
       if (!validation.valid) {
-        toast.error(validation.error || "文件无效");
+        toast.error(validation.error || i18n.t("common:invalidFile"));
         if (inputElement) inputElement.value = "";
         return;
       }
 
       setZipFile(file);
       const sizeText = formatFileSize(file.size);
-      toast.success(`已选择文件: ${file.name} (${sizeText})`);
+      toast.success(i18n.t("audit:selectedFile", { name: file.name, sizeText }));
     },
     []
   );
