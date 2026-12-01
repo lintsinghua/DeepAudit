@@ -1,6 +1,6 @@
 """Deterministic work allocation over the complete Layer A index and scanner inventory."""
 
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Collection, Iterable
 from pathlib import PurePosixPath
 from posixpath import commonpath
@@ -90,32 +90,34 @@ def _coalesce(slices: list[AuditSlice], *, mixed: bool = False) -> list[AuditSli
         directories.update(p for p in directory.parents if p.parts)
 
     for directory in sorted(directories, key=lambda p: (-len(p.parts), p)):
-        groups = defaultdict(list)
+        groups = defaultdict(dict)
         siblings = sorted(
             by_directory.pop(directory),
             key=lambda s: (_small(s, max_small_files), -len(s.target_files), s.target_files),
         )
-        for item in siblings:
-            group = groups[item.priority, None if mixed else item.slice_type]
+        for order, item in enumerate(siblings):
+            buckets = groups[item.priority, None if mixed else item.slice_type]
             if _small(item, max_small_files):
-                for i, other in enumerate(group):
-                    if (len(other.target_files) + len(item.target_files) > FILES_PER_SLICE
-                            or len(other.signal_ids) + len(item.signal_ids) > MAX_SIGNALS_PER_SLICE):
-                        continue
-                    if (mixed and other.slice_type == "sast_cluster" and other.slice_type != item.slice_type
-                            and not _small(other, 5)):
-                        continue
+                # Only inspect occupied capacities. The oldest compatible head gives
+                # exactly the previous first-fit order, even after a merge is requeued.
+                fits = (key for key in buckets if key[0] >= len(item.target_files)
+                        and key[1] >= len(item.signal_ids) and (not key[2] or item.slice_type == "sast_cluster"))
+                key = min(fits, key=lambda k: buckets[k][0][0], default=None)
+                if key is not None:
+                    _, other = buckets[key].popleft()
+                    if not buckets[key]:
+                        del buckets[key]
                     item = _merge(other, item, directory)
-                    group.pop(i)
-                    break
             if len(item.target_files) >= FILES_PER_SLICE or len(item.signal_ids) > MAX_SIGNALS_PER_SLICE:
                 result.append(item)
             else:
-                group.append(item)
+                key = (FILES_PER_SLICE - len(item.target_files), MAX_SIGNALS_PER_SLICE - len(item.signal_ids),
+                       mixed and item.slice_type == "sast_cluster" and not _small(item, 5))
+                buckets.setdefault(key, deque()).append((order, item))
         # Root-level files have their own group. Never join separate top-level modules.
         destination = by_directory[directory.parent] if len(directory.parts) > 1 else result
-        for group in groups.values():
-            destination.extend(group)
+        for buckets in groups.values():
+            destination.extend(item for _, item in sorted(pair for bucket in buckets.values() for pair in bucket))
     return result
 
 
@@ -289,9 +291,16 @@ class RiskWeightedSlicer:
         for item in initial:
             if item.assigned_agent_id:
                 author_files[item.assigned_agent_id].update(item.target_files)
-        available = MAX_VARIANT_SLICES
+        existing = {
+            key: AuditSlice.model_validate(value) for key, value in snapshot.get("slices", {}).items()
+            if value["slice_type"] == "variant_expansion"
+        }
+        reserved_files = {path for item in existing.values() for path in item.target_files}
+        active_variants = sum(s.status != "skipped_budget" for s in existing.values())
+        available = MAX_VARIANT_SLICES - active_variants
         if self.cap is not None:
-            active_count = sum(item.status != "skipped_budget" for item in initial)
+            active_count = active_variants + sum(item.status != "skipped_budget" for item in initial
+                                                 if item.slice_id not in existing)
             available = min(available, max(0, self.cap - active_count))
         matches = defaultdict(set)
         signals_by_file = defaultdict(set)
@@ -311,6 +320,15 @@ class RiskWeightedSlicer:
         result = []
         for (author, rule), files in sorted(matches.items()):
             for chunk in _chunks(sorted(files - assigned_variants), signals_by_file):
+                assigned_variants.update(chunk)
+                prior = existing.get(_key("variant", author, rule, *chunk))
+                if prior is not None:
+                    result.append((author, prior))
+                    continue
+                # Partial triage can change the chunk boundaries on resume.
+                chunk = [path for path in chunk if path not in reserved_files]
+                if not chunk:
+                    continue
                 result.append(
                     (
                         author,
@@ -321,9 +339,9 @@ class RiskWeightedSlicer:
                             priority="P1",
                             target_files=chunk,
                             signal_ids=sorted(s for p in chunk for s in signals_by_file[p]),
-                            status="pending" if len(result) < available else "skipped_budget",
+                            status="pending" if available > 0 else "skipped_budget",
                         ),
                     )
                 )
-                assigned_variants.update(chunk)
+                available -= 1
         return result

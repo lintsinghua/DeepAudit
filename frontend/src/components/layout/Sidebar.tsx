@@ -26,8 +26,10 @@ import {
     MessageSquare,
     Bot,
 } from "lucide-react";
-import routes from "@/app/routes";
+import { routeMetadata } from "@/app/navigation";
 import { version } from "../../../package.json";
+
+const visibleRoutes = routeMetadata.filter(route => route.visible);
 
 // Icon mapping for routes with consistent sizing
 const routeIcons: Record<string, React.ReactNode> = {
@@ -51,8 +53,6 @@ export default function Sidebar({ collapsed, setCollapsed }: SidebarProps) {
   const { t: translate } = useTranslation();
     const location = useLocation();
     const [mobileOpen, setMobileOpen] = useState(false);
-
-    const visibleRoutes = routes.filter(route => route.visible !== false);
 
     return (
         <>

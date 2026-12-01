@@ -30,7 +30,7 @@ export default function NotFound() {
           {/* Error Icon */}
           <div className="w-24 h-24 bg-rose-500/20 border border-rose-500/40 rounded-lg flex items-center justify-center mx-auto mb-8"
             style={{ boxShadow: '0 0 40px rgba(244,63,94,0.3)' }}>
-            <AlertTriangle className="w-12 h-12 text-rose-400" />
+            <AlertTriangle className="w-12 h-12 text-rose-700 dark:text-rose-400" />
           </div>
 
           {/* Error Code */}
@@ -48,13 +48,13 @@ export default function NotFound() {
               <span className="text-sm font-bold uppercase tracking-wider text-foreground">ERROR_LOG</span>
             </div>
             <div className="p-4 text-left">
-              <div className="text-emerald-400 text-sm">
+              <div className="text-emerald-700 dark:text-emerald-400 text-sm">
                 <span className="text-muted-foreground">[{new Date().toISOString()}]</span>
               </div>
-              <div className="text-rose-400 text-sm mt-1">
+              <div className="text-rose-700 dark:text-rose-400 text-sm mt-1">
                 <span className="text-muted-foreground">ERROR:</span> PAGE_NOT_FOUND
               </div>
-              <div className="text-amber-400 text-sm mt-1">
+              <div className="text-amber-700 dark:text-amber-400 text-sm mt-1">
                 <span className="text-muted-foreground">STATUS:</span> 404
               </div>
               <div className="text-muted-foreground text-sm mt-1">

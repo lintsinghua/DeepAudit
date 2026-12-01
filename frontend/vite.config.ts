@@ -23,15 +23,9 @@ export default defineConfig({
   build: {
     rollupOptions: {
       output: {
+        // Let Rollup keep page-only dependencies such as Recharts with their lazy route.
         manualChunks: {
           vendor: ['react', 'react-dom', 'react-router-dom'],
-          ui: [
-            '@radix-ui/react-dialog',
-            '@radix-ui/react-select',
-            '@radix-ui/react-tabs',
-            '@radix-ui/react-progress'
-          ],
-          charts: ['recharts'],
           utils: ['clsx', 'tailwind-merge', 'sonner']
         },
       },
@@ -89,7 +83,6 @@ export default defineConfig({
       'react',
       'react-dom',
       'react-router-dom',
-      'recharts',
       'sonner'
     ],
   },

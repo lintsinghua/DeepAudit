@@ -23,7 +23,7 @@ export default {
   "category_local": "本地部署",
   "changesToBuiltInDemoDataAreTemporary": "使用内置演示数据，所有操作不会持久化保存。",
   "checkDatabaseConnectivityAndBasicOperations": "测试数据库连接状态和基本功能",
-  "chinese": "🇨🇳 中文",
+  "chinese": "中文 (ZH)",
   "clearData": "清空数据",
   "clearDatabaseConfirmation": "确定要永久删除您的项目、逐文件扫描任务及问题、即时分析和用户配置吗？删除项目时，也会永久删除该项目下的所有 Agent 审计任务及发现。此操作无法撤销。",
   "clearKnownHosts": "清理 known_hosts",

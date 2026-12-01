@@ -101,7 +101,7 @@ export function ThemeToggle({ collapsed = false, iconsOnly = false, className }:
         className={cn(
           "flex items-center gap-1 p-1 rounded-lg",
           !iconsOnly && "mx-3 mb-2",
-          "dark:cyber-bg-elevated dark:border dark:border-[#1a2535]",
+          "dark:bg-[#0a0a0a] dark:border dark:border-[#1a2535]",
           "bg-muted border border-border"
         )}
       >
@@ -168,7 +168,7 @@ export function ThemeToggleCompact({ className }: { className?: string }) {
       onClick={handleToggle}
       className={cn(
         "relative flex items-center justify-center w-10 h-10 rounded-lg",
-        "dark:cyber-bg-elevated dark:border dark:border-[#1a2535] dark:hover:border-primary/50",
+        "dark:bg-[#0a0a0a] dark:border dark:border-[#1a2535] dark:hover:border-primary/50",
         "bg-muted border border-border hover:border-primary/50",
         "group transition-colors duration-200",
         className

@@ -126,6 +126,7 @@ export default {
   "linkedFindingHasNotLoaded": "Linked finding has not loaded",
   "linkedSignals": "linked signals",
   "liveTrace": "Live trace",
+  "olderTraceRecordsOmitted": "Showing the latest records ({{count}} omitted)",
   "loadEarlierRecords": "Load earlier records",
   "loadingExecutionTrace": "Loading execution trace",
   "loadingProjects": "Loading projects…",

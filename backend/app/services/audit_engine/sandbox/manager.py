@@ -131,7 +131,9 @@ class PersistentSandbox:
             client.volumes.get(spec.workspace_volume)
             mount["VolumeOptions"]["Subpath"] = subpath
 
-        task_key = hashlib.sha256(spec.task_id.encode()).hexdigest()[:32]
+        # A cancelled run can still be tearing down its container when a peer resumes.
+        key = spec.labels.get("deepaudit.run_id") or spec.task_id
+        task_key = hashlib.sha256(key.encode()).hexdigest()[:32]
         container = self._container = client.containers.create(
             spec.image,
             ["sleep", "infinity"],

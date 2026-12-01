@@ -181,6 +181,11 @@ export const api = {
 
   // ==================== 统计相关方法 ====================
 
+  async getTaskStats(): Promise<{ issues_by_type: Record<string, number> }> {
+    const res = await apiClient.get('/tasks/stats');
+    return res.data;
+  },
+
   async getProjectStats(): Promise<{
     total_projects: number;
     active_projects: number;

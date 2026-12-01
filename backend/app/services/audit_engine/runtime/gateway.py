@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from app.services.llm import LLMService
 from app.services.llm.tokenizer import TokenEstimator
+from app.services.llm.types import FatalLLMError, llm_error_status
 
 
 class ModelRole(str, Enum):
@@ -29,9 +30,8 @@ def is_recoverable_error(error: BaseException | str) -> bool:
         return all(is_recoverable_error(e) for e in error.exceptions)
     if isinstance(error, (asyncio.CancelledError, BudgetExhaustedError, ValueError, FileNotFoundError, PermissionError)):
         return False
-    status = getattr(error, "status_code", None) or getattr(getattr(error, "response", None), "status_code", None)
-    return status not in (401, 403) and not re.search(
-        r"\b(401|403|unauthorized|forbidden|authentication)\b|permission denied|invalid api key|"
+    return llm_error_status(error) not in (401, 402, 403) and not re.search(
+        r"\b(401|402|403|unauthorized|forbidden|authentication)\b|permission denied|invalid api key|"
         r"api key (?:无效|未)|认证失败|无访问权限|配额已用尽|预算已耗尽|"
         r"token budget|项目 ZIP 文件不存在|无效的(?:仓库|分支)|仓库不存在|关联项目不存在",
         str(error), re.IGNORECASE,
@@ -130,6 +130,7 @@ class LLMGateway:
         self.service = service
         self.budget = budget if budget is not None else TokenBudget()
         self._overrides = dict(role_overrides or {})
+        self.fatal_error: FatalLLMError | None = None
 
     def for_role(self, role: ModelRole) -> LLMService:
         return self._overrides.get(role, self.service)
@@ -137,6 +138,8 @@ class LLMGateway:
     async def stream(self, role: ModelRole, agent_id: str, messages: list[dict], *,
                      tools: list[dict] | None = None, tool_choice: str | dict | None = None,
                      temperature: float | None = None, max_tokens: int | None = None):
+        if self.fatal_error is not None:
+            raise self.fatal_error
         service = self.for_role(role)
         config = service.config
         prompt = TokenEstimator.estimate_messages_tokens(messages, config.model, tools)
@@ -163,6 +166,20 @@ class LLMGateway:
                             usage = TokenTotals(prompt_tokens=prompt, completion_tokens=completion)
                         self.budget.settle(call_id, usage)
                         settled = True
+                        if chunk["type"] == "error":
+                            # Older adapters supplied a category without the HTTP status.
+                            status = chunk.get("status_code")
+                            if status is None or status == 429:
+                                status = {"authentication": 401, "quota_exceeded": 402, "permission_denied": 403}.get(
+                                    chunk.get("error_type"), status)
+                            fatal = FatalLLMError.from_provider(
+                                chunk.get("user_message") or chunk.get("error") or "", config,
+                                status_code=status, api_response=chunk.get("api_response") or chunk.get("error"),
+                            )
+                            if fatal is not None:
+                                # Stop new reservations even while this stream is closing.
+                                self.fatal_error = self.fatal_error or fatal
+                                raise self.fatal_error
                         if (self.budget.hard_token_cap is not None and
                                 self.budget.usage.total_tokens > self.budget.hard_token_cap):
                             raise BudgetExhaustedError("Provider usage exceeded the task token budget")
@@ -172,6 +189,12 @@ class LLMGateway:
                         return
                     yield chunk
                 raise RuntimeError("Model stream ended without a terminal event")
+        except Exception as exc:
+            fatal = self.fatal_error or FatalLLMError.from_provider(exc, config)
+            if fatal is None:
+                raise
+            self.fatal_error = fatal
+            raise fatal from None
         finally:
             if not settled:
                 self.budget.settle(call_id, usage)

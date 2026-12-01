@@ -19,22 +19,29 @@ async def get_current_user(
     db: AsyncSession = Depends(get_db),
     token: str = Depends(reusable_oauth2)
 ) -> User:
+    credentials_error = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="无法验证凭据",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
     try:
         payload = jwt.decode(
             token, settings.SECRET_KEY, algorithms=[security.ALGORITHM]
         )
         token_data = token_schema.TokenPayload(**payload)
     except (JWTError, ValidationError):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="无法验证凭据",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+        raise credentials_error
     
-    result = await db.execute(select(User).where(User.id == token_data.sub))
+    token_version = payload.get("tv", 0)
+    if type(token_version) is not int or not 0 <= token_version <= 2**31 - 1:
+        raise credentials_error
+    result = await db.execute(select(User).where(User.id == token_data.sub, User.token_version == token_version))
     user = result.scalars().first()
     
     if not user:
+        existing = await db.execute(select(User.id).where(User.id == token_data.sub))
+        if existing.scalars().first() is not None:
+            raise credentials_error
         raise HTTPException(status_code=404, detail="用户不存在")
     if not user.is_active:
         raise HTTPException(status_code=400, detail="用户已被禁用")

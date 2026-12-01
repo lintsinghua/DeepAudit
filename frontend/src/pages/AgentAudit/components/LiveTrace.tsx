@@ -1,12 +1,13 @@
 import { useTranslation } from "react-i18next";
 import i18n from "@/i18n";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ArrowDown, Filter, Loader2, X } from "lucide-react";
+import { TabsContent } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import type { AgentFinding, AgentTask, AgentTreeNode } from "@/shared/api/agentTasks";
 import { cn } from "@/shared/utils/utils";
 import type { AgentAuditStateHook, TraceConnection } from "../hooks/useAgentAuditState";
-import type { TraceCall, TraceRow } from "../trace";
+import type { TracePosition, TraceState } from "../trace";
 import { formatTitle } from "../utils";
 import { auditTokens, isV2Task, statusLabels } from "../workbench";
 import { LogEntry } from "./LogEntry";
@@ -21,15 +22,10 @@ const connections: Record<TraceConnection, string> = {
   get error() { return i18n.t("agent:couldNotLoad"); },
 };
 
-interface SerialEntry {
-  key: string;
-  row: TraceRow;
-  call?: TraceCall;
-  order: number;
-  agentId: string;
-}
+const noPositions: TracePosition[] = [];
+const noTree: AgentTreeNode[] = [];
 
-export function useTraceView(rows: TraceRow[], tree: AgentTreeNode[], agent: string) {
+function useTraceView(positions: TracePosition[], tree: AgentTreeNode[], agent: string) {
   const { names, idsByName, runningNames } = useMemo(() => {
     const names = new Map<string, string>();
     const idsByName = new Map<string, string>();
@@ -47,30 +43,23 @@ export function useTraceView(rows: TraceRow[], tree: AgentTreeNode[], agent: str
     visit(tree);
     return { names, idsByName, runningNames };
   }, [tree]);
-  const { entries, agents } = useMemo(() => {
-    const entries: SerialEntry[] = [];
+  const resolveAgent = useCallback((id: string) => names.has(id) ? id : idsByName.get(id) || id, [names, idsByName]);
+  const agents = useMemo(() => {
     const agents = new Map(names);
-    rows.forEach((row, index) => {
-      const agentId = names.has(row.agent) ? row.agent : idsByName.get(row.agent) || row.agent;
+    for (const position of positions) {
+      const agentId = resolveAgent(position.agent);
       if (agentId && !agents.has(agentId)) agents.set(agentId, formatTitle(agentId));
-      if (row.kind === "tools") {
-        row.calls.forEach((call, i) => entries.push({
-          key: `${row.key}/call-${i}`, row, call, order: call.order ?? row.order ?? index, agentId,
-        }));
-      } else entries.push({ key: row.key, row, order: row.order ?? index, agentId });
-    });
-    // Results update their original call, even if other agents spoke between calls in the same batch.
-    entries.sort((a, b) => a.order - b.order);
-    return { entries, agents };
-  }, [rows, names, idsByName]);
-  const filtered = useMemo(() => agent ? entries.filter(entry => entry.agentId === agent) : entries, [entries, agent]);
-  return { entries: filtered, total: entries.length, agents, runningNames };
+    }
+    return agents;
+  }, [positions, names, resolveAgent]);
+  const entries = useMemo(() => agent ? positions.filter(p => resolveAgent(p.agent) === agent) : positions, [positions, agent, resolveAgent]);
+  return { entries, agents, runningNames, resolveAgent };
 }
 
 type TraceView = ReturnType<typeof useTraceView>;
 
-export function TraceToolbar({ connection, view, active, agent, onAgent, autoScroll, onAutoScroll }: {
-  connection: TraceConnection; view: TraceView; active: boolean; agent: string; onAgent: (id: string) => void;
+function TraceToolbar({ connection, view, total, active, agent, onAgent, autoScroll, onAutoScroll }: {
+  connection: TraceConnection; view: TraceView; total: number; active: boolean; agent: string; onAgent: (id: string) => void;
   autoScroll: boolean; onAutoScroll: () => void;
 }) {
   const { t: translate } = useTranslation();
@@ -80,7 +69,7 @@ export function TraceToolbar({ connection, view, active, agent, onAgent, autoScr
       (connection === "retrying" || connection === "error") && "border-amber-500/30 text-amber-700 dark:text-amber-300")}>
       <span aria-hidden="true" className="size-1.5 rounded-full bg-current" />{connections[connection]}
     </span>
-    <span className="rounded border border-border bg-background px-1.5 py-0.5 tabular-nums text-muted-foreground">{agent && active ? `${view.entries.length} / ` : ""}{view.total} {translate("agent:records")}</span>
+    <span className="rounded border border-border bg-background px-1.5 py-0.5 tabular-nums text-muted-foreground">{agent && active ? `${view.entries.length} / ` : ""}{total} {translate("agent:records")}</span>
     {active && <>
       <FilterSelect aria-label={translate("agent:filterByAgent")} value={agent} onChange={e => onAgent(e.target.value)} className="ml-auto h-7 w-28 max-w-[9rem] shrink overflow-hidden text-ellipsis px-1.5 text-[11px]">
         <option value="">{translate("agent:allAgents")}</option>
@@ -96,10 +85,36 @@ export function TraceToolbar({ connection, view, active, agent, onAgent, autoScr
   </div>;
 }
 
-export function LiveTrace({ trace, view, findingsById, task, running, agent, onAgent, onFinding, autoScroll, onPause }: {
-  trace: AgentAuditStateHook["trace"]; view: TraceView; task: AgentTask; running: boolean;
+interface TraceProps {
+  trace: AgentAuditStateHook["trace"]; task: AgentTask; running: boolean;
   findingsById: ReadonlyMap<string, AgentFinding>;
-  agent: string; onAgent: (id: string) => void; onFinding: (id: string) => void; autoScroll: boolean; onPause: () => void;
+  agent: string; onAgent: (id: string) => void; onFinding: (id: string) => void;
+}
+
+export function TraceSection({ active, tree, children, ...props }: TraceProps & {
+  active: boolean; tree: AgentTreeNode[]; children: ReactNode;
+}) {
+  const [autoScroll, setAutoScroll] = useState(true);
+  const { journal } = props.trace;
+  // While another tab is open only a change in the toolbar's record count needs a render.
+  const snapshot = useSyncExternalStore<TraceState | number>(journal.subscribe, () =>
+    active ? journal.getSnapshot() : journal.getSnapshot().positions.length);
+  const state = typeof snapshot === "number" ? null : snapshot;
+  const view = useTraceView(state?.positions ?? noPositions, active ? tree : noTree, props.agent);
+  return <>
+    <div className="audit-toolbar flex shrink-0 items-center justify-between gap-x-2 border-b border-border bg-card px-4">
+      {children}
+      <TraceToolbar connection={props.trace.connection} view={view} total={typeof snapshot === "number" ? snapshot : snapshot.positions.length}
+        active={active} agent={props.agent} onAgent={props.onAgent} autoScroll={autoScroll} onAutoScroll={() => setAutoScroll(value => !value)} />
+    </div>
+    <TabsContent value="trace" className="min-h-0 min-w-0 data-[state=active]:flex data-[state=active]:flex-col">
+      {state && <LiveTrace key={props.agent} {...props} state={state} view={view} autoScroll={autoScroll} onPause={() => setAutoScroll(false)} />}
+    </TabsContent>
+  </>;
+}
+
+function LiveTrace({ trace, state, view, findingsById, task, running, agent, onAgent, onFinding, autoScroll, onPause }: TraceProps & {
+  state: TraceState; view: TraceView; autoScroll: boolean; onPause: () => void;
 }) {
   const { t: translate } = useTranslation();
   const [limit, setLimit] = useState(120);
@@ -107,7 +122,7 @@ export function LiveTrace({ trace, view, findingsById, task, running, agent, onA
   const { entries, agents, runningNames } = view;
   useEffect(() => {
     if (autoScroll && viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight;
-  }, [autoScroll, entries]);
+  }, [autoScroll, entries, state.rows]);
   const action = running ? runningNames.join(", ") || task.current_step || task.current_phase : statusLabels[task.status] ?? task.status;
 
   return <>
@@ -119,10 +134,16 @@ export function LiveTrace({ trace, view, findingsById, task, running, agent, onA
       <span>{trace.error}</span><Button size="sm" variant="outline" onClick={trace.retry}>{translate("common:retry")}</Button>
     </div>}
     <div ref={viewport} tabIndex={0} aria-label={translate("agent:executionTrace")} className="custom-scrollbar max-h-[65svh] min-h-0 flex-1 overflow-y-auto bg-muted/20 p-4 lg:max-h-none lg:p-5">
+      {state.trimmed > 0 && <p className="mb-2 text-xs text-muted-foreground">{translate("agent:olderTraceRecordsOmitted", { count: state.trimmed })}</p>}
       {entries.length > limit && <Button className="mb-2" variant="outline" size="sm" onClick={() => { onPause(); setLimit(limit + 120); }}>{translate("agent:loadEarlierRecords")}</Button>}
-      {entries.length ? <ol className="space-y-2.5">{entries.slice(-limit).map(({ key, row, call, agentId }) =>
-        <LogEntry key={key} row={row} call={call} agentId={agentId} agentName={agents.get(agentId) || ""} onAgent={onAgent} onFinding={onFinding}
-          finding={row.kind === "event" && row.findingId ? findingsById.get(row.findingId) : undefined} />)}</ol>
+      {entries.length ? <ol className="space-y-2.5">{entries.slice(-limit).map(position => {
+        const row = state.rows[position.row - state.firstRow];
+        const agentId = view.resolveAgent(position.agent);
+        const call = position.call !== undefined && row.kind === "tools" ? row.calls[position.call - (row.firstCall ?? 0)] : undefined;
+        return <LogEntry key={position.call === undefined ? row.key : `${row.key}/call-${position.call}`} row={row} call={call}
+          agentId={agentId} agentName={agents.get(agentId) || ""} onAgent={onAgent} onFinding={onFinding}
+          finding={row.kind === "event" && row.findingId ? findingsById.get(row.findingId) : undefined} />;
+      })}</ol>
         : <Empty>{trace.connection === "loading" ? translate("agent:loadingTraceProgress") : translate("agent:noMatchingTraceRecords")}</Empty>}
     </div>
     <footer className="relative flex h-10 shrink-0 items-center justify-between gap-2 overflow-hidden border-t border-border bg-card px-4 font-mono text-[11px]">

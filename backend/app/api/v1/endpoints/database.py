@@ -4,18 +4,23 @@
 """
 
 from typing import Any, Dict, List
+from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
+from sqlalchemy import DateTime
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 from pydantic import BaseModel
 import json
 from datetime import datetime, timezone
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from app.api import deps
 from app.db.session import get_db
-from app.core.encryption import protect_embedding_key, without_embedding_key
+from app.core.encryption import (
+    SENSITIVE_LLM_FIELDS, SENSITIVE_OTHER_FIELDS, encrypt_config, protect_embedding_key, without_embedding_key,
+)
+from app.models.agent_task import AgentFinding, AgentTask, AuditSastSignal, AuditSlice
 from app.models.user import User
 from app.models.project import Project, ProjectMember
 from app.models.audit import AuditTask, AuditIssue
@@ -36,6 +41,108 @@ class DatabaseExportResponse(BaseModel):
         from_attributes = True
 
 
+def _export_agent_row(row: AgentTask | AgentFinding) -> dict:
+    values = {column.key: getattr(row, column.key) for column in row.__table__.columns}
+    return {key: value.isoformat() if isinstance(value, datetime) else value for key, value in values.items()}
+
+
+def _restore_timestamp(value) -> datetime | None:
+    if value is None:
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="备份中的时间格式无效") from None
+
+
+def _remapped_backup_id(table: str, parent_id: str, row_id: str) -> str:
+    return str(uuid5(NAMESPACE_URL, json.dumps([table, parent_id, row_id])))
+
+
+async def _restore_agent_row(
+    db: AsyncSession, model: type[AgentTask] | type[AgentFinding], record: dict,
+    parent_field: str, parent_id: str, **foreign_keys: str,
+) -> tuple[str, bool]:
+    """Merge by ID within a parent. A collision in another parent gets its own stable ID."""
+    row_id = record.get("id")
+    if row_id is None:
+        row_id = str(uuid4())
+    elif not is_valid_project_id(row_id) or len(row_id) > 36:
+        raise HTTPException(status_code=400, detail="无效的 Agent 记录 ID")
+    existing = await db.get(model, row_id)
+    if existing is not None and getattr(existing, parent_field) != parent_id:
+        row_id = _remapped_backup_id(model.__tablename__, parent_id, row_id)
+        existing = await db.get(model, row_id)
+        if existing is not None and getattr(existing, parent_field) != parent_id:
+            raise HTTPException(status_code=409, detail="Agent 记录 ID 冲突")
+    if existing is not None:
+        return row_id, False
+
+    # Only scoped IDs supplied by the importer can become foreign keys.
+    values = {"id": row_id, parent_field: parent_id, **foreign_keys}
+    for column in model.__table__.columns:
+        if column.primary_key or column.foreign_keys or column.key not in record:
+            continue
+        value = record[column.key]
+        values[column.key] = _restore_timestamp(value) if isinstance(column.type, DateTime) else value
+    # A Core INSERT preserves explicit NULLs, including unlimited task budgets with ORM defaults.
+    await db.execute(model.__table__.insert().values(**values))
+    return row_id, True
+
+
+async def _owned_import_project(db: AsyncSession, project_id: str, owner_id: str) -> Project:
+    project = await db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=400, detail="找不到 Agent 任务所属的项目")
+    if project.owner_id != owner_id:
+        raise HTTPException(status_code=403, detail="无权向此项目导入 Agent 数据")
+    return project
+
+
+async def _import_agent_records(db: AsyncSession, data: dict, project_ids: dict, owner_id: str) -> dict:
+    for section, parent in (("agent_tasks", "project_id"), ("agent_findings", "task_id")):
+        rows = data.get(section, [])
+        if not isinstance(rows, list) or any(
+            not isinstance(row, dict) or not is_valid_project_id(row.get(parent)) for row in rows
+        ):
+            raise HTTPException(status_code=400, detail=f"无效的备份记录 {section}")
+
+    counts = {"agent_tasks": 0, "agent_findings": 0}
+    task_ids = {}
+    for record in data.get("agent_tasks", []):
+        project_id = record["project_id"]
+        project = await _owned_import_project(db, project_ids.get(project_id, project_id), owner_id)
+        task_id, inserted = await _restore_agent_row(
+            db, AgentTask, record, "project_id", project.id, created_by=owner_id,
+        )
+        original_id = record.get("id")
+        if original_id is not None and task_ids.setdefault(original_id, task_id) != task_id:
+            raise HTTPException(status_code=400, detail="备份中的 Agent 任务 ID 重复")
+        counts["agent_tasks"] += inserted
+
+    for record in data.get("agent_findings", []):
+        original_id = record["task_id"]
+        task_id = task_ids.get(original_id)
+        if task_id is None:
+            task = await db.get(AgentTask, original_id)
+            if task is None:
+                raise HTTPException(status_code=400, detail="找不到 Agent 发现所属的任务")
+            await _owned_import_project(db, task.project_id, owner_id)
+            task_id = task_ids[original_id] = task.id
+
+        links = {}
+        for field, model in (("slice_id", AuditSlice), ("signal_id", AuditSastSignal)):
+            if record.get(field) is not None:
+                target = await db.get(model, record[field])
+                if target is not None:
+                    if target.task_id != task_id:
+                        raise HTTPException(status_code=403, detail="无权关联其他任务的数据")
+                    links[field] = target.id
+        _, inserted = await _restore_agent_row(db, AgentFinding, record, "task_id", task_id, **links)
+        counts["agent_findings"] += inserted
+    return counts
+
+
 @router.get("/export", response_model=DatabaseExportResponse)
 async def export_database(
     db: AsyncSession = Depends(get_db),
@@ -50,9 +157,10 @@ async def export_database(
         projects_result = await db.execute(
             select(Project)
             .where(Project.owner_id == current_user.id)
-            .options(selectinload(Project.tasks))
+            .options(selectinload(Project.agent_tasks).selectinload(AgentTask.findings))
         )
         projects = projects_result.scalars().all()
+        agent_tasks = [task for project in projects for task in project.agent_tasks]
         
         # 2. 获取用户的所有任务
         tasks_result = await db.execute(
@@ -96,7 +204,7 @@ async def export_database(
         
         # 7. 构建导出数据
         export_data = {
-            "version": "1.0.0",
+            "version": "2.0",
             "export_date": datetime.now(timezone.utc).isoformat(),
             "user": {
                 "id": current_user.id,
@@ -158,10 +266,13 @@ async def export_database(
                 }
                 for i in issues
             ],
+            "agent_tasks": [_export_agent_row(task) for task in agent_tasks],
+            "agent_findings": [_export_agent_row(finding) for task in agent_tasks for finding in task.findings],
             "instant_analyses": [
                 {
                     "id": a.id,
                     "language": a.language,
+                    "analysis_result": json.loads(a.analysis_result) if a.analysis_result else {},
                     "issues_count": a.issues_count,
                     "quality_score": a.quality_score,
                     "analysis_time": a.analysis_time,
@@ -211,10 +322,12 @@ async def import_database(
         content = await file.read()
         import_data = json.loads(content.decode('utf-8'))
         
-        if not isinstance(import_data, dict) or "data" not in import_data:
+        if not isinstance(import_data, dict) or not isinstance(import_data.get("data"), dict):
             raise HTTPException(status_code=400, detail="无效的导入文件格式")
         
         data = import_data["data"]
+        if data.get("version", "1.0") not in ("1.0", "1.0.0", "2.0"):
+            raise HTTPException(status_code=400, detail="不支持的备份版本")
         
         # 验证用户ID（只能导入自己的数据）
         if data.get("user", {}).get("id") != current_user.id:
@@ -238,9 +351,17 @@ async def import_database(
                     raise HTTPException(status_code=400, detail="无效的项目 ID")
                 project_id = remapped_ids.get(original_id, original_id)
                 existing = await db.get(Project, project_id) if project_id is not None else None
+                if project_id and (
+                    (existing is None and zip_id_aliases_existing_files(project_id))
+                    or (data.get("version") == "2.0" and existing is not None and existing.owner_id != current_user.id)
+                ):
+                    project_id = _remapped_backup_id("projects", current_user.id, original_id)
+                    remapped_ids[original_id] = project_id
+                    existing = await db.get(Project, project_id)
+                    if ((existing is not None and existing.owner_id != current_user.id)
+                            or (existing is None and zip_id_aliases_existing_files(project_id))):
+                        raise HTTPException(status_code=409, detail="导入项目 ID 冲突")
                 if not existing:
-                    if project_id and zip_id_aliases_existing_files(project_id):
-                        project_id = remapped_ids[original_id] = str(uuid4())
                     project = Project(
                         id=project_id,
                         name=p_data.get("name"),
@@ -251,6 +372,8 @@ async def import_database(
                         default_branch=p_data.get("default_branch"),
                         programming_languages=json.dumps(p_data.get("programming_languages", [])),
                         owner_id=current_user.id,
+                        created_at=_restore_timestamp(p_data.get("created_at")),
+                        updated_at=_restore_timestamp(p_data.get("updated_at")),
                         is_active=p_data.get("is_active", True) if "is_active" in p_data else (p_data.get("status") != "inactive" if "status" in p_data else True),
                     )
                     db.add(project)
@@ -322,6 +445,8 @@ async def import_database(
         
         await db.flush()
         
+        imported_count.update(await _import_agent_records(db, data, remapped_ids, current_user.id))
+
         # 4. 导入即时分析
         if "instant_analyses" in data:
             for a_data in data["instant_analyses"]:
@@ -336,6 +461,7 @@ async def import_database(
                         issues_count=a_data.get("issues_count", 0),
                         quality_score=a_data.get("quality_score", 0.0),
                         analysis_time=a_data.get("analysis_time", 0.0),
+                        created_at=_restore_timestamp(a_data.get("created_at")),
                     )
                     db.add(analysis)
                     imported_count["analyses"] += 1
@@ -350,28 +476,27 @@ async def import_database(
             )
             config = config_result.scalar_one_or_none()
             
-            incoming_other = protect_embedding_key(data["user_config"].get("other_config", {}))
             if not config:
-                config = UserConfig(
-                    user_id=current_user.id,
-                    llm_config=json.dumps(data["user_config"].get("llm_config", {})),
-                    other_config=json.dumps(incoming_other),
-                )
+                config = UserConfig(user_id=current_user.id)
                 db.add(config)
-            else:
-                # 合并配置
-                existing_llm = json.loads(config.llm_config) if config.llm_config else {}
-                existing_other = json.loads(config.other_config) if config.other_config else {}
-                existing_llm.update(data["user_config"].get("llm_config", {}))
-                saved = existing_other.get("embedding_config") or {}
-                incoming = incoming_other.get("embedding_config")
-                if (isinstance(incoming, dict) and "api_key" not in incoming
-                        and incoming.get("provider") == saved.get("provider")
-                        and incoming.get("base_url") == saved.get("base_url") and saved.get("api_key")):
-                    incoming["api_key"] = saved["api_key"]
-                existing_other.update(incoming_other)
-                config.llm_config = json.dumps(existing_llm)
-                config.other_config = json.dumps(existing_other)
+            existing_llm = json.loads(config.llm_config or "{}")
+            existing_other = json.loads(config.other_config or "{}")
+            incoming_llm = data["user_config"].get("llm_config", {})
+            incoming_other = data["user_config"].get("other_config", {})
+            if not isinstance(incoming_llm, dict) or not isinstance(incoming_other, dict):
+                raise HTTPException(status_code=400, detail="备份中的用户配置无效")
+            existing_llm.update(incoming_llm)
+            saved = existing_other.get("embedding_config") or {}
+            incoming = incoming_other.get("embedding_config")
+            if (isinstance(incoming, dict) and "api_key" not in incoming
+                    and incoming.get("provider") == saved.get("provider")
+                    and incoming.get("base_url") == saved.get("base_url") and saved.get("api_key")):
+                incoming["api_key"] = saved["api_key"]
+            existing_other.update(incoming_other)
+            config.llm_config = json.dumps(encrypt_config(existing_llm, SENSITIVE_LLM_FIELDS, accept_encrypted=True))
+            config.other_config = json.dumps(encrypt_config(
+                protect_embedding_key(existing_other), SENSITIVE_OTHER_FIELDS, accept_encrypted=True,
+            ))
             
             imported_count["config"] = 1
         
@@ -387,6 +512,9 @@ async def import_database(
     except json.JSONDecodeError:
         await db.rollback()
         raise HTTPException(status_code=400, detail="无效的 JSON 文件格式")
+    except InvalidToken:
+        await db.rollback()
+        raise HTTPException(status_code=400, detail="无法解密备份中的凭据，请检查加密密钥") from None
     except HTTPException:
         await db.rollback()
         raise

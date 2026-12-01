@@ -14,8 +14,10 @@ from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.api.v1.endpoints.tasks import (
+    get_task_stats,
     list_tasks,
     read_task,
     cancel_task,
@@ -23,6 +25,10 @@ from app.api.v1.endpoints.tasks import (
     update_issue,
     IssueUpdateSchema,
 )
+from app.db.base import Base
+from app.models.audit import AuditIssue, AuditTask
+from app.models.project import Project
+from app.models.user import User
 
 
 # ---------------------------------------------------------------------------
@@ -186,6 +192,41 @@ class TestListTasks:
         result = await list_tasks(db=db, current_user=user)
 
         assert result == []
+
+
+# ===================================================================
+# get_task_stats
+# ===================================================================
+
+@pytest.mark.asyncio
+async def test_issue_counts_group_only_readable_tasks():
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all, tables=[
+                User.__table__, Project.__table__, AuditTask.__table__, AuditIssue.__table__,
+            ])
+        async with async_sessionmaker(engine)() as db:
+            owner = User(id=USER_ID, email="owner@example.org", hashed_password="unused")
+            other = User(id=OTHER_USER_ID, email="other@example.org", hashed_password="unused")
+            db.add_all([owner, other])
+            db.add_all([Project(id="mine", name="Mine", owner_id=USER_ID),
+                        Project(id="other", name="Other", owner_id=OTHER_USER_ID)])
+            for task_id, project, creator in [
+                ("a", "mine", USER_ID), ("b", "mine", USER_ID),
+                ("c", "mine", OTHER_USER_ID), ("d", "other", USER_ID),
+            ]:
+                db.add(AuditTask(id=task_id, project_id=project, created_by=creator, task_type="repository"))
+            for task_id, issue_type in [
+                ("a", "bug"), ("b", "bug"), ("a", "custom"), ("c", "private"), ("d", "private"),
+            ]:
+                db.add(AuditIssue(task_id=task_id, file_path="app.py", issue_type=issue_type, severity="low"))
+            await db.flush()
+
+            assert (await get_task_stats(db, owner)).issues_by_type == {"bug": 2, "custom": 1}
+            assert (await get_task_stats(db, other)).issues_by_type == {}
+    finally:
+        await engine.dispose()
 
 
 # ===================================================================

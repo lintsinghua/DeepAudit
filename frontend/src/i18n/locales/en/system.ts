@@ -23,7 +23,7 @@ export default {
   "category_local": "Local",
   "changesToBuiltInDemoDataAreTemporary": "Changes to built-in demo data are temporary.",
   "checkDatabaseConnectivityAndBasicOperations": "Check database connectivity and basic operations",
-  "chinese": "🇨🇳 Chinese",
+  "chinese": "Chinese (ZH)",
   "clearData": "Clear data",
   "clearDatabaseConfirmation": "Permanently delete your projects, file-by-file audit tasks and issues, instant analyses, and settings? Deleting a project also permanently deletes all Agent Audit tasks and findings in that project. This action cannot be undone.",
   "clearKnownHosts": "Clear known_hosts",

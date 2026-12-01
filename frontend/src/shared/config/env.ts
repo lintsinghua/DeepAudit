@@ -6,13 +6,15 @@
  * 这里只保留前端应用本身需要的配置。
  */
 
+import { apiBaseUrl } from "./runtimeConfig";
+
 // ==================== 应用配置 ====================
 export const env = {
   // 应用ID
   APP_ID: import.meta.env.VITE_APP_ID || 'deepaudit',
   
   // API 基础URL
-  API_BASE_URL: import.meta.env.VITE_API_BASE_URL || '/api/v1',
+  get API_BASE_URL() { return apiBaseUrl; },
   
   // ==================== 开发环境标识 ====================
   isDev: import.meta.env.DEV,

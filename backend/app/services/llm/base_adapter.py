@@ -7,7 +7,10 @@ from abc import ABC, abstractmethod
 from typing import Dict, Any, Optional
 import httpx
 
-from .types import LLMConfig, LLMRequest, LLMResponse, LLMProvider, LLMError, is_allowlisted_endpoint, resolve_public_endpoint
+from .types import (
+    FatalLLMError, LLMConfig, LLMRequest, LLMResponse, LLMProvider, LLMError,
+    is_allowlisted_endpoint, llm_error_status, resolve_public_endpoint, sanitized_llm_detail,
+)
 
 
 async def _reject_redirect(response):
@@ -31,7 +34,10 @@ def model_http_client(base_url: Optional[str], timeout) -> httpx.AsyncClient:
             raise ValueError("模型请求地址与配置不匹配")
         host = url.raw_host.decode("ascii")
         port = url.port or (443 if url.scheme == "https" else 80)
-        addresses = await asyncio.to_thread(resolve_public_endpoint, host, port)
+        # HTTPX's connect timeout starts after request hooks. Bound DNS here as
+        # well; streaming callers also carry their absolute first-token deadline.
+        async with asyncio.timeout(request.extensions.get("timeout", {}).get("connect")):
+            addresses = await asyncio.to_thread(resolve_public_endpoint, host, port)
         request.extensions["sni_hostname"] = host
         request.url = url.copy_with(host=addresses[0])
 
@@ -94,12 +100,16 @@ class BaseLLMAdapter(ABC):
             context: 错误上下文描述
             api_response: API 服务器返回的原始响应信息
         """
+        if isinstance(error, FatalLLMError):
+            raise error
         message = str(error)
-        status_code = getattr(error, 'status_code', None)
+        status_code = llm_error_status(error, api_response=api_response)
 
         # 如果错误本身已经有 api_response，优先使用
         if api_response is None:
             api_response = getattr(error, 'api_response', None)
+        if status_code in (401, 402, 403):
+            api_response = sanitized_llm_detail(api_response or message, self.config.api_key, *self.config.custom_headers.values())
 
         # 针对不同错误类型提供更详细的信息
         if "超时" in message or "timeout" in message.lower():
@@ -107,9 +117,8 @@ class BaseLLMAdapter(ABC):
                      f"1. 检查网络连接是否正常\n" \
                      f"2. 尝试增加超时时间\n" \
                      f"3. 验证API端点是否正确"
-        elif any(keyword in message for keyword in ["余额不足", "资源包", "充值", "quota", "insufficient", "balance"]):
+        elif status_code == 402:
             message = f"账户余额不足或配额已用尽，请充值后重试"
-            status_code = status_code or 402
         elif status_code == 401 or status_code == 403:
             message = f"API认证失败。建议：\n" \
                      f"1. 检查API Key是否正确配置\n" \
@@ -145,6 +154,9 @@ class BaseLLMAdapter(ABC):
                 return await fn()
             except Exception as error:
                 last_error = error
+                fatal = FatalLLMError.from_provider(error, self.config)
+                if fatal is not None:
+                    raise fatal from None
                 status_code = getattr(error, 'status_code', None)
                 
                 # 如果是4xx错误（客户端错误），不重试

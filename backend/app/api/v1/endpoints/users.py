@@ -1,3 +1,4 @@
+import asyncio
 from typing import Any, List, Optional
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.encoders import jsonable_encoder
@@ -12,6 +13,17 @@ from app.models.user import User
 from app.schemas.user import User as UserSchema, UserCreate, UserUpdate, UserListResponse
 
 router = APIRouter()
+
+
+async def _apply_user_update(user: User, update_data: dict) -> None:
+    password = update_data.pop("password", None)
+    if password:
+        user.hashed_password = await asyncio.to_thread(security.get_password_hash, password)
+        # Increment in the same UPDATE as the hash, even for overlapping resets.
+        user.token_version = User.token_version + 1
+    for field, value in update_data.items():
+        setattr(user, field, value)
+
 
 @router.get("/", response_model=UserListResponse)
 async def read_users(
@@ -85,7 +97,7 @@ async def create_user(
     
     db_user = User(
         email=user_in.email,
-        hashed_password=security.get_password_hash(user_in.password),
+        hashed_password=await asyncio.to_thread(security.get_password_hash, user_in.password),
         full_name=user_in.full_name,
         phone=user_in.phone,
         role=user_in.role,
@@ -123,13 +135,7 @@ async def update_user_me(
     update_data.pop('is_superuser', None)
     update_data.pop('is_active', None)
     
-    # 如果更新密码
-    if 'password' in update_data and update_data['password']:
-        update_data['hashed_password'] = security.get_password_hash(update_data['password'])
-    update_data.pop('password', None)
-    
-    for field, value in update_data.items():
-        setattr(current_user, field, value)
+    await _apply_user_update(current_user, update_data)
     
     await db.commit()
     await db.refresh(current_user)
@@ -170,13 +176,7 @@ async def update_user(
     
     update_data = user_in.model_dump(exclude_unset=True)
     
-    # 如果更新密码
-    if 'password' in update_data and update_data['password']:
-        update_data['hashed_password'] = security.get_password_hash(update_data['password'])
-    update_data.pop('password', None)
-    
-    for field, value in update_data.items():
-        setattr(user, field, value)
+    await _apply_user_update(user, update_data)
     
     await db.commit()
     await db.refresh(user)

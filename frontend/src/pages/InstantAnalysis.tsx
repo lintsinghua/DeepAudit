@@ -342,10 +342,10 @@ public class Example {
       <div className="flex items-start justify-between mb-3 pb-3 border-b border-border">
         <div className="flex items-start space-x-3">
           <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${
-            issue.severity === 'critical' ? 'bg-rose-500/20 text-rose-400' :
-            issue.severity === 'high' ? 'bg-orange-500/20 text-orange-400' :
-            issue.severity === 'medium' ? 'bg-amber-500/20 text-amber-400' :
-            'bg-sky-500/20 text-sky-400'
+            issue.severity === 'critical' ? 'bg-rose-500/20 text-rose-700 dark:text-rose-400' :
+            issue.severity === 'high' ? 'bg-orange-500/20 text-orange-700 dark:text-orange-400' :
+            issue.severity === 'medium' ? 'bg-amber-500/20 text-amber-700 dark:text-amber-400' :
+            'bg-sky-500/20 text-sky-700 dark:text-sky-400'
           }`}>
             {getTypeIcon(issue.type)}
           </div>
@@ -487,7 +487,7 @@ public class Example {
                   variant="outline"
                   onClick={clearAllHistory}
                   size="sm"
-                  className="cyber-btn bg-rose-500/10 text-rose-400 border-rose-500/30 hover:bg-rose-500/20 h-8"
+                  className="cyber-btn bg-rose-500/10 text-rose-700 dark:text-rose-400 border-rose-500/30 hover:bg-rose-500/20 hover:text-rose-800 dark:hover:text-rose-300 h-8"
                 >
                   {translate("audit:clearAll")}
                 </Button>
@@ -544,7 +544,7 @@ public class Example {
                             variant="ghost"
                             size="sm"
                             onClick={(e) => deleteHistoryRecord(e, record.id)}
-                            className="h-6 w-6 p-0 hover:bg-rose-500/10 hover:text-rose-400"
+                            className="h-6 w-6 p-0 hover:bg-rose-500/10 hover:text-rose-700 dark:hover:text-rose-400"
                           >
                             <X className="w-3 h-3" />
                           </Button>
@@ -617,7 +617,7 @@ public class Example {
               <Select value={selectedPromptTemplateId} onValueChange={setSelectedPromptTemplateId}>
                 <SelectTrigger className="cyber-input h-10">
                   <div className="flex items-center gap-2">
-                    <MessageSquare className="w-4 h-4 text-violet-400" />
+                    <MessageSquare className="w-4 h-4 text-violet-700 dark:text-violet-400" />
                     <SelectValue placeholder={translate("audit:selectPromptTemplate")} />
                   </div>
                 </SelectTrigger>
@@ -676,7 +676,7 @@ public class Example {
               placeholder={translate("audit:pasteCodeOrUploadAFile")}
               value={code}
               onChange={(e) => setCode(e.target.value)}
-              className="min-h-[300px] font-mono text-sm cyber-bg-elevated text-emerald-400 border border-border p-4 focus:ring-0 focus:border-primary/50 placeholder:text-muted-foreground"
+              className="min-h-[300px] font-mono text-sm cyber-bg-elevated text-slate-900 dark:text-emerald-400 border border-border p-4 focus:ring-0 focus:border-primary/50 placeholder:text-muted-foreground"
               disabled={analyzing}
             />
             <div className="text-xs text-muted-foreground mt-1 font-mono text-right">
@@ -711,7 +711,7 @@ public class Example {
           {/* Results Overview */}
           <div className="cyber-card p-0">
             <div className="cyber-card-header">
-              <CheckCircle className="w-5 h-5 text-emerald-400" />
+              <CheckCircle className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
               <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">{translate("common:analysisResults")}</h3>
               <div className="ml-auto flex items-center gap-2">
                 <Badge className="cyber-badge-muted">
@@ -744,36 +744,36 @@ public class Example {
                 </div>
 
                 <div className="cyber-card p-4 text-center">
-                  <div className="stat-icon mx-auto mb-3 text-rose-400">
+                  <div className="stat-icon mx-auto mb-3 text-rose-600 dark:text-rose-400">
                     <AlertTriangle className="w-6 h-6" />
                   </div>
-                  <div className="stat-value text-rose-400 mb-1">
+                  <div className="stat-value text-rose-600 dark:text-rose-400 mb-1">
                     {(result.summary?.critical_issues ?? 0) + (result.summary?.high_issues ?? 0)}
                   </div>
                   <p className="stat-label mb-1">{translate("audit:criticalIssueCount")}</p>
-                  <div className="text-xs text-rose-400 uppercase">{translate("audit:immediateAttentionRequired")}</div>
+                  <div className="text-xs text-rose-600 dark:text-rose-400 uppercase">{translate("audit:immediateAttentionRequired")}</div>
                 </div>
 
                 <div className="cyber-card p-4 text-center">
-                  <div className="stat-icon mx-auto mb-3 text-amber-400">
+                  <div className="stat-icon mx-auto mb-3 text-amber-600 dark:text-amber-400">
                     <Info className="w-6 h-6" />
                   </div>
-                  <div className="stat-value text-amber-400 mb-1">
+                  <div className="stat-value text-amber-600 dark:text-amber-400 mb-1">
                     {(result.summary?.medium_issues ?? 0) + (result.summary?.low_issues ?? 0)}
                   </div>
                   <p className="stat-label mb-1">{translate("audit:otherIssues")}</p>
-                  <div className="text-xs text-amber-400 uppercase">{translate("audit:improvementsSuggested")}</div>
+                  <div className="text-xs text-amber-600 dark:text-amber-400 uppercase">{translate("audit:improvementsSuggested")}</div>
                 </div>
 
                 <div className="cyber-card p-4 text-center">
-                  <div className="stat-icon mx-auto mb-3 text-emerald-400">
+                  <div className="stat-icon mx-auto mb-3 text-emerald-600 dark:text-emerald-400">
                     <FileText className="w-6 h-6" />
                   </div>
-                  <div className="stat-value text-emerald-400 mb-1">
+                  <div className="stat-value text-emerald-600 dark:text-emerald-400 mb-1">
                     {result.issues.length}
                   </div>
                   <p className="stat-label mb-1">{translate("audit:totalIssues")}</p>
-                  <div className="text-xs text-emerald-400 uppercase">{translate("audit:allIdentified")}</div>
+                  <div className="text-xs text-emerald-600 dark:text-emerald-400 uppercase">{translate("audit:allIdentified")}</div>
                 </div>
               </div>
 
@@ -804,14 +804,14 @@ public class Example {
           {/* Issues Detail */}
           <div className="cyber-card p-0">
             <div className="cyber-card-header">
-              <Shield className="w-5 h-5 text-amber-400" />
+              <Shield className="w-5 h-5 text-amber-600 dark:text-amber-400" />
               <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">{translate("audit:issuesHeading")}{result.issues.length})</h3>
             </div>
             <div className="p-6">
               {result.issues.length > 0 ? (
                 <Tabs defaultValue="all" className="w-full">
                   <TabsList className="grid w-full grid-cols-4 bg-muted border border-border p-1 h-auto gap-1 rounded mb-6">
-                    <TabsTrigger value="all" className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
+                    <TabsTrigger value="all" className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
                       {translate("audit:allIssuesTab")}{result.issues.length})
                     </TabsTrigger>
                     <TabsTrigger value="critical" className="data-[state=active]:bg-rose-500 data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
@@ -835,7 +835,7 @@ public class Example {
                         result.issues.filter(issue => issue.severity === severity).map((issue, index) => renderIssue(issue, index))
                       ) : (
                         <div className="cyber-card p-12 text-center border-dashed">
-                          <CheckCircle className="w-16 h-16 text-emerald-400 mx-auto mb-4" />
+                          <CheckCircle className="w-16 h-16 text-emerald-600 dark:text-emerald-400 mx-auto mb-4" />
                           <h3 className="text-lg font-bold text-foreground uppercase mb-2">
                             {translate(severity === "critical" ? "audit:noCriticalFindings" : severity === "high" ? "audit:noHighPriorityFindings" : "audit:noMediumPriorityFindings")}
                           </h3>

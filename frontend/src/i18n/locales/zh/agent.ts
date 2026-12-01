@@ -126,6 +126,7 @@ export default {
   "linkedFindingHasNotLoaded": "关联发现尚未载入",
   "linkedSignals": "条关联信号",
   "liveTrace": "实时执行流",
+  "olderTraceRecordsOmitted": "已省略 {{count}} 条较早的执行记录",
   "loadEarlierRecords": "加载更早的记录",
   "loadingExecutionTrace": "加载执行记录",
   "loadingProjects": "正在加载项目…",

@@ -56,10 +56,12 @@ export default function Projects() {
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
   const [showCreateDialog, setShowCreateDialog] = useState(false);
+  const [createTab, setCreateTab] = useState<"repository" | "upload">("repository");
   const [showCreateTaskDialog, setShowCreateTaskDialog] = useState(false);
   const [selectedProjectForTask, setSelectedProjectForTask] = useState<string>("");
   const [showTerminal, setShowTerminal] = useState(false);
   const [currentTaskId, setCurrentTaskId] = useState<string | null>(null);
+  const currentTaskType = projects.find(project => project.id === selectedProjectForTask)?.source_type === "zip" ? "zip" : "repository";
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -135,6 +137,11 @@ export default function Projects() {
   const handleFastScanStarted = (taskId: string) => {
     setCurrentTaskId(taskId);
     setShowTerminal(true);
+  };
+
+  const handleCreateDialogOpenChange = (open: boolean) => {
+    if (open) setCreateTab("repository");
+    setShowCreateDialog(open);
   };
 
   const handleCreateProject = async () => {
@@ -420,7 +427,7 @@ export default function Projects() {
       <div className="absolute inset-0 cyber-grid-subtle pointer-events-none" />
 
       {/* 创建项目对话框 */}
-      <Dialog open={showCreateDialog} onOpenChange={setShowCreateDialog}>
+      <Dialog open={showCreateDialog} onOpenChange={handleCreateDialogOpenChange}>
         <DialogTrigger asChild className="hidden">
           <Button className="cyber-btn-primary">
             <Plus className="w-5 h-5 mr-2" />
@@ -447,26 +454,33 @@ export default function Projects() {
             </DialogTitle>
           </DialogHeader>
 
-          <div className="flex-1 overflow-y-auto p-6">
-            <Tabs defaultValue="repository" className="w-full">
+          <Tabs
+            value={createTab}
+            onValueChange={value => setCreateTab(value === "upload" ? "upload" : "repository")}
+            className="flex-1 min-h-0 gap-0"
+          >
+            <div className="shrink-0 px-6 pt-4">
               <TabsList className="flex w-full bg-muted border border-border p-1 h-auto gap-1 rounded">
                 <TabsTrigger
                   value="repository"
-                  className="flex-1 data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm"
+                  disabled={uploading}
+                  className="flex-1 data-[state=active]:bg-primary data-[state=active]:text-primary-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm"
                 >
                   <GitBranch className="w-4 h-4 mr-2" />
                   {translate("projects:gitRepository")}
                 </TabsTrigger>
                 <TabsTrigger
                   value="upload"
-                  className="flex-1 data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm"
+                  className="flex-1 data-[state=active]:bg-primary data-[state=active]:text-primary-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm"
                 >
                   <Upload className="w-4 h-4 mr-2" />
                   {translate("projects:uploadSource")}
                 </TabsTrigger>
               </TabsList>
+            </div>
 
-              <TabsContent value="repository" className="flex flex-col gap-5 mt-5">
+            <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5">
+              <TabsContent value="repository" className="data-[state=active]:flex flex-col gap-5">
                 <div className="grid grid-cols-2 gap-5">
                   <div className="space-y-1.5">
                     <Label htmlFor="name" className="font-mono font-bold uppercase text-xs text-muted-foreground">{translate("projects:projectName")}</Label>
@@ -578,18 +592,9 @@ export default function Projects() {
                     ))}
                   </div>
                 </div>
-
-                <div className="flex justify-end space-x-4 pt-4 border-t border-border">
-                  <Button variant="outline" onClick={() => setShowCreateDialog(false)} className="cyber-btn-outline">
-                    {translate("common:cancel")}
-                  </Button>
-                  <Button onClick={handleCreateProject} className="cyber-btn-primary">
-                    {translate("projects:createProject")}
-                  </Button>
-                </div>
               </TabsContent>
 
-              <TabsContent value="upload" className="flex flex-col gap-5 mt-5">
+              <TabsContent value="upload" className="data-[state=active]:flex flex-col gap-5">
                 <div className="space-y-1.5">
                   <Label htmlFor="upload-name" className="font-mono font-bold uppercase text-xs text-muted-foreground">{translate("projects:projectName")}</Label>
                   <Input
@@ -696,7 +701,7 @@ export default function Projects() {
                         size="icon"
                         onClick={() => setSelectedFile(null)}
                         disabled={uploading}
-                        className="hover:bg-rose-500/10 hover:text-rose-400"
+                        className="hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400"
                       >
                         <Trash2 className="w-4 h-4" />
                       </Button>
@@ -715,10 +720,10 @@ export default function Projects() {
 
                   <div className="bg-amber-500/10 border border-amber-500/30 p-3 rounded">
                     <div className="flex items-start space-x-3">
-                      <AlertCircle className="w-4 h-4 text-amber-400 mt-0.5" />
-                      <div className="text-xs font-mono text-amber-300">
+                      <AlertCircle className="w-4 h-4 text-amber-700 dark:text-amber-400 mt-0.5" />
+                      <div className="text-xs font-mono text-amber-800 dark:text-amber-300">
                         <p className="font-bold mb-1 uppercase">{translate("projects:uploadChecklist")}</p>
-                        <ul className="space-y-0.5 list-disc list-inside text-amber-400/80">
+                        <ul className="space-y-0.5 list-disc list-inside text-amber-700 dark:text-amber-400/90">
                           <li>{translate("projects:includeTheCompleteProjectSource")}</li>
                           <li>{translate("projects:removeDependencyDirectoriesSuchAsNodeModules")}</li>
                           <li>{translate("projects:includeRequiredConfigurationFiles")}</li>
@@ -727,21 +732,21 @@ export default function Projects() {
                     </div>
                   </div>
                 </div>
-
-                <div className="flex justify-end space-x-4 pt-4 border-t border-border mt-auto">
-                  <Button variant="outline" onClick={() => setShowCreateDialog(false)} disabled={uploading} className="cyber-btn-outline">
-                    {translate("common:cancel")}
-                  </Button>
-                  <Button
-                    onClick={handleUploadAndCreate}
-                    className="cyber-btn-primary"
-                    disabled={!selectedFile || uploading}
-                  >
-                    {uploading ? translate("projects:uploading") : translate("projects:createProject")}
-                  </Button>
-                </div>
               </TabsContent>
-            </Tabs>
+            </div>
+          </Tabs>
+
+          <div className="sticky bottom-0 shrink-0 border-t border-border px-6 py-4 flex justify-end gap-3 cyber-bg-elevated">
+            <Button variant="outline" onClick={() => setShowCreateDialog(false)} disabled={uploading} className="cyber-btn-outline">
+              {translate("common:cancel")}
+            </Button>
+            <Button
+              onClick={createTab === "upload" ? handleUploadAndCreate : handleCreateProject}
+              disabled={uploading || (createTab === "upload" && !selectedFile)}
+              className="cyber-btn-primary"
+            >
+              {uploading ? translate("projects:uploading") : translate("projects:createProject")}
+            </Button>
           </div>
         </DialogContent>
       </Dialog>
@@ -767,7 +772,7 @@ export default function Projects() {
                 <p className="stat-label">{translate("common:activeProjects")}</p>
                 <p className="stat-value">{projects.filter(p => p.is_active).length}</p>
               </div>
-              <div className="stat-icon text-emerald-400">
+              <div className="stat-icon text-emerald-700 dark:text-emerald-400">
                 <Activity className="w-6 h-6" />
               </div>
             </div>
@@ -779,7 +784,7 @@ export default function Projects() {
                 <p className="stat-label">{translate("common:remoteRepository")}</p>
                 <p className="stat-value">{projects.filter(p => isRepositoryProject(p)).length}</p>
               </div>
-              <div className="stat-icon text-sky-400">
+              <div className="stat-icon text-sky-700 dark:text-sky-400">
                 <GitBranch className="w-6 h-6" />
               </div>
             </div>
@@ -791,7 +796,7 @@ export default function Projects() {
                 <p className="stat-label">{translate("common:zipUpload")}</p>
                 <p className="stat-value">{projects.filter(p => isZipProject(p)).length}</p>
               </div>
-              <div className="stat-icon text-amber-400">
+              <div className="stat-icon text-amber-700 dark:text-amber-400">
                 <Upload className="w-6 h-6" />
               </div>
             </div>
@@ -810,7 +815,7 @@ export default function Projects() {
             className="cyber-input !pl-10"
           />
         </div>
-        <Button className="cyber-btn-primary h-10" onClick={() => setShowCreateDialog(true)}>
+        <Button className="cyber-btn-primary h-10" onClick={() => handleCreateDialogOpenChange(true)}>
           <Plus className="w-4 h-4 mr-2" />
           {translate("projects:newProject")}
         </Button>
@@ -907,7 +912,7 @@ export default function Projects() {
                   <Button size="sm" variant="outline" className="cyber-btn-ghost h-8 px-0" onClick={() => handleEditClick(project)}>
                     <Edit className="w-3 h-3" />
                   </Button>
-                  <Button size="sm" variant="outline" className="cyber-btn-ghost h-8 px-0 hover:bg-rose-500/10 hover:text-rose-400 hover:border-rose-500/30" onClick={() => handleDeleteClick(project)}>
+                  <Button size="sm" variant="outline" className="cyber-btn-ghost h-8 px-0 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-500/30" onClick={() => handleDeleteClick(project)}>
                     <Trash2 className="w-3 h-3" />
                   </Button>
                 </div>
@@ -925,7 +930,7 @@ export default function Projects() {
                 {searchTerm ? translate("projects:adjustYourSearch") : translate("projects:initializeYourFirstProjectToGetStarted")}
               </p>
               {!searchTerm && (
-                <Button onClick={() => setShowCreateDialog(true)} className="cyber-btn-primary">
+                <Button onClick={() => handleCreateDialogOpenChange(true)} className="cyber-btn-primary">
                   <Plus className="w-4 h-4 mr-2" />
                   {translate("projects:initializeProject")}
                 </Button>
@@ -949,7 +954,7 @@ export default function Projects() {
         open={showTerminal}
         onOpenChange={setShowTerminal}
         taskId={currentTaskId}
-        taskType="repository"
+        taskType={currentTaskType}
       />
 
       {/* Edit Dialog */}
@@ -979,7 +984,7 @@ export default function Projects() {
             </DialogTitle>
           </DialogHeader>
 
-          <div className="flex-1 overflow-y-auto p-6 space-y-6">
+          <div className="flex-1 min-h-0 overflow-y-auto p-6 space-y-6">
             {/* 基本信息 */}
             <div className="space-y-4">
               <h3 className="font-mono font-bold uppercase text-sm text-muted-foreground border-b border-border pb-2">{translate("common:profileDetails")}</h3>
@@ -1082,15 +1087,15 @@ export default function Projects() {
                 {loadingEditZipInfo ? (
                   <div className="flex items-center space-x-3 p-4 bg-sky-500/10 border border-sky-500/30 rounded">
                     <div className="loading-spinner w-5 h-5"></div>
-                    <p className="text-sm text-sky-400 font-bold font-mono">{translate("projects:loadingZipDetails")}</p>
+                    <p className="text-sm text-sky-700 dark:text-sky-400 font-bold font-mono">{translate("projects:loadingZipDetails")}</p>
                   </div>
                 ) : editZipInfo?.has_file ? (
                   <div className="bg-emerald-500/10 border border-emerald-500/30 p-4 rounded">
                     <div className="flex items-start space-x-3">
-                      <FileText className="w-5 h-5 text-emerald-400 mt-0.5" />
+                      <FileText className="w-5 h-5 text-emerald-700 dark:text-emerald-400 mt-0.5" />
                       <div className="flex-1 text-sm font-mono">
-                        <p className="font-bold text-emerald-300 mb-1 uppercase">{translate("projects:storedZipFile")}</p>
-                        <p className="text-emerald-400/80 text-xs">
+                        <p className="font-bold text-emerald-800 dark:text-emerald-300 mb-1 uppercase">{translate("projects:storedZipFile")}</p>
+                        <p className="text-emerald-700 dark:text-emerald-400/90 text-xs">
                           {translate("projects:filename")} {editZipInfo.original_filename}
                           {editZipInfo.file_size && (
                             <> ({editZipInfo.file_size >= 1024 * 1024
@@ -1100,7 +1105,7 @@ export default function Projects() {
                           )}
                         </p>
                         {editZipInfo.uploaded_at && (
-                          <p className="text-emerald-500/60 text-xs mt-0.5">
+                          <p className="text-emerald-700 dark:text-emerald-400/90 text-xs mt-0.5">
                             {translate("projects:uploaded")} {new Date(editZipInfo.uploaded_at).toLocaleString(uiLocale())}
                           </p>
                         )}
@@ -1110,10 +1115,10 @@ export default function Projects() {
                 ) : (
                   <div className="bg-amber-500/10 border border-amber-500/30 p-4 rounded">
                     <div className="flex items-start space-x-3">
-                      <AlertCircle className="w-5 h-5 text-amber-400 mt-0.5" />
+                      <AlertCircle className="w-5 h-5 text-amber-700 dark:text-amber-400 mt-0.5" />
                       <div className="text-sm font-mono">
-                        <p className="font-bold text-amber-300 mb-1 uppercase">{translate("projects:noZipFileYet")}</p>
-                        <p className="text-amber-400/80 text-xs">
+                        <p className="font-bold text-amber-800 dark:text-amber-300 mb-1 uppercase">{translate("projects:noZipFileYet")}</p>
+                        <p className="text-amber-700 dark:text-amber-400/90 text-xs">
                           {translate("projects:uploadAZipFileToAuditThisProject")}
                         </p>
                       </div>
@@ -1149,8 +1154,8 @@ export default function Projects() {
                   {editZipFile ? (
                     <div className="flex items-center justify-between p-3 bg-sky-500/10 border border-sky-500/30 rounded">
                       <div className="flex items-center space-x-2">
-                        <FileText className="w-4 h-4 text-sky-400" />
-                        <span className="text-sm font-mono font-bold text-sky-300">{editZipFile.name}</span>
+                        <FileText className="w-4 h-4 text-sky-700 dark:text-sky-400" />
+                        <span className="text-sm font-mono font-bold text-sky-800 dark:text-sky-300">{editZipFile.name}</span>
                         <span className="text-xs text-muted-foreground">
                           ({(editZipFile.size / 1024 / 1024).toFixed(2)} MB)
                         </span>
@@ -1229,14 +1234,14 @@ export default function Projects() {
               <div className="w-3 h-3 rounded-full bg-yellow-500/80" />
               <div className="w-3 h-3 rounded-full bg-green-500/80" />
             </div>
-            <span className="ml-2 font-mono text-xs text-rose-400 tracking-wider">
+            <span className="ml-2 font-mono text-xs text-rose-600 dark:text-rose-400 tracking-wider">
               confirm_delete@deepaudit
             </span>
           </div>
 
           <AlertDialogHeader className="p-6">
             <AlertDialogTitle className="font-mono text-lg uppercase tracking-wider flex items-center gap-2 text-foreground">
-              <Trash2 className="w-5 h-5 text-rose-400" />
+              <Trash2 className="w-5 h-5 text-rose-600 dark:text-rose-400" />
               {translate("common:confirmDeletion")}
             </AlertDialogTitle>
             <AlertDialogDescription className="text-muted-foreground font-mono">
@@ -1246,12 +1251,12 @@ export default function Projects() {
 
           <div className="px-6 pb-6">
             <div className="bg-sky-500/10 border border-sky-500/30 p-4 rounded">
-              <p className="text-sky-300 font-bold mb-2 font-mono uppercase text-sm">{translate("projects:systemNotice")}</p>
-              <ul className="list-none text-sky-400/80 space-y-1 text-xs font-mono">
-                <li className="flex items-center gap-2"><span className="text-sky-400">&gt;</span> {translate("projects:projectMovesToTheRecycleBin")}</li>
-                <li className="flex items-center gap-2"><span className="text-sky-400">&gt;</span> {translate("projects:recoverable")}</li>
-                <li className="flex items-center gap-2"><span className="text-sky-400">&gt;</span> {translate("projects:auditDataIsRetained")}</li>
-                <li className="flex items-center gap-2"><span className="text-sky-400">&gt;</span> {translate("projects:deletePermanentlyFromTheRecycleBin")}</li>
+              <p className="text-sky-800 dark:text-sky-300 font-bold mb-2 font-mono uppercase text-sm">{translate("projects:systemNotice")}</p>
+              <ul className="list-none text-sky-700 dark:text-sky-400/90 space-y-1 text-xs font-mono">
+                <li className="flex items-center gap-2"><span className="text-sky-700 dark:text-sky-400">&gt;</span> {translate("projects:projectMovesToTheRecycleBin")}</li>
+                <li className="flex items-center gap-2"><span className="text-sky-700 dark:text-sky-400">&gt;</span> {translate("projects:recoverable")}</li>
+                <li className="flex items-center gap-2"><span className="text-sky-700 dark:text-sky-400">&gt;</span> {translate("projects:auditDataIsRetained")}</li>
+                <li className="flex items-center gap-2"><span className="text-sky-700 dark:text-sky-400">&gt;</span> {translate("projects:deletePermanentlyFromTheRecycleBin")}</li>
               </ul>
             </div>
           </div>

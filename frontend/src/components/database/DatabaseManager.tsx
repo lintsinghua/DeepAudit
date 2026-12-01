@@ -209,7 +209,7 @@ export function DatabaseManager() {
       {/* Health Check */}
       <div className="cyber-card p-0">
         <div className="cyber-card-header">
-          <Activity className="w-5 h-5 text-emerald-400" />
+          <Activity className="w-5 h-5 text-emerald-700 dark:text-emerald-400" />
           <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">{translate("system:databaseHealth")}</h3>
           <div className="ml-auto">
             <Button
@@ -233,11 +233,11 @@ export function DatabaseManager() {
             <div className="space-y-4">
               <div className="flex items-center gap-4 flex-wrap">
                 {health.status === 'healthy' ? (
-                  <CheckCircle2 className="h-5 w-5 text-emerald-400" />
+                  <CheckCircle2 className="h-5 w-5 text-emerald-700 dark:text-emerald-400" />
                 ) : health.status === 'warning' ? (
-                  <AlertTriangle className="h-5 w-5 text-amber-400" />
+                  <AlertTriangle className="h-5 w-5 text-amber-700 dark:text-amber-400" />
                 ) : (
-                  <AlertCircle className="h-5 w-5 text-rose-400" />
+                  <AlertCircle className="h-5 w-5 text-rose-700 dark:text-rose-400" />
                 )}
                 <div className="flex items-center gap-2">
                   <span className="font-bold uppercase text-sm text-muted-foreground">{translate("system:status")}</span>
@@ -245,7 +245,7 @@ export function DatabaseManager() {
                 </div>
                 <span className="text-sm text-muted-foreground">
                   {translate("system:databaseConnection")}
-                  <span className={health.database_connected ? 'text-emerald-400' : 'text-rose-400'}>
+                  <span className={health.database_connected ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}>
                     {health.database_connected ? translate("system:connectionHealthy") : translate("system:unhealthy")}
                   </span>
                   <span className="mx-2">|</span>
@@ -255,11 +255,11 @@ export function DatabaseManager() {
 
               {health.issues.length > 0 && (
                 <div className="bg-rose-500/10 border border-rose-500/30 p-4 rounded-lg">
-                  <p className="font-bold text-rose-400 uppercase text-sm mb-2 flex items-center gap-2">
+                  <p className="font-bold text-rose-700 dark:text-rose-400 uppercase text-sm mb-2 flex items-center gap-2">
                     <AlertCircle className="w-4 h-4" />
                     {translate("system:issuesFound")}
                   </p>
-                  <ul className="list-disc list-inside space-y-1 text-sm text-rose-300/80">
+                  <ul className="list-disc list-inside space-y-1 text-sm text-rose-700 dark:text-rose-300/90">
                     {health.issues.map((issue, index) => (
                       <li key={index}>{issue}</li>
                     ))}
@@ -269,11 +269,11 @@ export function DatabaseManager() {
 
               {health.warnings.length > 0 && (
                 <div className="bg-amber-500/10 border border-amber-500/30 p-4 rounded-lg">
-                  <p className="font-bold text-amber-400 uppercase text-sm mb-2 flex items-center gap-2">
+                  <p className="font-bold text-amber-700 dark:text-amber-400 uppercase text-sm mb-2 flex items-center gap-2">
                     <AlertTriangle className="w-4 h-4" />
                     {translate("system:warnings")}
                   </p>
-                  <ul className="list-disc list-inside space-y-1 text-sm text-amber-300/80">
+                  <ul className="list-disc list-inside space-y-1 text-sm text-amber-800 dark:text-amber-300/90">
                     {health.warnings.map((warning, index) => (
                       <li key={index}>{warning}</li>
                     ))}
@@ -283,8 +283,8 @@ export function DatabaseManager() {
             </div>
           ) : (
             <div className="bg-sky-500/10 border border-sky-500/30 p-4 flex items-start gap-3 rounded-lg">
-              <Info className="h-5 w-5 text-sky-400 mt-0.5" />
-              <p className="text-sm text-sky-300/80">{translate("system:couldNotLoadHealthStatus")}</p>
+              <Info className="h-5 w-5 text-sky-700 dark:text-sky-400 mt-0.5" />
+              <p className="text-sm text-sky-700 dark:text-sky-300/90">{translate("system:couldNotLoadHealthStatus")}</p>
             </div>
           )}
         </div>
@@ -293,7 +293,7 @@ export function DatabaseManager() {
       {/* Detailed Stats */}
       <div className="cyber-card p-0">
         <div className="cyber-card-header">
-          <Database className="w-5 h-5 text-violet-400" />
+          <Database className="w-5 h-5 text-violet-700 dark:text-violet-400" />
           <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">{translate("system:databaseStatistics")}</h3>
           <div className="ml-auto">
             <Button
@@ -318,28 +318,28 @@ export function DatabaseManager() {
               <div className="cyber-card p-4">
                 <p className="stat-label">{translate("common:project")}</p>
                 <p className="stat-value text-primary">{stats.total_projects}</p>
-                <p className="text-xs text-emerald-400 mt-1">{translate("common:active")} {stats.active_projects}</p>
+                <p className="text-xs text-emerald-700 dark:text-emerald-400 mt-1">{translate("common:active")} {stats.active_projects}</p>
               </div>
               <div className="cyber-card p-4">
                 <p className="stat-label">{translate("system:taskRecords")}</p>
-                <p className="stat-value text-emerald-400">{stats.total_tasks}</p>
+                <p className="stat-value text-emerald-700 dark:text-emerald-400">{stats.total_tasks}</p>
                 <p className="text-xs text-muted-foreground mt-1">{translate("system:completed")} {stats.completed_tasks} {translate("system:inProgress")} {stats.running_tasks}</p>
               </div>
               <div className="cyber-card p-4">
                 <p className="stat-label">{translate("common:issues")}</p>
-                <p className="stat-value text-amber-400">{stats.total_issues}</p>
+                <p className="stat-value text-amber-700 dark:text-amber-400">{stats.total_issues}</p>
                 <p className="text-xs text-muted-foreground mt-1">{translate("system:open")} {stats.open_issues} {translate("system:resolved")} {stats.resolved_issues}</p>
               </div>
               <div className="cyber-card p-4">
                 <p className="stat-label">{translate("system:analysisRecords")}</p>
-                <p className="stat-value text-violet-400">{stats.total_analyses}</p>
+                <p className="stat-value text-violet-700 dark:text-violet-400">{stats.total_analyses}</p>
                 <p className="text-xs text-muted-foreground mt-1">{translate("common:instantAnalysis")}</p>
               </div>
             </div>
           ) : (
             <div className="bg-sky-500/10 border border-sky-500/30 p-4 flex items-start gap-3 rounded-lg">
-              <Info className="h-5 w-5 text-sky-400 mt-0.5" />
-              <p className="text-sm text-sky-300/80">{translate("system:couldNotLoadStatistics")}</p>
+              <Info className="h-5 w-5 text-sky-700 dark:text-sky-400 mt-0.5" />
+              <p className="text-sm text-sky-700 dark:text-sky-300/90">{translate("system:couldNotLoadStatistics")}</p>
             </div>
           )}
         </div>
@@ -359,11 +359,11 @@ export function DatabaseManager() {
                 : 'bg-rose-500/10 border border-rose-500/30'
             }`}>
               {message.type === 'success' ? (
-                <CheckCircle2 className="h-5 w-5 text-emerald-400 mt-0.5" />
+                <CheckCircle2 className="h-5 w-5 text-emerald-700 dark:text-emerald-400 mt-0.5" />
               ) : (
-                <AlertCircle className="h-5 w-5 text-rose-400 mt-0.5" />
+                <AlertCircle className="h-5 w-5 text-rose-700 dark:text-rose-400 mt-0.5" />
               )}
-              <p className={`text-sm font-mono ${message.type === 'success' ? 'text-emerald-300/80' : 'text-rose-300/80'}`}>
+              <p className={`text-sm font-mono ${message.type === 'success' ? 'text-emerald-700 dark:text-emerald-300/90' : 'text-rose-700 dark:text-rose-300/90'}`}>
                 {message.text}
               </p>
             </div>
@@ -372,7 +372,7 @@ export function DatabaseManager() {
           <div className="grid gap-6 md:grid-cols-3">
             <div className="space-y-3">
               <h4 className="text-sm font-bold uppercase text-foreground flex items-center gap-2">
-                <Download className="h-4 w-4 text-sky-400" />
+                <Download className="h-4 w-4 text-sky-700 dark:text-sky-400" />
                 {translate("system:exportData")}
               </h4>
               <p className="text-xs text-muted-foreground">{translate("system:databaseBackupScope")}</p>
@@ -388,7 +388,7 @@ export function DatabaseManager() {
 
             <div className="space-y-3">
               <h4 className="text-sm font-bold uppercase text-foreground flex items-center gap-2">
-                <Upload className="h-4 w-4 text-emerald-400" />
+                <Upload className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
                 {translate("system:importData")}
               </h4>
               <p className="text-xs text-muted-foreground">{translate("system:restoreDataFromAJsonFileUpTo50")}</p>
@@ -410,7 +410,7 @@ export function DatabaseManager() {
             </div>
 
             <div className="space-y-3">
-              <h4 className="text-sm font-bold uppercase text-rose-400 flex items-center gap-2">
+              <h4 className="text-sm font-bold uppercase text-rose-700 dark:text-rose-400 flex items-center gap-2">
                 <Trash2 className="h-4 w-4" />
                 {translate("system:clearData")}
               </h4>
@@ -418,7 +418,7 @@ export function DatabaseManager() {
               <Button
                 onClick={handleClear}
                 disabled={loading}
-                className="w-full bg-rose-500/20 hover:bg-rose-500/30 text-rose-400 border border-rose-500/30 h-10"
+                className="w-full bg-rose-500/20 hover:bg-rose-500/30 text-rose-700 dark:text-rose-400 border border-rose-500/30 h-10"
               >
                 <Trash2 className="mr-2 h-4 w-4" />
                 {translate("system:clearData")}
@@ -428,9 +428,9 @@ export function DatabaseManager() {
 
           <div className="pt-6 border-t border-border border-dashed">
             <div className="bg-sky-500/10 border border-sky-500/30 p-4 flex items-start gap-3 rounded-lg">
-              <Info className="h-5 w-5 text-sky-400 mt-0.5 flex-shrink-0" />
-              <p className="text-sm text-sky-300/80">
-                <strong className="uppercase text-sky-400">{translate("system:tip")}</strong>
+              <Info className="h-5 w-5 text-sky-700 dark:text-sky-400 mt-0.5 flex-shrink-0" />
+              <p className="text-sm text-sky-700 dark:text-sky-300/90">
+                <strong className="uppercase text-sky-700 dark:text-sky-400">{translate("system:tip")}</strong>
                 {dbMode === 'api'
                   ? translate("system:dataIsStoredInPostgresqlAndSyncsAcrossUsers")
                   : translate("system:exportRegularBackupsToPreventAccidentalDataLoss")}

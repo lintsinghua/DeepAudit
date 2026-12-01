@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
+from fastapi import FastAPI
 from pydantic import ValidationError
 
 from app.api.v1.endpoints import config as api
@@ -110,6 +111,62 @@ async def test_unknown_provider_and_isolated_connection_failure(monkeypatch):
     assert not result.success and "API Key" in result.message
     assert "private" not in result.model_dump_json()
     send.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("status", "category", "reason"), [
+    (401, "auth_invalid_key", "API key expired."),
+    (402, "insufficient_balance", "Account credit depleted."),
+    (403, "permission_denied", "Access to this model is disabled."),
+    (429, "rate_limit", "Request limit exceeded."),
+])
+async def test_connection_error_uses_status_and_sanitizes_upstream_detail(monkeypatch, capsys, status, category, reason):
+    key = "opaque-test-credential"
+    detail = (f"litellm.AuthenticationError: AuthenticationError: OpenAIException - {reason} "
+              f"{key} sk-or-v1-another-secret Bearer second-secret " + "extra " * 50)
+    error = LLMError(f"Request failed for {key}", status_code=status, api_response=detail)
+    monkeypatch.setattr(LiteLLMAdapter, "complete", AsyncMock(side_effect=error))
+    app = FastAPI()
+    app.include_router(api.router, prefix="/api/v1/config")
+    app.dependency_overrides[api.get_db] = lambda: db_with()
+    app.dependency_overrides[api.deps.get_current_user] = lambda: USER
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
+        response = await client.post("/api/v1/config/test-llm", json={"provider": "openrouter", "apiKey": key})
+
+    assert response.status_code == 200
+    result = response.json()
+    assert not result["success"] and result["debug"]["error_category"] == category
+    assert result["debug"]["status_code"] == status
+    upstream = result["debug"]["api_response"]
+    assert upstream.startswith(reason) and len(upstream) <= 160
+    assert f"（上游返回: {upstream}）" in result["message"]
+    output = response.text + capsys.readouterr().out
+    assert all(value not in output for value in (key, "another-secret", "second-secret", "OpenAIException"))
+
+
+@pytest.mark.parametrize(("status", "reason", "effective_status", "category"), [
+    (401, "User not found.", 401, "authentication"),
+    (402, "Account credit depleted.", 402, "quota_exceeded"),
+    (403, "This model is unavailable for your account.", 403, "permission_denied"),
+    (429, "Rate limit exceeded.", 429, "rate_limit"),
+    (429, "Insufficient quota.", 402, "quota_exceeded"),
+])
+async def test_litellm_keeps_provider_reason_in_probe_and_stream(monkeypatch, status, reason, effective_status, category):
+    async def reject(_, request):
+        return httpx.Response(status, request=request, headers={"retry-after-ms": "1"},
+                              json={"error": {"message": reason, "code": status}})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", reject)
+    adapter = LiteLLMAdapter(resolve(llmProvider="openrouter", llmApiKey="user-key"))
+    request = LLMRequest([LLMMessage("user", "hello")])
+    try:
+        with pytest.raises(LLMError) as exc:
+            await adapter.complete(request)
+        assert exc.value.status_code == effective_status and reason in exc.value.api_response
+        frame, = [chunk async for chunk in adapter.stream_complete(request)]
+        assert (frame["type"], frame["status_code"], frame["error_type"]) == ("error", effective_status, category)
+        assert reason in frame["api_response"]
+    finally:
+        await adapter.close()
 
 
 @pytest.mark.parametrize("provider", ["openai", "openai_compatible", "openrouter", "groq",

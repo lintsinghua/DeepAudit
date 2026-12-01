@@ -323,14 +323,14 @@ export function SystemConfig() {
             </div>
           ) : (
             <div className="flex items-center gap-4">
-              <Info className="h-5 w-5 text-sky-400" />
+              <Info className="h-5 w-5 text-sky-700 dark:text-sky-400" />
               <span className="font-mono text-sm">
                 {isConfigured ? (
-                  <span className="text-emerald-400 flex items-center gap-2">
+                  <span className="text-emerald-700 dark:text-emerald-400 flex items-center gap-2">
                     <CheckCircle2 className="h-4 w-4" /> {serverKey ? translate("system:envConfigured") : translate("system:providerConfigured", { provider: translate(`system:provider_${llm.llmProvider}`, { defaultValue: currentProvider?.name ?? llm.llmProvider }) })}
                   </span>
                 ) : (
-                  <span className="text-amber-400 flex items-center gap-2">
+                  <span className="text-amber-700 dark:text-amber-400 flex items-center gap-2">
                     <AlertCircle className="h-4 w-4" /> {translate(requiresUrl ? "system:baseUrlRequired" : "system:configureAnLlmApiKey")}
                   </span>
                 )}
@@ -352,13 +352,13 @@ export function SystemConfig() {
 
       <Tabs defaultValue="llm" className="w-full">
         <TabsList className="grid w-full grid-cols-3 bg-muted border border-border p-1 h-auto gap-1 rounded-lg mb-6">
-          <TabsTrigger value="llm" className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2.5 text-muted-foreground transition-all rounded text-xs flex items-center gap-2">
+          <TabsTrigger value="llm" className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground font-mono font-bold uppercase py-2.5 text-muted-foreground transition-all rounded text-xs flex items-center gap-2">
             <Zap className="w-3 h-3" /> {translate("system:llmSettings")}
           </TabsTrigger>
-          <TabsTrigger value="analysis" className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2.5 text-muted-foreground transition-all rounded text-xs flex items-center gap-2">
+          <TabsTrigger value="analysis" className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground font-mono font-bold uppercase py-2.5 text-muted-foreground transition-all rounded text-xs flex items-center gap-2">
             <Settings className="w-3 h-3" /> {translate("system:analysisParameters")}
           </TabsTrigger>
-          <TabsTrigger value="git" className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2.5 text-muted-foreground transition-all rounded text-xs flex items-center gap-2">
+          <TabsTrigger value="git" className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground font-mono font-bold uppercase py-2.5 text-muted-foreground transition-all rounded text-xs flex items-center gap-2">
             <Globe className="w-3 h-3" /> {translate("system:gitIntegration")}
           </TabsTrigger>
         </TabsList>
@@ -528,11 +528,11 @@ export function SystemConfig() {
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2 text-sm">
                     {llmTestResult.success ? (
-                      <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                      <CheckCircle2 className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
                     ) : (
-                      <AlertCircle className="h-4 w-4 text-rose-400" />
+                      <AlertCircle className="h-4 w-4 text-rose-700 dark:text-rose-400" />
                     )}
-                    <span className={llmTestResult.success ? 'text-emerald-300/80' : 'text-rose-300/80'}>
+                    <span className={llmTestResult.success ? 'text-emerald-700 dark:text-emerald-300/90' : 'text-rose-700 dark:text-rose-300/90'}>
                       {llmTestResult.message}
                     </span>
                   </div>
@@ -561,7 +561,7 @@ export function SystemConfig() {
                       {/* 用户保存的配置参数 */}
                       {llmTestResult.debug.saved_config && (
                         <div className="mt-3 pt-2 border-t border-border/30">
-                          <div className="font-bold text-cyan-400 mb-2">{translate("system:savedSettings")}</div>
+                          <div className="font-bold text-cyan-700 dark:text-cyan-400 mb-2">{translate("system:savedSettings")}</div>
                           <div className="grid grid-cols-2 gap-x-4 gap-y-1">
                             <div>{translate("system:temperature")} <span className="text-foreground">{String((llmTestResult.debug.saved_config as Record<string, unknown>).temperature ?? 'N/A')}</span></div>
                             <div>{translate("system:maximumTokens")} <span className="text-foreground">{String((llmTestResult.debug.saved_config as Record<string, unknown>).max_tokens ?? 'N/A')}</span></div>
@@ -577,7 +577,7 @@ export function SystemConfig() {
                       {/* 测试时实际使用的参数 */}
                       {llmTestResult.debug.test_params && (
                         <div className="mt-2 pt-2 border-t border-border/30">
-                          <div className="font-bold text-emerald-400 mb-2">{translate("system:testParameters")}</div>
+                          <div className="font-bold text-emerald-700 dark:text-emerald-400 mb-2">{translate("system:testParameters")}</div>
                           <div className="grid grid-cols-3 gap-x-4">
                             <div>{translate("system:temperature")} <span className="text-foreground">{String((llmTestResult.debug.test_params as Record<string, unknown>).temperature ?? 'N/A')}</span></div>
                             <div>{translate("system:timeout")} <span className="text-foreground">{String((llmTestResult.debug.test_params as Record<string, unknown>).timeout ?? 'N/A')}s</span></div>
@@ -587,17 +587,17 @@ export function SystemConfig() {
                       )}
 
                       {llmTestResult.debug.error_category && (
-                        <div className="mt-2">{translate("system:errorCategory")} <span className="text-rose-400">{String(llmTestResult.debug.error_category)}</span></div>
+                        <div className="mt-2">{translate("system:errorCategory")} <span className="text-rose-700 dark:text-rose-400">{String(llmTestResult.debug.error_category)}</span></div>
                       )}
                       {llmTestResult.debug.error_type && (
-                        <div>{translate("system:exceptionType")} <span className="text-rose-400">{String(llmTestResult.debug.error_type)}</span></div>
+                        <div>{translate("system:exceptionType")} <span className="text-rose-700 dark:text-rose-400">{String(llmTestResult.debug.error_type)}</span></div>
                       )}
                       {llmTestResult.debug.status_code && (
-                        <div>{translate("system:httpStatus")} <span className="text-rose-400">{String(llmTestResult.debug.status_code)}</span></div>
+                        <div>{translate("system:httpStatus")} <span className="text-rose-700 dark:text-rose-400">{String(llmTestResult.debug.status_code)}</span></div>
                       )}
                       {llmTestResult.debug.api_response && (
                         <div className="mt-2">
-                          <div className="font-bold text-amber-400">{translate("system:apiResponse")}</div>
+                          <div className="font-bold text-amber-700 dark:text-amber-400">{translate("system:apiResponse")}</div>
                           <pre className="mt-1 p-2 bg-amber-500/10 border border-amber-500/30 rounded text-xs overflow-x-auto">
                             {String(llmTestResult.debug.api_response)}
                           </pre>
@@ -773,7 +773,7 @@ export function SystemConfig() {
                   </SelectTrigger>
                   <SelectContent className="cyber-dialog border-border">
                     <SelectItem value="zh-CN" className="font-mono">{translate("system:chinese")}</SelectItem>
-                    <SelectItem value="en-US" className="font-mono">🇺🇸 English</SelectItem>
+                    <SelectItem value="en-US" className="font-mono">English (EN)</SelectItem>
                   </SelectContent>
                 </Select>
                 <p className="text-xs text-muted-foreground">{translate("system:languageForCodeReviewResults")}</p>

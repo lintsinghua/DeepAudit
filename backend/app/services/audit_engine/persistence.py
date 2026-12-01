@@ -6,14 +6,16 @@ import asyncio
 import json
 import logging
 import os
+from collections import defaultdict, deque
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any, Optional
 from uuid import uuid4
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import delete, func, insert, literal, or_, select, update
 
 from app.core.encryption import SENSITIVE_LLM_FIELDS, SENSITIVE_OTHER_FIELDS, decrypt_config
 from app.models.agent_task import (
@@ -33,8 +35,9 @@ from app.models.agent_task import (
 from app.models.project import Project
 from app.models.user import User
 from app.models.user_config import UserConfig
-from app.services.llm import LLMService
+from app.services.llm import LLMError, LLMService
 from app.services.llm.factory import LLMFactory
+from app.services.llm.types import FatalLLMError
 from app.utils.repo_utils import repository_token
 
 from .agents.budget import AuditTokenBudget
@@ -46,7 +49,7 @@ from .pipeline import (
 )
 from .runtime import RuntimeEvent, TaskEventBus
 from .runtime.gateway import is_recoverable_error
-from .workspace_loader import cleanup_workspace, load_project_workspace
+from .workspace_loader import cleanup_workspace, load_project_workspace, workspace_fingerprint
 
 logger = logging.getLogger(__name__)
 
@@ -55,26 +58,36 @@ _running_asyncio_tasks: dict[str, asyncio.Task] = {}
 _task_buses: dict[str, TaskEventBus] = {}
 _cancel_events: dict[str, asyncio.Event] = {}
 _process_nonce = uuid4().int >> 65
+_PRESENCE_LOCK = -0x444155444954
 
 
 def worker_instance_id() -> int:
     return _process_nonce ^ os.getpid()
 
 
+def worker_identity() -> dict[str, int]:
+    return {"worker_instance": worker_instance_id(), "worker_pid": os.getpid()}
+
+
 @asynccontextmanager
 async def worker_presence(db):
     """A session lock lets startup distinguish live PostgreSQL workers from crashed ones."""
     if db.get_bind().dialect.name != "postgresql":
-        yield
+        yield True
         return
     key = worker_instance_id()
     async with db.bind.connect() as connection:
         await connection.scalar(select(func.pg_advisory_lock(key)))
+        first = await connection.scalar(select(func.pg_try_advisory_lock(_PRESENCE_LOCK)))
+        await connection.scalar(select(func.pg_advisory_lock_shared(_PRESENCE_LOCK)))
+        if first:
+            await connection.scalar(select(func.pg_advisory_unlock(_PRESENCE_LOCK)))
         await connection.commit()
         try:
-            yield
+            yield first
         finally:
             await connection.scalar(select(func.pg_advisory_unlock(key)))
+            await connection.scalar(select(func.pg_advisory_unlock_shared(_PRESENCE_LOCK)))
             await connection.commit()
 
 _LIVE_ONLY_EVENTS = {"thinking_delta", "reasoning_delta"}
@@ -115,6 +128,46 @@ def request_task_cancel(task_id: str) -> bool:
         running.cancel()
         return True
     return ev is not None
+
+
+def _run_match(task_id, run_id, statuses):
+    return (AgentTask.id == task_id, AgentTask.audit_plan["run_id"].as_string() == run_id,
+            AgentTask.status.in_(statuses))
+
+
+async def _lock_task_row(db, task_id, match):
+    if db.get_bind().dialect.name == "sqlite":
+        # SQLite ignores FOR UPDATE. Acquire the writer lock before reading the row.
+        lock = update(AgentTask).where(*match).values(updated_at=AgentTask.updated_at).returning(AgentTask.id)
+    else:
+        lock = select(AgentTask.id).where(*match).with_for_update()
+    if await db.scalar(lock) is None:
+        return None
+    return await db.get(AgentTask, task_id, populate_existing=True)
+
+
+async def locked_run_task(db, task_id, run_id, statuses=(AgentTaskStatus.RUNNING,)):
+    """Fence writes in the same transaction as the ownership check."""
+    return await _lock_task_row(db, task_id, _run_match(task_id, run_id, statuses))
+
+
+class _InactiveRun(asyncio.CancelledError):
+    """The database rejected this worker's write after cancellation or a new claim."""
+
+
+async def _checkpoint_task(db, task_id, run_id, status):
+    if run_id is None:
+        task = await _lock_task_row(db, task_id, (AgentTask.id == task_id,))
+        if task and (task.audit_plan or {}).get("run_id"):
+            raise _InactiveRun
+        if task and task.status == AgentTaskStatus.CANCELLED and status != "cancelled":
+            raise _InactiveRun
+        return task
+    allowed = (AgentTaskStatus.RUNNING, status) if status in {"cancelled", "failed"} else (AgentTaskStatus.RUNNING,)
+    task = await locked_run_task(db, task_id, run_id, allowed)
+    if task is None:
+        raise _InactiveRun
+    return task
 
 
 def runtime_event_to_sse_dict(event: RuntimeEvent) -> dict[str, Any]:
@@ -207,6 +260,15 @@ async def _add_checkpoint(db, task: AgentTask, record: dict) -> None:
                   AgentCheckpoint.checkpoint_type.in_(_LIVE_CHECKPOINT_TYPES))
     live_id = None
     state = record["state_data"]
+    plan = task.audit_plan or {}
+    metadata = record.get("metadata")
+    revision = plan.get("source_revision")
+    revision_scope = (AgentCheckpoint.checkpoint_metadata["source_revision"].as_string() == revision,) if revision else ()
+    live_scope += revision_scope
+    if revision:
+        metadata = {**(metadata or {}), "source_revision": revision}
+    if agent_id == "orchestrator" and "blackboard" in state and plan.get("source_fingerprint"):
+        state = {**state, "source_fingerprint": plan["source_fingerprint"], "source_revision": revision}
     if agent_id != "orchestrator":
         if kind in _LIVE_CHECKPOINT_TYPES:
             live_id = await db.scalar(select(AgentCheckpoint.id).where(*live_scope).order_by(
@@ -223,6 +285,7 @@ async def _add_checkpoint(db, task: AgentTask, record: dict) -> None:
                 AgentCheckpoint.agent_id == "orchestrator",
                 AgentCheckpoint.checkpoint_type == "review",
                 AgentCheckpoint.checkpoint_name == review_name,
+                *revision_scope,
             )
             .order_by(AgentCheckpoint.created_at.desc(), AgentCheckpoint.id.desc())
             .limit(1)
@@ -233,9 +296,8 @@ async def _add_checkpoint(db, task: AgentTask, record: dict) -> None:
         tool_calls=record.get("tool_calls", 0), findings_count=record.get("findings_count", 0),
         checkpoint_type=kind, checkpoint_name=_clamp(record.get("checkpoint_name"), 255),
         state_data=json.dumps(_clean_pg_value(state), ensure_ascii=False, allow_nan=False),
-        checkpoint_metadata=_clean_pg_value(record.get("metadata")), created_at=datetime.now(timezone.utc),
+        checkpoint_metadata=_clean_pg_value(metadata), created_at=datetime.now(timezone.utc),
     )
-    plan = task.audit_plan or {}
     if live_id is not None:
         await db.execute(update(AgentCheckpoint).where(AgentCheckpoint.id == live_id).values(**values))
     else:
@@ -253,6 +315,32 @@ async def _add_checkpoint(db, task: AgentTask, record: dict) -> None:
     task.audit_plan = {**plan, "auto_retry_count": plan.get("auto_retry_count", 0),
                        "checkpoint_count": count,
                        "resumable": record["agent_id"] != "orchestrator" or record["status"] != "completed"}
+
+
+def _write_slice(db, task_id, s: board_models.AuditSlice, row):
+    slice_key = _clamp(s.slice_id, 255) or s.slice_id[:255]
+    if row is None:
+        row = AuditSlice(
+            id=str(uuid4()),
+            task_id=task_id,
+            slice_key=slice_key,
+            slice_type=_clamp(s.slice_type, 32) or "module",
+            title=_clamp(s.title, 500) or slice_key,
+        )
+        db.add(row)
+    row.slice_type = _clamp(s.slice_type, 32) or "module"
+    row.title = _clamp(s.title, 500) or slice_key
+    row.priority = _clamp(s.priority, 2) or "P1"
+    row.target_files = _clean_pg_value(list(s.target_files))
+    row.entry_points = _clean_pg_value(list(s.entry_points))
+    row.signal_ids = _clean_pg_value(list(s.signal_ids))
+    row.status = _clamp(s.status, 32) or "pending"
+    row.assigned_agent_id = _clamp(s.assigned_agent_id, 64)
+    row.findings_count = int(s.findings_count or 0)
+    row.duration_ms = int(s.duration_ms or 0)
+    if s.status == "completed" and row.completed_at is None:
+        row.completed_at = datetime.now(timezone.utc)
+    return row
 
 
 def _write_node(db, task_id, node: AgentTreeNodeRecord, row, slice_id):
@@ -289,17 +377,30 @@ def _checkpoint_node(record: dict) -> AgentTreeNodeRecord:
     )
 
 
-async def persist_checkpoint(session_factory, task_id: str, record: dict, *, snapshot=None) -> None:
+async def persist_checkpoint(session_factory, task_id: str, record: dict, *, snapshot=None, run_id=None) -> None:
     """Commit the journal and its materialized state together."""
     if snapshot is not None:
-        await sync_pipeline_state(session_factory, task_id, snapshot, checkpoint=record)
+        await sync_pipeline_state(session_factory, task_id, snapshot, checkpoint=record, run_id=run_id)
         return
     async with session_factory() as db:
-        task = await db.get(AgentTask, task_id, with_for_update=True)
+        task = await _checkpoint_task(db, task_id, run_id, record["status"])
         if task is None:
             return
         await _add_checkpoint(db, task, record)
-        if record["agent_id"] != "orchestrator":
+        if record.get("checkpoint_type") == "slice_state":
+            elapsed = record["metadata"]["active_duration_ms"]
+            task.audit_plan = {**task.audit_plan, "active_duration_ms": max(elapsed, task.audit_plan.get("active_duration_ms", 0)),
+                               "run_started_at": datetime.now(timezone.utc).isoformat()}
+            for value in record["metadata"]["blackboard_delta"]["slices"].values():
+                item = board_models.AuditSlice.model_validate(value)
+                row = await db.scalar(select(AuditSlice).where(
+                    AuditSlice.task_id == task_id, AuditSlice.slice_key == _clamp(item.slice_id, 255)))
+                was_completed = bool(row and row.status == "completed")
+                if row is None:
+                    task.slices_total += 1
+                _write_slice(db, task_id, item, row)
+                task.slices_completed += int(item.status == "completed") - int(was_completed)
+        elif record["agent_id"] != "orchestrator":
             node = _checkpoint_node(record)
             row = await db.scalar(select(AgentTreeNode).where(
                 AgentTreeNode.task_id == task_id, AgentTreeNode.agent_id == _clamp(node.agent_id, 50)))
@@ -314,44 +415,112 @@ async def persist_checkpoint(session_factory, task_id: str, record: dict, *, sna
         await db.commit()
 
 
-async def persist_runtime_event(session_factory: Callable, event: RuntimeEvent) -> None:
+async def persist_runtime_event(session_factory: Callable, event: RuntimeEvent, *, run_id=None) -> None:
     """Persist durable runtime events to agent_events (skipping high-volume token deltas)."""
     if event.event_type in _LIVE_ONLY_EVENTS:
         return
     frame = runtime_event_to_sse_dict(event)
     try:
         async with session_factory() as db:
-            db.add(
-                AgentEvent(
-                    id=str(uuid4()),
-                    task_id=event.task_id,
-                    event_type=_clamp(frame["event_type"], 50) or "info",
-                    phase=_clamp(frame["phase"], 50),
-                    message=_clean_pg_value(frame["message"]),
-                    agent_id=_clamp(frame["agent_id"], 64),
-                    payload=_clean_pg_value(frame["payload"]),
-                    tool_name=_clamp(frame["tool_name"], 100),
-                    tool_input=_clean_pg_value(frame["tool_input"]),
-                    tool_output=_clean_pg_value(frame["tool_output"]),
-                    tool_duration_ms=frame["tool_duration_ms"],
-                    finding_id=_clamp(frame["finding_id"], 36),
-                    tokens_used=int(frame["tokens_used"] or 0),
-                    event_metadata=_clean_pg_value({"agent_role": event.agent_role, **(frame["payload"] or {})}),
-                    sequence=event.sequence,
-                )
+            values = dict(
+                id=str(uuid4()),
+                task_id=event.task_id,
+                event_type=_clamp(frame["event_type"], 50) or "info",
+                phase=_clamp(frame["phase"], 50),
+                message=_clean_pg_value(frame["message"]),
+                agent_id=_clamp(frame["agent_id"], 64),
+                payload=_clean_pg_value(frame["payload"]),
+                tool_name=_clamp(frame["tool_name"], 100),
+                tool_input=_clean_pg_value(frame["tool_input"]),
+                tool_output=_clean_pg_value(frame["tool_output"]),
+                tool_duration_ms=frame["tool_duration_ms"],
+                finding_id=_clamp(frame["finding_id"], 36),
+                tokens_used=int(frame["tokens_used"] or 0),
+                event_metadata=_clean_pg_value({"agent_role": event.agent_role, **(frame["payload"] or {})}),
+                sequence=event.sequence,
             )
+            if run_id is None:
+                db.add(AgentEvent(**values))
+            else:
+                # Serialize the append against a new claim or cancellation in a single
+                # statement. The final event follows its matching terminal snapshot.
+                outcome = (event.payload or {}).get("status")
+                terminal = event.event_type in ("task_complete", "error") and outcome in _STATUS_MAP
+                statuses = (AgentTaskStatus.RUNNING, _STATUS_MAP[outcome]) if terminal else (AgentTaskStatus.RUNNING,)
+                table = AgentEvent.__table__
+                columns = [literal(value, type_=table.c[key].type) for key, value in values.items()]
+                owned = select(*columns).select_from(AgentTask).where(
+                    *_run_match(event.task_id, run_id, statuses)).with_for_update(read=True)
+                written = await db.scalar(insert(table).from_select(list(values), owned).returning(table.c.id))
+                if written is None and not terminal:
+                    raise _InactiveRun
             await db.commit()
     except Exception:
         logger.exception("Failed to persist runtime event %s for task %s", event.event_type, event.task_id)
 
 
+async def _sync_notes(db, task_id, notes, delta):
+    """Reconcile just the touched keys. Custom rules are a list and may share a name."""
+    values = []
+    filters = []
+    for field, kind, fallback in (("defense_primitives", "defense", "defense"),
+                                  ("function_summaries", "function_summary", "fn")):
+        records = notes.get(field) or (notes.get("defenses") if kind == "defense" else {}) or {}
+        keys = records if delta is None else delta.get(field, {})
+        if not keys:
+            continue
+        changed_keys = {_clamp(str(key), 500) or fallback for key in keys} if delta is not None else None
+        for key, payload in records.items():
+            note_key = _clamp(str(key), 500) or fallback
+            if changed_keys is not None and note_key not in changed_keys:
+                continue
+            author = payload.get("author_agent_id") if isinstance(payload, dict) else None
+            values.append((kind, note_key, payload, author))
+        if changed_keys is not None:
+            filters.append((AuditBlackboardNote.note_type == kind) & AuditBlackboardNote.note_key.in_(changed_keys))
+
+    if delta is None or "taint_spec" in delta:
+        filters.append(AuditBlackboardNote.note_type == "taint_spec")
+        spec = notes.get("taint_spec") or {}
+        if any(spec.get(k) for k in ("sources", "sinks", "sanitizers", "notes")):
+            values.append(("taint_spec", "project_taint_spec", spec, None))
+    if delta is None or "custom_rules" in delta:
+        filters.append(AuditBlackboardNote.note_type == "custom_rule")
+        for idx, note in enumerate(notes.get("custom_rules") or []):
+            payload = note.get("payload", note) if isinstance(note, dict) else {"value": note}
+            key = _clamp(str(payload.get("rule_name") or f"rule-{idx}"), 500)
+            values.append(("custom_rule", key, payload, note.get("author_agent_id") if isinstance(note, dict) else None))
+
+    query = select(AuditBlackboardNote).where(AuditBlackboardNote.task_id == task_id)
+    if delta is not None:
+        if not filters:
+            return
+        query = query.where(or_(*filters))
+    existing = defaultdict(deque)
+    for row in await db.scalars(query.order_by(AuditBlackboardNote.created_at, AuditBlackboardNote.id)):
+        existing[row.note_type, row.note_key].append(row)
+    for kind, key, payload, author in values:
+        rows = existing[kind, key]
+        if rows:
+            row = rows.popleft()
+        else:
+            row = AuditBlackboardNote(task_id=task_id, note_type=kind, note_key=key, created_at=datetime.now(timezone.utc))
+            db.add(row)
+        row.payload = _clean_pg_value(payload)
+        row.author_agent_id = _clamp(author, 64)
+    for rows in existing.values():
+        for obsolete in rows:
+            await db.delete(obsolete)
+
+
 async def sync_pipeline_state(
-    session_factory: Callable, task_id: str, snapshot: AuditPipelineResult, *, checkpoint: dict | None = None
+    session_factory: Callable, task_id: str, snapshot: AuditPipelineResult, *, checkpoint: dict | None = None,
+    run_id: str | None = None,
 ) -> None:
     """Synchronize an AuditPipelineResult phase snapshot into PostgreSQL tables."""
     sampled_at = datetime.now(timezone.utc)
     async with session_factory() as db:
-        task = await db.get(AgentTask, task_id, with_for_update=True)
+        task = await _checkpoint_task(db, task_id, run_id, snapshot.status)
         if task is None:
             return
 
@@ -366,30 +535,9 @@ async def sync_pipeline_state(
         }
         slice_id_map: dict[str, str] = {}
         for s in snapshot.slices:
-            slice_key = _clamp(s.slice_id, 255) or s.slice_id[:255]
-            row = existing_slices.get(slice_key)
-            if row is None:
-                row = AuditSlice(
-                    id=str(uuid4()),
-                    task_id=task_id,
-                    slice_key=slice_key,
-                    slice_type=_clamp(s.slice_type, 32) or "module",
-                    title=_clamp(s.title, 500) or slice_key,
-                )
-                db.add(row)
-                existing_slices[slice_key] = row
-            row.slice_type = _clamp(s.slice_type, 32) or "module"
-            row.title = _clamp(s.title, 500) or slice_key
-            row.priority = _clamp(s.priority, 2) or "P1"
-            row.target_files = _clean_pg_value(list(s.target_files))
-            row.entry_points = _clean_pg_value(list(s.entry_points))
-            row.signal_ids = _clean_pg_value(list(s.signal_ids))
-            row.status = _clamp(s.status, 32) or "pending"
-            row.assigned_agent_id = _clamp(s.assigned_agent_id, 64)
-            row.findings_count = int(s.findings_count or 0)
-            row.duration_ms = int(s.duration_ms or 0)
-            if s.status == "completed" and row.completed_at is None:
-                row.completed_at = datetime.now(timezone.utc)
+            key = _clamp(s.slice_id, 255)
+            row = _write_slice(db, task_id, s, existing_slices.get(key))
+            existing_slices[key] = row
             slice_id_map[s.slice_id] = row.id
         # The planner can merge provisional Architect slices after their first durable write.
         current_slice_ids = set(slice_id_map.values())
@@ -522,54 +670,10 @@ async def sync_pipeline_state(
                     sig_row.linked_finding_id = finding_id_map[sig.linked_finding_id]
 
         # 4. Sync blackboard notes
-        await db.execute(delete(AuditBlackboardNote).where(AuditBlackboardNote.task_id == task_id))
         notes = snapshot.blackboard_notes or {}
         defenses_map = notes.get("defense_primitives") or notes.get("defenses") or {}
-        for defense_id, defense in defenses_map.items():
-            db.add(
-                AuditBlackboardNote(
-                    id=str(uuid4()),
-                    task_id=task_id,
-                    note_type="defense",
-                    note_key=_clamp(str(defense_id), 500) or "defense",
-                    payload=_clean_pg_value(defense),
-                    author_agent_id=_clamp(defense.get("author_agent_id"), 64) if isinstance(defense, dict) else None,
-                )
-            )
-        taint_spec = notes.get("taint_spec") or {}
-        if any(taint_spec.get(k) for k in ("sources", "sinks", "sanitizers")):
-            db.add(
-                AuditBlackboardNote(
-                    id=str(uuid4()),
-                    task_id=task_id,
-                    note_type="taint_spec",
-                    note_key="project_taint_spec",
-                    payload=_clean_pg_value(taint_spec),
-                )
-            )
-        for fn_key, summary in (notes.get("function_summaries") or {}).items():
-            db.add(
-                AuditBlackboardNote(
-                    id=str(uuid4()),
-                    task_id=task_id,
-                    note_type="function_summary",
-                    note_key=_clamp(str(fn_key), 500) or "fn",
-                    payload=_clean_pg_value(summary),
-                    author_agent_id=_clamp(summary.get("author_agent_id"), 64) if isinstance(summary, dict) else None,
-                )
-            )
-        for idx, rule_note in enumerate(notes.get("custom_rules") or []):
-            payload = rule_note.get("payload", rule_note) if isinstance(rule_note, dict) else {"value": rule_note}
-            db.add(
-                AuditBlackboardNote(
-                    id=str(uuid4()),
-                    task_id=task_id,
-                    note_type="custom_rule",
-                    note_key=_clamp(str(payload.get("rule_name") or f"rule-{idx}"), 500) or f"rule-{idx}",
-                    payload=_clean_pg_value(payload),
-                    author_agent_id=_clamp(rule_note.get("author_agent_id"), 64) if isinstance(rule_note, dict) else None,
-                )
-            )
+        delta = ((checkpoint or {}).get("metadata") or {}).get("blackboard_delta")
+        await _sync_notes(db, task_id, notes, delta)
 
         # 5. Upsert AgentTreeNodes
         existing_nodes = {
@@ -718,9 +822,9 @@ async def _state_from_tables(db, task: AgentTask) -> dict:
         }
     for n in await rows(AuditBlackboardNote):
         if n.note_type == "defense":
-            board["defense_primitives"][n.note_key] = n.payload
+            board["defense_primitives"][n.payload.get("id", n.note_key)] = n.payload
         elif n.note_type == "function_summary":
-            board["function_summaries"][n.note_key] = n.payload
+            board["function_summaries"][n.payload.get("symbol_key", n.note_key)] = n.payload
         elif n.note_type == "custom_rule":
             board["custom_rules"].append({"author_agent_id": n.author_agent_id, "payload": n.payload})
         elif n.note_type == "taint_spec":
@@ -778,10 +882,16 @@ async def load_resume_state(session_factory, task_id: str, checkpoint_id: str | 
             if selected is None or selected.task_id != task_id:
                 return None
             scope.append(AgentCheckpoint.created_at <= selected.created_at)
+        revision = (task.audit_plan or {}).get("source_revision")
+        if revision is not None:
+            if selected is not None:
+                revision = (selected.checkpoint_metadata or {}).get("source_revision")
+            scope.append(AgentCheckpoint.checkpoint_metadata["source_revision"].as_string() == revision)
         newest = AgentCheckpoint.created_at.desc(), AgentCheckpoint.id.desc()
         root = selected
-        if root is None or root.agent_id != "orchestrator":
-            root = await db.scalar(select(AgentCheckpoint).where(*scope, AgentCheckpoint.agent_id == "orchestrator")
+        if root is None or root.agent_id != "orchestrator" or root.checkpoint_type == "slice_state":
+            root = await db.scalar(select(AgentCheckpoint).where(*scope, AgentCheckpoint.agent_id == "orchestrator",
+                                                                 AgentCheckpoint.checkpoint_type != "slice_state")
                                    .order_by(*newest).limit(1))
         if root:
             state = json.loads(root.state_data)
@@ -789,9 +899,10 @@ async def load_resume_state(session_factory, task_id: str, checkpoint_id: str | 
             state = await _state_from_tables(db, task)
 
         # A crash may interrupt a slice after a tool write but before its phase/slice checkpoint.
+        writes = select(AgentCheckpoint.checkpoint_metadata).where(
+            *scope, AgentCheckpoint.checkpoint_type.in_(("write_result", "slice_state")))
         scope.append(AgentCheckpoint.agent_id != "orchestrator")
         journal_scope = list(scope)
-        writes = select(AgentCheckpoint.checkpoint_metadata).where(*scope, AgentCheckpoint.checkpoint_type == "write_result")
         if root:
             after_root = AgentCheckpoint.created_at > root.created_at
             writes = writes.where(after_root)
@@ -801,9 +912,12 @@ async def load_resume_state(session_factory, task_id: str, checkpoint_id: str | 
                        and not (n.get("checkpoint_state") or {}).get("state")]
             journal_scope.append(or_(after_root, AgentCheckpoint.agent_id.in_(running)))
         deltas = []
+        elapsed = 0
         history = await db.stream_scalars(writes.order_by(*newest))
         try:
             async for meta in history:
+                if meta:
+                    elapsed = max(elapsed, meta.get("active_duration_ms", 0))
                 if meta and "blackboard" in meta:
                     state["blackboard"] = meta["blackboard"]
                     break
@@ -838,16 +952,20 @@ async def load_resume_state(session_factory, task_id: str, checkpoint_id: str | 
             if item["status"] == "completed":
                 slice_checkpoints.pop(key, None)
         root_node = state.get("nodes", {}).get("orchestrator")
-        if checkpoint_id is None and root_node is not None:
+        if root_node is not None:
             # A write result may have synchronized a newer duration than the last root checkpoint.
-            active = (task.audit_plan or {}).get("active_duration_ms") or 0
-            root_node["duration_ms"] = max(root_node.get("duration_ms") or 0, int(active))
+            if checkpoint_id is None:
+                elapsed = max(elapsed, int((task.audit_plan or {}).get("active_duration_ms") or 0))
+            root_node["duration_ms"] = max(root_node.get("duration_ms") or 0, elapsed)
         state["budget"] = budget.snapshot()
         return state
 
 
 def _keep_committed_progress(selected: dict, latest: dict) -> dict:
     """Use the selected conversation where work is outstanding, keeping later writes and charges."""
+    if (latest.get("source_revision") != selected.get("source_revision") or
+            (latest.get("source_fingerprint") and selected.get("source_fingerprint") != latest["source_fingerprint"])):
+        return latest
     for aid, saved in selected.get("nodes", {}).items():
         current = latest["nodes"].get(aid)
         key = saved.get("slice_id")
@@ -886,23 +1004,117 @@ async def _load_user_config_bundle(session_factory: Callable, user_id: Optional[
         return {"llmConfig": llm_cfg, "otherConfig": other_cfg}
 
 
+async def _claim_run(session_factory, task_id, run_id, *, resume, scheduled):
+    eligible = AgentTask.status.in_([AgentTaskStatus.PENDING])
+    if resume:
+        eligible = (AgentTask.status == AgentTaskStatus.RUNNING) & AgentTask.audit_plan["resume_requested"].as_boolean()
+        if not scheduled:
+            eligible = or_(eligible, AgentTask.status.in_([
+                AgentTaskStatus.FAILED, AgentTaskStatus.CANCELLED, AgentTaskStatus.PAUSED, AgentTaskStatus.COMPLETED]))
+    now = datetime.now(timezone.utc)
+    async with session_factory() as db:
+        task = await db.scalar(update(AgentTask).where(
+            AgentTask.id == task_id, AgentTask.engine_version == "v2", eligible,
+        ).values(status=AgentTaskStatus.RUNNING, started_at=func.coalesce(AgentTask.started_at, now),
+                 completed_at=None, error_message=None).returning(AgentTask))
+        if task is None:
+            return None
+        plan = dict(task.audit_plan or {})
+        queued = plan.pop("resume_requested", False)
+        checkpoint_id = plan.pop("requested_checkpoint_id", None)
+        active = plan.get("active_duration_ms")
+        if active is None and resume:
+            active = await db.scalar(select(AgentTreeNode.duration_ms).where(
+                AgentTreeNode.task_id == task_id, AgentTreeNode.agent_id == "orchestrator"))
+        task.audit_plan = {**plan, **worker_identity(), "run_id": run_id,
+                           "auto_retry_count": plan.get("auto_retry_count", 0), "run_started_at": now.isoformat(),
+                           "active_duration_ms": int(active or 0)}
+        if not resume:
+            task.current_phase = "baseline"
+        last_sequence = await db.scalar(select(func.max(AgentEvent.sequence)).where(AgentEvent.task_id == task_id))
+        await db.commit()
+        return task, queued, checkpoint_id, last_sequence or 0
+
+
+async def _pin_source(session_factory, task_id, run_id, fingerprint, resume_state):
+    """Replace source-bound materializations and anchor replay atomically on a revision change."""
+    async with session_factory() as db:
+        task = await locked_run_task(db, task_id, run_id)
+        if task is None:
+            raise asyncio.CancelledError
+        plan = task.audit_plan or {}
+        if plan.get("source_fingerprint") == fingerprint:
+            return resume_state, None
+        previous = plan.get("source_fingerprint") or (resume_state or {}).get("source_fingerprint")
+        task.audit_plan = {**plan, "source_fingerprint": fingerprint}
+        warning = None
+        board = (resume_state or {}).get("blackboard", {})
+        unpinned = not previous and resume_state and (
+            plan.get("checkpoint_count") or resume_state.get("baseline_completed") or resume_state.get("architect_completed")
+            or resume_state.get("repo_stats") or resume_state.get("nodes") or any((board.get("taint_spec") or {}).values())
+            or any(value for key, value in board.items() if key not in {"task_id", "version", "taint_spec"}))
+        if (previous and previous != fingerprint) or unpinned:
+            warning = (f"Source fingerprint changed from {previous} to {fingerprint}." if previous
+                       else "The previous checkpoint has no source fingerprint.")
+            warning += " Restarting the audit on the current source."
+            for model in (AgentFinding, AuditSastSignal, AgentTreeNode, AuditSlice, AuditBlackboardNote):
+                await db.execute(delete(model).where(model.task_id == task_id))
+            task.repo_stats, task.attack_surface_summary = {}, {"warnings": [warning]}
+            task.current_phase, task.current_step = "baseline", None
+            task.security_score, task.quality_score = None, 0.0
+            task.total_files = task.indexed_files = task.analyzed_files = task.files_with_findings = 0
+            task.slices_total = task.slices_completed = task.signals_total = task.signals_triaged = 0
+            task.findings_count = task.verified_count = task.false_positive_count = task.findings_rejected_fp = 0
+            task.critical_count = task.high_count = task.medium_count = task.low_count = 0
+            task.total_iterations = task.tool_calls_count = 0
+            budget = (resume_state or {}).get("budget")
+            resume_state = await _state_from_tables(db, task)
+            if budget is not None:
+                resume_state["budget"] = budget
+            root = AgentTreeNodeRecord(agent_id="orchestrator", role="orchestrator", name="Audit orchestrator",
+                                       duration_ms=plan.get("active_duration_ms") or 0)
+            resume_state["nodes"]["orchestrator"] = root.model_dump()
+            revision = str(uuid4())
+            resume_state.update(source_fingerprint=fingerprint, source_revision=revision)
+            task.audit_plan = {**task.audit_plan, "source_revision": revision}
+            await _add_checkpoint(db, task, {
+                "agent_id": root.agent_id, "agent_name": root.name, "agent_type": root.role, "status": "running",
+                "checkpoint_type": "phase", "checkpoint_name": "source_changed", "state_data": resume_state,
+            })
+        await db.commit()
+        return resume_state, warning
+
+
 async def run_v2_task_worker(
     task_id: str,
     session_factory: Callable,
     *,
-    workspace_loader: Callable = load_project_workspace,
+    workspace_loader: Callable | None = None,
     resume: bool = False,
     checkpoint_id: str | None = None,
+    scheduled_run_id: str | None = None,
 ) -> None:
     """Execute one v2 AgentTask end-to-end with DB synchronization and guaranteed cleanup."""
-    cancel_event = _cancel_events.setdefault(task_id, asyncio.Event())
+    run_id = scheduled_run_id or str(uuid4())
+    claim = await _claim_run(session_factory, task_id, run_id, resume=resume, scheduled=scheduled_run_id is not None)
+    if claim is None:
+        return
+    task, queued, requested_checkpoint, last_sequence = claim
+    if queued:
+        checkpoint_id = requested_checkpoint
+    loader = workspace_loader or partial(load_project_workspace, workspace_id=run_id, with_fingerprint=True)
+    # Only the database owner may receive local cancellation or release this slot.
+    worker = _running_asyncio_tasks[task_id] = asyncio.current_task()
+    cancel_event = _cancel_events[task_id] = asyncio.Event()
 
     async def sink(event: RuntimeEvent) -> None:
-        await persist_runtime_event(session_factory, event)
+        try:
+            await persist_runtime_event(session_factory, event, run_id=run_id)
+        except _InactiveRun:
+            cancel_event.set()
+            raise
 
-    async with session_factory() as db:
-        last_sequence = await db.scalar(select(func.max(AgentEvent.sequence)).where(AgentEvent.task_id == task_id))
-    bus = TaskEventBus(task_id, sink=sink, initial_sequence=last_sequence or 0)
+    bus = TaskEventBus(task_id, sink=sink, initial_sequence=last_sequence)
     _task_buses[task_id] = bus
 
     owned_adapter = None
@@ -915,34 +1127,13 @@ async def run_v2_task_worker(
 
     try:
         async with session_factory() as db:
-            task = await db.get(AgentTask, task_id)
-            if task is None:
-                return
-            if task.status == AgentTaskStatus.CANCELLED or cancel_event.is_set():
-                raise asyncio.CancelledError
             project = await db.get(Project, task.project_id)
             if project is None:
-                task.status = AgentTaskStatus.FAILED
-                task.error_message = "关联项目不存在"
-                task.completed_at = datetime.now(timezone.utc)
-                await db.commit()
-                return
+                raise ValueError("关联项目不存在")
             is_superuser = (await db.scalar(select(User.is_superuser).where(User.id == task.created_by))) is True
             if project.owner_id != task.created_by and not is_superuser:
                 raise ValueError("无权审计此项目")
-            task.status = AgentTaskStatus.RUNNING
-            task.current_phase = "baseline"
-            now = datetime.now(timezone.utc)
-            task.started_at = task.started_at or now
-            plan = task.audit_plan or {}
-            auto_retry_count = plan.get("auto_retry_count", 0)
-            active = plan.get("active_duration_ms")
-            if active is None and resume:
-                active = await db.scalar(select(AgentTreeNode.duration_ms).where(
-                    AgentTreeNode.task_id == task_id, AgentTreeNode.agent_id == "orchestrator"))
-            task.audit_plan = {**plan, "worker_instance": worker_instance_id(), "auto_retry_count": auto_retry_count,
-                               "run_started_at": now.isoformat(), "active_duration_ms": int(active or 0)}
-            await db.commit()
+            auto_retry_count = task.audit_plan["auto_retry_count"]
 
             task_meta = {
                 "engine_mode": task.engine_mode or "standard",
@@ -978,7 +1169,11 @@ async def run_v2_task_worker(
             if snapshot is not None and snapshot.status == "failed":
                 # Only the worker knows whether another attempt will be scheduled.
                 snapshot = snapshot.model_copy(update={"status": "running"})
-            await persist_checkpoint(session_factory, task_id, record, snapshot=snapshot)
+            try:
+                await persist_checkpoint(session_factory, task_id, record, snapshot=snapshot, run_id=run_id)
+            except _InactiveRun:
+                cancel_event.set()
+                raise
 
         resume_state = await load_resume_state(session_factory, task_id, checkpoint_id) if resume else None
         if checkpoint_id is not None:
@@ -991,18 +1186,27 @@ async def run_v2_task_worker(
             try:
                 if cancel_event.is_set():
                     raise asyncio.CancelledError
-                project_root = await workspace_loader(
+                workspace = await loader(
                     project, task_id, branch_name=task_meta["branch_name"],
                     github_token=repository_token("github", other_cfg, is_superuser=is_superuser),
                     gitlab_token=repository_token("gitlab", other_cfg, is_superuser=is_superuser),
                     gitea_token=repository_token("gitea", other_cfg, is_superuser=is_superuser),
                     cancel_check=cancel_event.is_set,
                 )
+                if isinstance(workspace, tuple):
+                    project_root, fingerprint = workspace
+                else:
+                    project_root = workspace
+                    fingerprint = await asyncio.to_thread(workspace_fingerprint, Path(project_root))
+                resume_state, warning = await _pin_source(session_factory, task_id, run_id, fingerprint, resume_state)
+                if warning:
+                    await bus.publish(RuntimeEvent(task_id=task_id, agent_id="orchestrator", agent_role="orchestrator",
+                                                   phase="baseline", event_type="warning", message=warning))
                 timeouts = llm_service.get_agent_timeout_config()
                 pipeline_cfg = AuditPipelineConfig(
                     agent_timeout_seconds=timeouts["sub_agent_timeout"],
                     tool_timeout_seconds=timeouts["tool_timeout"],
-                    project_root=Path(project_root), task_id=task_id, audit_profile=task_meta["audit_profile"],
+                    project_root=Path(project_root), task_id=task_id, run_id=run_id, audit_profile=task_meta["audit_profile"],
                     engine_mode=task_meta["engine_mode"], verification_level=task_meta["verification_level"],
                     max_concurrency=task_meta["max_concurrency"], token_budget=task_meta["token_budget"],
                     timeout_seconds=task_meta["timeout_seconds"], resume_state=resume_state,
@@ -1016,15 +1220,17 @@ async def run_v2_task_worker(
             except Exception as exc:
                 if cancel_event.is_set():
                     raise asyncio.CancelledError from exc
+                if isinstance(exc, LLMError):
+                    fatal = FatalLLMError.from_provider(exc, llm_service.config)
+                    if fatal is not None:
+                        raise fatal from None
                 if auto_retry_count >= 1 or not is_recoverable_error(exc):
                     raise
                 auto_retry_count = 1
                 automatic_resume = True
                 async with session_factory() as db:
-                    task = await db.get(AgentTask, task_id, with_for_update=True)
+                    task = await locked_run_task(db, task_id, run_id)
                     if task is None:
-                        return
-                    if task.status == AgentTaskStatus.CANCELLED:
                         raise asyncio.CancelledError
                     task.audit_plan = {**(task.audit_plan or {}), "auto_retry_count": 1}
                     task.status, task.error_message, task.completed_at = AgentTaskStatus.RUNNING, None, None
@@ -1034,12 +1240,8 @@ async def run_v2_task_worker(
                 resume_state = await load_resume_state(session_factory, task_id)
     except asyncio.CancelledError:
         async with session_factory() as db:
-            task = await db.get(AgentTask, task_id)
-            if task is not None and task.status not in {
-                AgentTaskStatus.COMPLETED,
-                AgentTaskStatus.FAILED,
-                AgentTaskStatus.CANCELLED,
-            }:
+            task = await locked_run_task(db, task_id, run_id)
+            if task is not None:
                 task.status = AgentTaskStatus.CANCELLED
                 task.completed_at = datetime.now(timezone.utc)
                 await db.commit()
@@ -1057,22 +1259,23 @@ async def run_v2_task_worker(
         raise
     except Exception as exc:
         logger.exception("v2 audit task %s failed: %s", task_id, exc)
-        async with session_factory() as db:
-            task = await db.get(AgentTask, task_id)
-            if task is not None:
-                task.status = AgentTaskStatus.FAILED
-                task.error_message = _clean_pg_value(str(exc)) or type(exc).__name__
-                task.completed_at = datetime.now(timezone.utc)
-                await db.commit()
         state = await load_resume_state(session_factory, task_id)
-        if state is not None:
-            state.update(status="failed", error=str(exc) or type(exc).__name__)
-            state["nodes"] = {aid: AgentTreeNodeRecord.model_validate(n).orchestrator_checkpoint()
-                              for aid, n in state.get("nodes", {}).items()}
-            await persist_checkpoint(session_factory, task_id, {
-                "agent_id": "orchestrator", "agent_name": "Audit orchestrator", "agent_type": "orchestrator",
-                "status": "failed", "checkpoint_type": "error", "checkpoint_name": "worker_error", "state_data": state,
-            })
+        async with session_factory() as db:
+            task = await locked_run_task(db, task_id, run_id)
+            if task is None:
+                return
+            task.status = AgentTaskStatus.FAILED
+            task.error_message = _clean_pg_value(str(exc)) or type(exc).__name__
+            task.completed_at = datetime.now(timezone.utc)
+            if state is not None:
+                state.update(status="failed", error=str(exc) or type(exc).__name__)
+                state["nodes"] = {aid: AgentTreeNodeRecord.model_validate(n).orchestrator_checkpoint()
+                                  for aid, n in state.get("nodes", {}).items()}
+                await _add_checkpoint(db, task, {
+                    "agent_id": "orchestrator", "agent_name": "Audit orchestrator", "agent_type": "orchestrator",
+                    "status": "failed", "checkpoint_type": "error", "checkpoint_name": "worker_error", "state_data": state,
+                })
+            await db.commit()
         await bus.publish(
             RuntimeEvent(
                 task_id=task_id,
@@ -1091,9 +1294,13 @@ async def run_v2_task_worker(
         except Exception:
             logger.warning("Could not close the v2 model adapter for task %s", task_id, exc_info=True)
         finally:
-            cleanup_workspace(task_id)
-            _task_buses.pop(task_id, None)
-            _cancel_events.pop(task_id, None)
+            cleanup_workspace(run_id)
+            if _task_buses.get(task_id) is bus:
+                _task_buses.pop(task_id)
+            if _cancel_events.get(task_id) is cancel_event:
+                _cancel_events.pop(task_id)
+            if _running_asyncio_tasks.get(task_id) is worker:
+                _running_asyncio_tasks.pop(task_id)
 
 
 def build_json_report(

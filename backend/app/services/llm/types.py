@@ -157,6 +157,80 @@ class LLMError(Exception):
         self.api_response = api_response  # API 服务器返回的原始错误信息
 
 
+_FATAL_LLM_MESSAGES = {
+    401: "API Key 无效或已过期",
+    402: "账户余额不足或配额已用尽",
+    403: "API Key 无权访问该模型",
+}
+
+
+def llm_error_status(error: BaseException | str, *, status_code: int | None = None,
+                     api_response: str | None = None) -> int | None:
+    """Use the provider status first. Some providers report depleted credit as a 429."""
+    status = (getattr(error, "status_code", None) or getattr(getattr(error, "response", None), "status_code", None)
+              or status_code)
+    message = f"{error} {getattr(error, 'code', '')} {api_response or getattr(error, 'api_response', '') or ''}".lower()
+    if status is None:
+        match = re.search(r"\b(?:http(?: error)?|status[_ ]code|error code)\s*[:=]?\s*(401|402|403|429)\b", message)
+        if match:
+            status = int(match[1])
+    if status in _FATAL_LLM_MESSAGES:
+        return status
+    if re.search(r"insufficient[_ -](?:quota|credits?|balance|funds)|payment required|out of credits|"
+                 r"not enough credits|credit balance is too low|exceeded your current quota|"
+                 r"billing[_ -]hard[_ -]limit|quota (?:(?:is|has been) )?exhausted|"
+                 r"余额不足|配额已用尽|额度已用尽|请充值", message):
+        return 402
+    if status is None:
+        if re.search(r"authenticationerror|authentication failed|unauthorized|(?:invalid|incorrect|expired)[_ -]api[_ -]key|"
+                     r"api[_ -]key\s*(?:(?:is |has )?(?:invalid|expired)|无效|已过期|未配置)|认证失败", message):
+            return 401
+        if re.search(r"permissiondeniederror|permission denied|insufficient permissions?|forbidden|无访问权限", message):
+            return 403
+    return status
+
+
+def sanitized_llm_detail(value: str | None, *secrets: str | None) -> str:
+    """Return a single displayable provider message. Redact before truncating."""
+    if not value:
+        return ""
+    text = str(value)
+    # SDKs sometimes embed a JSON error or its Python repr in the exception message.
+    field = re.search(r"""["']message["']\s*:\s*(["'])(.*?)\1(?:\s*[,}])""", text, re.S)
+    if field:
+        text = field[2]
+    text = re.sub(r"^(?:(?:[\w.]+(?:Error|Exception))\s*[:-]\s*)+", "", text.strip(), flags=re.I)
+    for secret in sorted({s for s in secrets if s}, key=len, reverse=True):
+        text = text.replace(secret, "[REDACTED]")
+    text = re.sub(r"""(?ix)(\b(?:authorization|(?:x[-_])?api[-_ ]?key(?:\s+provided)?|(?:access[-_]?|refresh[-_]?)?token|
+                      client[-_]secret|key)\b["']?\s*[:=]\s*)
+                      (?:"[^"]*"|'[^']*'|(?:(?:bearer|basic|token)\s+)?(?:\[REDACTED\]|[^\s,;&}"'\]]+))""",
+                  r"\1[REDACTED]", text)
+    text = re.sub(r"(?i)\b(?:bearer|basic)\s+[\w.+/~=-]+|\b(?:sk[-_]|gsk_|xai-|AIza)[\w.+/=*-]+|"
+                  r"\beyJ[\w-]+\.[\w-]+\.[\w-]+", "[REDACTED]", text)
+    return " ".join(text.replace("\x00", "").split())[:160]
+
+
+class FatalLLMError(LLMError):
+    """An account or credential failure shared by all calls using this configuration."""
+
+    @classmethod
+    def from_provider(cls, error: Exception | str, config: LLMConfig, *, status_code: int | None = None,
+                      api_response: str | None = None) -> Optional["FatalLLMError"]:
+        if isinstance(error, cls):
+            return error
+        status = llm_error_status(error, status_code=status_code, api_response=api_response)
+        if status not in _FATAL_LLM_MESSAGES:
+            return None
+        reason = _FATAL_LLM_MESSAGES[status]
+        detail = sanitized_llm_detail(api_response or getattr(error, "api_response", None) or str(error),
+                                      config.api_key, *config.custom_headers.values())
+        message = f"{reason} (HTTP {status})"
+        if detail and detail not in message:
+            message += f": {detail}"
+        return cls(message, config.provider, status, api_response=detail)
+
+
 # 各平台默认模型
 DEFAULT_MODELS: Dict[LLMProvider, str] = {
     LLMProvider.GEMINI: "gemini-4-carbon",

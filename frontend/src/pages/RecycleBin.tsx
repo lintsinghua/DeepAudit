@@ -129,7 +129,7 @@ export default function RecycleBin() {
       {/* Search Bar */}
       <div className="cyber-card p-0 relative z-10">
         <div className="cyber-card-header">
-          <Trash2 className="w-5 h-5 text-rose-400" />
+          <Trash2 className="w-5 h-5 text-rose-700 dark:text-rose-400" />
           <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">{translate("common:recycleBin")}</h3>
           <Badge className="ml-2 cyber-badge-muted">{deletedProjects.length} {translate("dashboard:projects")}</Badge>
         </div>
@@ -229,7 +229,7 @@ export default function RecycleBin() {
                   <Button
                     size="sm"
                     variant="outline"
-                    className="flex-1 h-9 cyber-btn-outline text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/10 hover:border-emerald-500/50"
+                    className="flex-1 h-9 cyber-btn-outline text-emerald-700 dark:text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/10 hover:border-emerald-500/50"
                     onClick={() => handleRestoreClick(project)}
                   >
                     <RotateCcw className="w-4 h-4 mr-2" />
@@ -238,7 +238,7 @@ export default function RecycleBin() {
                   <Button
                     size="sm"
                     variant="outline"
-                    className="flex-1 h-9 cyber-btn-outline text-rose-400 border-rose-500/30 hover:bg-rose-500/10 hover:border-rose-500/50"
+                    className="flex-1 h-9 cyber-btn-outline text-rose-700 dark:text-rose-400 border-rose-500/30 hover:bg-rose-500/10 hover:border-rose-500/50"
                     onClick={() => handlePermanentDeleteClick(project)}
                   >
                     <Trash2 className="w-4 h-4 mr-2" />
@@ -267,7 +267,7 @@ export default function RecycleBin() {
       <AlertDialog open={showRestoreDialog} onOpenChange={setShowRestoreDialog}>
         <AlertDialogContent className="cyber-card p-0 cyber-dialog max-w-md !fixed">
           <AlertDialogHeader className="cyber-card-header">
-            <RotateCcw className="w-5 h-5 text-emerald-400" />
+            <RotateCcw className="w-5 h-5 text-emerald-700 dark:text-emerald-400" />
             <AlertDialogTitle className="text-lg font-bold uppercase tracking-wider text-foreground">
               {translate("dashboard:restoreProject")}
             </AlertDialogTitle>
@@ -293,8 +293,8 @@ export default function RecycleBin() {
       <AlertDialog open={showPermanentDeleteDialog} onOpenChange={setShowPermanentDeleteDialog}>
         <AlertDialogContent className="cyber-card p-0 cyber-dialog max-w-md !fixed">
           <AlertDialogHeader className="p-4 border-b border-rose-500/30 bg-rose-500/10 flex flex-row items-center gap-2">
-            <AlertTriangle className="w-5 h-5 text-rose-400" />
-            <AlertDialogTitle className="text-lg font-bold uppercase tracking-wider text-rose-400">
+            <AlertTriangle className="w-5 h-5 text-rose-700 dark:text-rose-400" />
+            <AlertDialogTitle className="text-lg font-bold uppercase tracking-wider text-rose-700 dark:text-rose-400">
               {translate("dashboard:permanentlyDeleteProject")}
             </AlertDialogTitle>
           </AlertDialogHeader>
@@ -302,11 +302,11 @@ export default function RecycleBin() {
             {translate("dashboard:deleteProjectPrompt", { name: selectedProject?.name })}
             <br /><br />
             <div className="bg-rose-500/10 border border-rose-500/30 p-4 rounded">
-              <p className="text-rose-400 font-bold mb-2 uppercase flex items-center">
+              <p className="text-rose-700 dark:text-rose-400 font-bold mb-2 uppercase flex items-center">
                 <AlertTriangle className="w-4 h-4 mr-2" />
                 {translate("dashboard:thisActionCannotBeUndone")}
               </p>
-              <ul className="list-disc list-inside text-rose-300/80 space-y-1 text-xs">
+              <ul className="list-disc list-inside text-rose-700 dark:text-rose-300/90 space-y-1 text-xs">
                 <li>{translate("dashboard:projectDataWillBePermanentlyDeleted")}</li>
                 <li>{translate("dashboard:relatedAuditTasksMayBeAffected")}</li>
                 <li>{translate("dashboard:recoveryWillBeImpossible")}</li>

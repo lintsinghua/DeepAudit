@@ -11,9 +11,12 @@ LiteLLM 统一适配器
 import asyncio
 import json
 import logging
+import re
 from dataclasses import asdict
 from urllib.parse import urlsplit
 from typing import Dict, Any, Optional
+
+import httpx
 from ..tokenizer import TokenEstimator
 from ..base_adapter import BaseLLMAdapter, model_http_client, _reject_redirect
 from ..types import (
@@ -23,8 +26,9 @@ from ..types import (
     LLMUsage,
     LLMProvider,
     LLMError,
+    FatalLLMError,
     DEFAULT_BASE_URLS,
-    is_allowlisted_endpoint, parse_custom_headers, validate_outbound_endpoint_ip,
+    is_allowlisted_endpoint, parse_custom_headers, sanitized_llm_detail, trusted_model_endpoint, validate_outbound_endpoint_ip,
 )
 from ..prompt_cache import prompt_cache_manager, estimate_tokens
 
@@ -202,43 +206,22 @@ class LiteLLMAdapter(BaseLLMAdapter):
         return self._provider_client
 
     def _extract_api_response(self, error: Exception) -> Optional[str]:
-        """从异常中提取 API 服务器返回的原始响应信息"""
-        error_str = str(error)
-
-        # 尝试提取 JSON 格式的错误信息
-        import re
-        import json
-
-        # 匹配 {'error': {...}} 或 {"error": {...}} 格式
-        json_pattern = r"\{['\"]error['\"]:\s*\{[^}]+\}\}"
-        match = re.search(json_pattern, error_str)
-        if match:
+        """Prefer the provider's message to the SDK's exception wrapper."""
+        body = getattr(error, "body", None)
+        response = getattr(error, "response", None)
+        if not body and isinstance(response, httpx.Response):
             try:
-                # 将单引号替换为双引号以便 JSON 解析
-                json_str = match.group().replace("'", '"')
-                error_obj = json.loads(json_str)
-                if 'error' in error_obj:
-                    err = error_obj['error']
-                    code = err.get('code', '')
-                    message = err.get('message', '')
-                    return f"[{code}] {message}" if code else message
-            except:
+                body = response.json()
+            except ValueError:
+                body = response.text
+            except httpx.ResponseNotRead:
                 pass
-
-        # 尝试提取 message 字段
-        message_pattern = r"['\"]message['\"]:\s*['\"]([^'\"]+)['\"]"
-        match = re.search(message_pattern, error_str)
-        if match:
-            return match.group(1)
-
-        # 尝试从 litellm 异常中获取原始消息
-        if hasattr(error, 'message'):
-            return error.message
-        if hasattr(error, 'llm_provider'):
-            # litellm 异常通常包含原始错误信息
-            return error_str.split(' - ')[-1] if ' - ' in error_str else None
-
-        return None
+        if isinstance(body, dict):
+            body = body.get("error", body)
+        if isinstance(body, dict):
+            body = body.get("message")
+        detail = body if isinstance(body, str) and body else getattr(error, "api_response", None) or str(error)
+        return sanitized_llm_detail(detail, self.config.api_key, *self.config.custom_headers.values()) or None
 
     def _get_api_base(self) -> Optional[str]:
         """获取 API 基础 URL"""
@@ -259,7 +242,7 @@ class LiteLLMAdapter(BaseLLMAdapter):
     async def complete(self, request: LLMRequest) -> LLMResponse:
         """使用 LiteLLM 发送请求"""
         try:
-            await self.validate_config()
+            self._validate_request_config()
             return await self.retry(lambda: self._send_request(request))
         except Exception as error:
             self.handle_error(error, f"LiteLLM ({self.config.provider.value}) API调用失败")
@@ -316,32 +299,17 @@ class LiteLLMAdapter(BaseLLMAdapter):
         try:
             # 调用 LiteLLM
             response = await litellm.acompletion(client=self._request_client(), **kwargs)
-        except litellm.exceptions.AuthenticationError as e:
-            api_response = self._extract_api_response(e)
-            raise LLMError(f"API Key 无效或已过期", self.config.provider, 401, api_response=api_response)
-        except litellm.exceptions.RateLimitError as e:
-            error_msg = str(e)
-            api_response = self._extract_api_response(e)
-            # 区分"余额不足"和"频率超限"
-            if any(keyword in error_msg for keyword in ["余额不足", "资源包", "充值", "quota", "insufficient", "balance"]):
-                raise LLMError(f"账户余额不足或配额已用尽，请充值后重试", self.config.provider, 402, api_response=api_response)
-            raise LLMError(f"API 调用频率超限，请稍后重试", self.config.provider, 429, api_response=api_response)
-        except litellm.exceptions.APIConnectionError as e:
-            api_response = self._extract_api_response(e)
-            raise LLMError(f"无法连接到 API 服务", self.config.provider, api_response=api_response)
-        except litellm.exceptions.APIError as e:
-            api_response = self._extract_api_response(e)
-            raise LLMError(f"API 错误", self.config.provider, getattr(e, 'status_code', None), api_response=api_response)
         except Exception as e:
-            # 捕获其他异常并重新抛出
-            error_msg = str(e)
             api_response = self._extract_api_response(e)
-            if "invalid_api_key" in error_msg.lower() or "incorrect api key" in error_msg.lower():
-                raise LLMError(f"API Key 无效", self.config.provider, 401, api_response=api_response)
-            elif "authentication" in error_msg.lower():
-                raise LLMError(f"认证失败", self.config.provider, 401, api_response=api_response)
-            elif any(keyword in error_msg for keyword in ["余额不足", "资源包", "充值", "quota", "insufficient", "balance"]):
-                raise LLMError(f"账户余额不足或配额已用尽", self.config.provider, 402, api_response=api_response)
+            fatal = FatalLLMError.from_provider(e, self.config, api_response=api_response)
+            if fatal is not None:
+                raise fatal from None
+            if isinstance(e, litellm.exceptions.RateLimitError):
+                raise LLMError("API 调用频率超限，请稍后重试", self.config.provider, 429, api_response=api_response)
+            if isinstance(e, litellm.exceptions.APIConnectionError):
+                raise LLMError("无法连接到 API 服务", self.config.provider, api_response=api_response)
+            if isinstance(e, litellm.exceptions.APIError):
+                raise LLMError("API 错误", self.config.provider, e.status_code, api_response=api_response)
             raise
 
         # 解析响应
@@ -371,7 +339,7 @@ class LiteLLMAdapter(BaseLLMAdapter):
         import litellm
         from openai import AsyncStream
 
-        await self.validate_config()
+        self._validate_request_config()
         litellm.cache = None
         litellm.drop_params = True
         kwargs = self._request_kwargs(request)
@@ -407,8 +375,8 @@ class LiteLLMAdapter(BaseLLMAdapter):
         try:
             first_timeout = self.config.llm_first_token_timeout
             deadline = asyncio.get_running_loop().time() + first_timeout if first_timeout is not None else None
-            client = self._request_client()
             async with asyncio.timeout_at(deadline):
+                client = self._request_client()
                 response = await litellm.acompletion(client=client, **kwargs)
                 # Deferred native streams otherwise switch to LiteLLM's shared HTTP client.
                 if (self._api_base and not is_allowlisted_endpoint(self._api_base)
@@ -478,96 +446,35 @@ class LiteLLMAdapter(BaseLLMAdapter):
             yield {"type": "error", "error_type": "timeout", "error": "Model stream timed out",
                    "user_message": "等待模型输出超时", "accumulated": accumulated_content, "usage": None}
 
-        except litellm.exceptions.RateLimitError as e:
-            # 速率限制错误 - 需要特殊处理
-            logger.error(f"Stream rate limit error: {e}")
-            error_msg = str(e)
-            # 区分"余额不足"和"频率超限"
-            if any(keyword in error_msg.lower() for keyword in ["余额不足", "资源包", "充值", "quota", "exceeded", "billing"]):
-                error_type = "quota_exceeded"
-                user_message = "API 配额已用尽，请检查账户余额或升级计划"
-            else:
-                error_type = "rate_limit"
-                # 尝试从错误消息中提取重试时间
-                import re
-                retry_match = re.search(r"retry\s*(?:in|after)\s*(\d+(?:\.\d+)?)\s*s", error_msg, re.IGNORECASE)
-                retry_seconds = float(retry_match.group(1)) if retry_match else 60
-                user_message = f"API 调用频率超限，建议等待 {int(retry_seconds)} 秒后重试"
-
-            output_tokens_estimate = estimate_tokens(
-                accumulated_content, self.config.model
-            ) if accumulated_content else 0
-            yield {
-                "type": "error",
-                "error_type": error_type,
-                "error": error_msg,
-                "user_message": user_message,
-                "accumulated": accumulated_content,
-                "usage": {
-                    "prompt_tokens": input_tokens_estimate,
-                    "completion_tokens": output_tokens_estimate,
-                    "total_tokens": input_tokens_estimate + output_tokens_estimate,
-                } if accumulated_content else None,
-            }
-
-        except litellm.exceptions.AuthenticationError as e:
-            # 认证错误 - API Key 无效
-            logger.error(f"Stream authentication error: {e}")
-            yield {
-                "type": "error",
-                "error_type": "authentication",
-                "error": str(e),
-                "user_message": "API Key 无效或已过期，请检查配置",
-                "accumulated": accumulated_content,
-                "usage": None,
-            }
-
-        except litellm.exceptions.APIConnectionError as e:
-            # 连接错误 - 网络问题
-            logger.error(f"Stream connection error: {e}")
-            yield {
-                "type": "error",
-                "error_type": "connection",
-                "error": str(e),
-                "user_message": "无法连接到 API 服务，请检查网络连接",
-                "accumulated": accumulated_content,
-                "usage": None,
-            }
-
         except Exception as e:
-            # 其他错误 - 检查是否是包装的速率限制错误
-            error_msg = str(e)
-            logger.error(f"Stream error: {e}")
-
-            # 检查是否是包装的速率限制错误（如 ServiceUnavailableError 包装 RateLimitError）
-            is_rate_limit = any(keyword in error_msg.lower() for keyword in [
-                "ratelimiterror", "rate limit", "429", "resource_exhausted",
-                "quota exceeded", "too many requests"
-            ])
-
-            if is_rate_limit:
-                # 按速率限制错误处理
-                import re
-                # 检查是否是配额用尽
-                if any(keyword in error_msg.lower() for keyword in ["quota", "exceeded", "billing"]):
-                    error_type = "quota_exceeded"
-                    user_message = "API 配额已用尽，请检查账户余额或升级计划"
-                else:
-                    error_type = "rate_limit"
-                    retry_match = re.search(r"retry\s*(?:in|after)\s*(\d+(?:\.\d+)?)\s*s", error_msg, re.IGNORECASE)
-                    retry_seconds = float(retry_match.group(1)) if retry_match else 60
-                    user_message = f"API 调用频率超限，建议等待 {int(retry_seconds)} 秒后重试"
+            detail = self._extract_api_response(e)
+            fatal = FatalLLMError.from_provider(e, self.config, api_response=detail)
+            status = getattr(e, "status_code", None)
+            if fatal is not None:
+                status = fatal.status_code
+                error_type = {401: "authentication", 402: "quota_exceeded", 403: "permission_denied"}[status]
+                user_message = str(fatal)
+            elif isinstance(e, litellm.exceptions.APIConnectionError):
+                error_type, user_message = "connection", "无法连接到 API 服务，请检查网络连接"
+            elif status == 429 or re.search(r"ratelimiterror|rate limit|\b429\b|resource_exhausted|quota exceeded|too many requests",
+                                            str(e), re.I):
+                error_type = "rate_limit"
+                retry_match = re.search(r"retry\s*(?:in|after)\s*(\d+(?:\.\d+)?)\s*s", str(e), re.I)
+                retry_seconds = float(retry_match[1]) if retry_match else 60
+                user_message = f"API 调用频率超限，建议等待 {int(retry_seconds)} 秒后重试"
             else:
                 error_type = "unknown"
                 user_message = "LLM 调用发生错误，请重试"
-
+            logger.error("Stream %s error: %s", error_type, detail)
             output_tokens_estimate = estimate_tokens(
                 accumulated_content, self.config.model
             ) if accumulated_content else 0
             yield {
                 "type": "error",
                 "error_type": error_type,
-                "error": error_msg,
+                "status_code": status,
+                "error": detail,
+                "api_response": detail,
                 "user_message": user_message,
                 "accumulated": accumulated_content,
                 "usage": {
@@ -585,11 +492,18 @@ class LiteLLMAdapter(BaseLLMAdapter):
                 await close()
 
     async def validate_config(self) -> bool:
-        """验证配置"""
-        if self.config.provider in {LLMProvider.OPENAI_COMPATIBLE, LLMProvider.AZURE} and not self._api_base:
-            raise LLMError("该提供商需要配置 Base URL", self.config.provider)
+        """Explicit preflight, including DNS for custom endpoints."""
+        self._validate_request_config()
         if self._api_base and not is_allowlisted_endpoint(self._api_base):
             await asyncio.to_thread(validate_outbound_endpoint_ip, self._api_base)
+        return True
+
+    def _validate_request_config(self) -> bool:
+        """Actual requests resolve and pin the destination in the HTTP request hook."""
+        if self.config.provider in {LLMProvider.OPENAI_COMPATIBLE, LLMProvider.AZURE} and not self._api_base:
+            raise LLMError("该提供商需要配置 Base URL", self.config.provider)
+        if self._api_base:
+            trusted_model_endpoint(self._api_base)
         # LiteLLM treats this prefix as a reference to a process secret.
         if self.config.api_key and self.config.api_key.startswith("os.environ/"):
             raise LLMError("API Key 必须是密钥值", self.config.provider)

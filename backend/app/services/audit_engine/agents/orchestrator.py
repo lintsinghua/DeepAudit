@@ -18,6 +18,7 @@ from typing import Literal
 from docker.errors import DockerException
 
 from app.services.llm import LLMService
+from app.services.llm.types import FatalLLMError
 from app.utils.async_utils import prepare_in_thread
 
 from ..blackboard import AuditBlackboard, AuditSlice, CustomTaintSpec, HardGateValidator, SastSignal
@@ -57,10 +58,11 @@ from .prompts import (
     HUNTER_SYSTEM_PROMPTS,
     VERIFIER_SYSTEM_PROMPT,
 )
-from .slicer import RiskWeightedSlicer
+from .slicer import MAX_VARIANT_SLICES, RiskWeightedSlicer
 
 
 _FAILED_ATTEMPTS = {"failed", "max_iterations", "budget_exhausted", "cancelled"}
+_FULL_SLICE_INTERVAL = 16
 _TEST_FILENAME = re.compile(r"^(?:tests?|specs?)(?:[._-]|$)|[._-](?:tests?|specs?)$|(?:Tests?|Specs?)$")
 
 
@@ -126,6 +128,7 @@ class AuditOrchestrator:
         self.on_checkpoint = on_checkpoint
         self.checkpoint_lock = asyncio.Lock()
         self._last_checkpoint_board: dict | None = None
+        self._checkpoint_warning_count = 0
         self.agent_checkpoints: dict[str, dict] = {}
         self.slice_checkpoints: dict[str, dict] = {}
         self.finding_checkpoints: dict[tuple[str, str], dict] = {}
@@ -279,7 +282,8 @@ class AuditOrchestrator:
                 "tool_calls": sum(n.tool_calls for n in self.nodes.values()), "findings_count": len(board["findings"]),
                 "checkpoint_type": checkpoint_type, "checkpoint_name": checkpoint_name, "state_data": state,
             })
-            self._last_checkpoint_board = board
+            self._last_checkpoint_board = {**board, "slices": board["slices"].copy()}
+            self._checkpoint_warning_count = len(state["warnings"])
             return result
 
     async def _restore(self, state: dict):
@@ -318,6 +322,19 @@ class AuditOrchestrator:
                     self.finding_checkpoints[node.role, fid] = ckpt
         self.budget.account_interrupted_calls()
 
+    async def _save_slice_state(self, item: AuditSlice):
+        async with self.checkpoint_lock:
+            value = item.model_dump()
+            elapsed = self._prior_duration_ms + round((monotonic() - self._run_started) * 1000)
+            await self.on_checkpoint({
+                "agent_id": "orchestrator", "agent_name": self.root_node.name, "agent_type": "orchestrator",
+                "status": self.status, "checkpoint_type": "slice_state", "checkpoint_name": f"slice:{item.slice_id}",
+                "state_data": {"version": 2, "phase": self.phase, "slice_id": item.slice_id},
+                "metadata": {"active_duration_ms": elapsed, "blackboard_delta": {"slices": {item.slice_id: value}}},
+            })
+            if self._last_checkpoint_board is not None:
+                self._last_checkpoint_board["slices"][item.slice_id] = value
+
     async def _baseline(self, stack: AsyncExitStack, scratch: Path):
         database = scratch / "index.sqlite"
         repo = await prepare_in_thread(
@@ -338,6 +355,7 @@ class AuditOrchestrator:
                     await self._warn(selection.fallback_notice)
                 sandbox = PersistentSandbox(
                     SandboxSpec(task_id=self.config.task_id, profile=selection.profile,
+                                labels={"deepaudit.run_id": self.config.run_id} if self.config.run_id else {},
                                 exclude_patterns=self.config.exclude_patterns)
                 )
                 stack.push_async_callback(sandbox.close)
@@ -426,6 +444,8 @@ class AuditOrchestrator:
         iterations=50,
         resume_checkpoint: dict | None = None,
     ):
+        if self.gateway.fatal_error is not None:
+            raise self.gateway.fatal_error
         if self.budget_limited or self.cancel.is_set():
             return
         if resume_checkpoint:
@@ -569,7 +589,7 @@ class AuditOrchestrator:
                         "metadata": metadata,
                     })
                     if wrote:
-                        self._last_checkpoint_board = board
+                        self._last_checkpoint_board = {**board, "slices": board["slices"].copy()}
                 last_point = point
 
         runner = AgentRunner(
@@ -629,7 +649,8 @@ class AuditOrchestrator:
             await save(checkpoint)
             state = checkpoint["state"]
             if (result.status in {"failed", "max_iterations"} and not attempt and self.config.max_auto_retries >= 1
-                    and not self.cancel.is_set() and not self.budget_limited and not state["in_flight_write"]
+                    and not self.cancel.is_set() and self.gateway.fatal_error is None
+                    and not self.budget_limited and not state["in_flight_write"]
                     and state.get("retryable", True) and is_recoverable_error(result.error or "")):
                 attempt = 1
                 await save({**checkpoint, "auto_retry_count": attempt})
@@ -637,6 +658,8 @@ class AuditOrchestrator:
                 result = await execute(checkpoint)
             node.status = result.status
             node.result_summary = result.error or result.final_text
+            if result.status == "failed" and self.gateway.fatal_error is not None:
+                raise self.gateway.fatal_error
             artifacts = result.submitted_artifacts
             required = {
                 "architect": "architecture_plan",
@@ -702,12 +725,16 @@ class AuditOrchestrator:
                 key=lambda s: s.priority,
             )
             active = sum(s.status != "skipped_budget" for s in self.slices)
+            active_variants = sum(s.status != "skipped_budget" and s.slice_type == "variant_expansion"
+                                  for s in self.slices)
             for item in self.slices:
                 if item.status in {"failed", "running"}:
                     item.status = "pending"
-                elif item.status == "skipped_budget" and (self.slicer.cap is None or active < self.slicer.cap):
+                elif (item.status == "skipped_budget" and (self.slicer.cap is None or active < self.slicer.cap)
+                      and (item.slice_type != "variant_expansion" or active_variants < MAX_VARIANT_SLICES)):
                     item.status = "pending"
                     active += 1
+                    active_variants += item.slice_type == "variant_expansion"
                 await self.board.add_slice(item)
             await self._save_orchestrator_checkpoint("phase", "architect_complete")
             return
@@ -740,8 +767,8 @@ class AuditOrchestrator:
                     await self.taint_backend.run_taint_analysis(self.sandbox, spec), custom=True
                 )
                 snapshot = await self.board.to_snapshot()
-        self.slices = self.slicer.plan(
-            self.index,
+        self.slices = await self.index.read_in_thread(
+            self.slicer.plan,
             (SastSignal.model_validate(s) for s in snapshot["signals"].values()),
             (AuditSlice.model_validate(s) for s in snapshot["slices"].values()),
             p0_signals=self.p0_signals,
@@ -766,13 +793,19 @@ class AuditOrchestrator:
         async def bounded(first):
             async with self.slots:
                 for item in chain((first,), queue):
-                    if self.cancel.is_set() or self.budget_limited:
+                    if self.cancel.is_set() or self.budget_limited or self.gateway.fatal_error is not None:
                         return
                     await work(item)
 
-        async with asyncio.TaskGroup() as group:
-            for item in islice(queue, self.config.max_concurrency):
-                group.create_task(bounded(item))
+        try:
+            async with asyncio.TaskGroup() as group:
+                for item in islice(queue, self.config.max_concurrency):
+                    group.create_task(bounded(item))
+        except ExceptionGroup:
+            # TaskGroup has cancelled and joined the siblings. Report the first provider failure.
+            if self.gateway.fatal_error is not None:
+                raise self.gateway.fatal_error from None
+            raise
 
     async def _packet(self, items):
         """Keep large assignments accessible through the existing paginated artifact tool."""
@@ -813,18 +846,30 @@ class AuditOrchestrator:
                 resume_checkpoint=self.slice_checkpoints.get(slice_.slice_id),
             )
 
-        async def hunt_and_save(item):
-            try:
-                await hunt(item)
-            finally:
-                await self._save_orchestrator_checkpoint("slice", f"slice:{item[1].slice_id}")
+        async def hunt_group(assignments):
+            completed = 0
 
-        await self._pool((("orchestrator", s) for s in self.slices if s.status == "pending"), hunt_and_save)
+            async def hunt_and_save(item):
+                nonlocal completed
+                try:
+                    await hunt(item)
+                finally:
+                    completed += 1
+                    if (not self.on_checkpoint or item[1].status != "completed"
+                            or len(self.warnings) != self._checkpoint_warning_count or completed in (1, len(assignments))
+                            or completed % _FULL_SLICE_INTERVAL == 0):
+                        await self._save_orchestrator_checkpoint("slice", f"slice:{item[1].slice_id}")
+                    else:
+                        await self._save_slice_state(item[1])
+
+            await self._pool(assignments, hunt_and_save)
+
+        await hunt_group([("orchestrator", s) for s in self.slices if s.status == "pending"])
         snapshot = await self.board.to_snapshot()
-        variants = self.slicer.variants(snapshot, self.slices)
+        variants = await asyncio.to_thread(self.slicer.variants, snapshot, self.slices)
         for _, item in variants:
             await self.board.add_slice(item)
-        await self._pool(((p, s) for p, s in variants if s.status == "pending"), hunt_and_save)
+        await hunt_group([(p, s) for p, s in variants if s.status == "pending"])
 
     async def _review(self, *, verify: bool):
         if verify and not self.config.enable_verifier:
@@ -951,6 +996,8 @@ class AuditOrchestrator:
                 await self._hunters()
             else:
                 await self._review(verify=phase == "verification")
+            if self.on_checkpoint and phase in {"hunting", "critic", "verification"}:
+                await self._save_orchestrator_checkpoint("phase", f"{phase}_complete")
         self.status = (
             "budget_exhausted"
             if self.budget_limited
@@ -1011,7 +1058,8 @@ class AuditOrchestrator:
                 raise
             except Exception as exc:
                 self.status, self.error = "failed", str(exc) or type(exc).__name__
-                await self._event("error", self.error)
+                if not (self.config.raise_on_error and isinstance(exc, FatalLLMError)):
+                    await self._event("error", self.error)
                 if self.config.raise_on_error:
                     raise
             finally:

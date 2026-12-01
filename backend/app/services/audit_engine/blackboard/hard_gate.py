@@ -1,7 +1,9 @@
 import re
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from functools import cached_property
 from pathlib import Path
+from typing import NamedTuple
 
 from pygments.lexer import Lexer
 from pygments.lexers import get_lexer_for_filename
@@ -10,6 +12,7 @@ from pygments.lexers.special import TextLexer
 from pygments.token import Comment, String
 from pygments.util import ClassNotFound
 
+from ..intelligence.languages import LANGUAGE_BY_SUFFIX, SourceExtractor
 from .models import CandidateFinding
 
 _TOKEN = re.compile(r"[\w$]+|===|!==|==|!=|<=|>=|=>|->|::|&&|\|\||\.\.\.|[^\s]")
@@ -38,6 +41,7 @@ def _lex_lines(text: str, lexer: Lexer) -> list[list[_Lexeme]]:
 
 @dataclass
 class _Source:
+    path: Path
     lines: list[str]
     lexer: Lexer
     tokens: list[list[_Lexeme]]
@@ -52,10 +56,23 @@ class _Source:
         except ClassNotFound:
             lexer = TextLexer()
         lines = text.removesuffix("\n").split("\n") if text else []
-        return cls(lines, lexer, _lex_lines(text, lexer))
+        return cls(path, lines, lexer, _lex_lines(text, lexer))
+
+    @cached_property
+    def symbols(self):
+        language = LANGUAGE_BY_SUFFIX.get(self.path.suffix.lower())
+        if language is None:
+            return []
+        return SourceExtractor().extract(self.path.name, "\n".join(self.lines).encode(), language).symbols
 
 
-def _match_snippet(snippet: str, source: _Source, start: int, end: int) -> str | None:
+class _Match(NamedTuple):
+    line_start: int
+    line_end: int
+    code_snippet: str
+
+
+def _match_snippet(snippet: str, source: _Source, start: int, end: int) -> _Match | None:
     if not snippet.strip():
         return None
     expected = [token for row in _lex_lines(snippet, source.lexer) for token in row]
@@ -66,7 +83,7 @@ def _match_snippet(snippet: str, source: _Source, start: int, end: int) -> str |
         for i in range(len(window) - len(quoted) + 1):
             original = window[i : i + len(quoted)]
             if [line.strip() for line in original] == quoted:
-                return "\n".join(original)
+                return _Match(start + i + 1, start + i + len(original), "\n".join(original))
         return None
     actual = []
     line_numbers = []
@@ -89,17 +106,17 @@ def _match_snippet(snippet: str, source: _Source, start: int, end: int) -> str |
     meaningful = significant(expected)
     if not meaningful or meaningful != significant(actual[first:last]):
         return None
-    return "\n".join(source.lines[line_numbers[first] : line_numbers[last - 1] + 1])
+    start, end = line_numbers[first], line_numbers[last - 1] + 1
+    return _Match(start + 1, end, "\n".join(source.lines[start:end]))
 
 
-def _has_symbol(symbol: str, lines: list[str], start: int, end: int) -> bool:
+def _has_symbol(symbol: str, source: _Source, start: int, end: int) -> bool:
     bare = re.split(r"::|->|[.#/]", symbol.partition("(")[0])[-1].strip()
     if not re.fullmatch(r"(?:[^\W\d]|\$)[\w$]*", bare):
         return False
-    identifier = re.compile(r"(?<![\w$])" + re.escape(bare) + r"(?![\w$])")
-    return any(identifier.search(line) for line in lines[max(0, start - 6) : end + 5]) or any(
-        identifier.search(line) for line in lines
-    )
+    if any((False, bare) in row for row in source.tokens[start - 1:end]):
+        return True
+    return any(s.name == bare and s.line_start <= start and end <= s.line_end for s in source.symbols)
 
 
 def _is_config_file(path: Path) -> bool:
@@ -115,8 +132,12 @@ class HardGateValidator:
             raise NotADirectoryError(self.project_root)
 
     def validate(self, finding: CandidateFinding) -> tuple[bool, list[str], dict[int, str]]:
+        passed, errors, matches = self.validate_aligned(finding)
+        return passed, errors, {key: match.code_snippet for key, match in matches.items()}
+
+    def validate_aligned(self, finding: CandidateFinding) -> tuple[bool, list[str], dict[int, _Match]]:
         errors: list[str] = []
-        repairs: dict[int, str] = {}
+        repairs: dict[int, _Match] = {}
         files: dict[Path, _Source] = {}
 
         def location(name: str | None, start: int | None, end: int | None) -> Path:
@@ -150,27 +171,23 @@ class HardGateValidator:
             except (OSError, ValueError, RuntimeError) as exc:
                 errors.append(f"{label}: {exc}")
                 continue
-            if (
-                path == primary
-                and step.line_start <= finding.line_end
-                and step.line_end >= finding.line_start
-            ):
-                primary_covered = True
             source = files[path]
             config = _is_config_file(path)
-            if config:
-                start, end = step.line_start - 1, step.line_end
-            else:
-                start, end = max(0, step.line_start - 4), step.line_end + 3
+            start, end = step.line_start - 1, step.line_end
             matched = _match_snippet(step.code_snippet, source, start, end)
-            if matched is None or (config and step.code_snippet.strip() not in matched):
+            if matched is None and not config:
+                matched = _match_snippet(step.code_snippet, source, max(0, start - 3), end + 3)
+            if matched is None or (config and step.code_snippet.strip() not in matched.code_snippet):
                 errors.append(f"{label}: snippet does not match the cited source")
-            elif matched != step.code_snippet:
+                continue
+            if path == primary and matched.line_start <= finding.line_end and matched.line_end >= finding.line_start:
+                primary_covered = True
+            if matched != (step.line_start, step.line_end, step.code_snippet):
                 repairs[step.step] = matched
             if not config and step.symbol is not None and not _has_symbol(
-                step.symbol, source.lines, step.line_start, step.line_end
+                step.symbol, source, matched.line_start, matched.line_end
             ):
-                errors.append(f"{label}: symbol {step.symbol!r} does not occur in the file")
+                errors.append(f"{label}: symbol {step.symbol!r} does not match the located evidence")
         if primary and finding.evidence_chain and not primary_covered:
             errors.append("Primary location is not covered by an evidence step")
         finding.hard_gate_passed = not errors
