@@ -6,30 +6,48 @@
 import base64
 import hashlib
 import json
+import logging
+from functools import lru_cache
 from typing import Optional
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 from app.core.config import settings
+
+
+logger = logging.getLogger(__name__)
+
+
+def _derived_key(passphrase: str) -> bytes:
+    return base64.urlsafe_b64encode(hashlib.sha256(passphrase.encode()).digest())
+
+
+@lru_cache(maxsize=1)
+def _keyring(configured_keys: str, legacy_secret: str) -> MultiFernet:
+    ciphers = []
+    for key in configured_keys.split(","):
+        key = key.strip()
+        if key:
+            try:
+                cipher = Fernet(key.encode())
+            except ValueError:
+                cipher = Fernet(_derived_key(key))
+            ciphers.append(cipher)
+    ciphers.append(Fernet(_derived_key(legacy_secret)))
+    return MultiFernet(ciphers)
 
 
 class EncryptionService:
     """加密服务 - 用于加密和解密敏感信息"""
     
     _instance: Optional['EncryptionService'] = None
-    _fernet: Optional[Fernet] = None
     
     def __new__(cls):
         if cls._instance is None:
             cls._instance = super().__new__(cls)
-            cls._instance._init_fernet()
         return cls._instance
-    
-    def _init_fernet(self):
-        """初始化 Fernet 加密器，使用 SECRET_KEY 派生密钥"""
-        # 使用 SHA256 哈希 SECRET_KEY 生成 32 字节密钥
-        key_bytes = hashlib.sha256(settings.SECRET_KEY.encode()).digest()
-        # Fernet 需要 base64 编码的 32 字节密钥
-        fernet_key = base64.urlsafe_b64encode(key_bytes)
-        self._fernet = Fernet(fernet_key)
+
+    @property
+    def keyring(self) -> MultiFernet:
+        return _keyring(settings.ENCRYPTION_KEYS, settings.SECRET_KEY)
     
     def encrypt(self, plaintext: str) -> str:
         """
@@ -44,7 +62,7 @@ class EncryptionService:
         if not plaintext:
             return ""
         
-        encrypted = self._fernet.encrypt(plaintext.encode('utf-8'))
+        encrypted = self.keyring.encrypt(plaintext.encode('utf-8'))
         return encrypted.decode('utf-8')
     
     def decrypt(self, ciphertext: str) -> str:
@@ -61,10 +79,11 @@ class EncryptionService:
             return ""
         
         try:
-            decrypted = self._fernet.decrypt(ciphertext.encode('utf-8'))
+            decrypted = self.keyring.decrypt(ciphertext.encode('utf-8'))
             return decrypted.decode('utf-8')
-        except Exception:
-            # 如果解密失败，可能是未加密的旧数据，直接返回原值
+        except InvalidToken:
+            if ciphertext.startswith("gAAAAA"):
+                logger.warning("Cannot decrypt Fernet credential: invalid token or missing encryption key")
             return ciphertext
     
     def is_encrypted(self, value: str) -> bool:
@@ -82,9 +101,9 @@ class EncryptionService:
         
         try:
             # 尝试解密，如果成功说明是加密的
-            self._fernet.decrypt(value.encode('utf-8'))
+            self.keyring.decrypt(value.encode('utf-8'))
             return True
-        except Exception:
+        except InvalidToken:
             return False
 
 
@@ -102,13 +121,26 @@ def decrypt_sensitive_data(data: str) -> str:
     return encryption_service.decrypt(data)
 
 
+def reencrypt_value(value: str) -> str:
+    """Rotate a credential onto the primary key, preserving its Fernet timestamp."""
+    if not value:
+        return ""
+    try:
+        return encryption_service.keyring.rotate(value.encode()).decode()
+    except InvalidToken:
+        if value.startswith("gAAAAA"):
+            logger.warning("Cannot rotate Fernet credential: invalid token or missing encryption key")
+            raise
+        return encrypt_sensitive_data(value)
+
+
 def protect_embedding_key(other_config: dict) -> dict:
     """Encrypt the embedding credential in a saved configuration or legacy backup."""
     embedding = other_config.get("embedding_config")
     key = embedding.get("api_key") if isinstance(embedding, dict) else None
     if not key or encryption_service.is_encrypted(key):
         return other_config
-    return {**other_config, "embedding_config": {**embedding, "api_key": encrypt_sensitive_data(key)}}
+    return {**other_config, "embedding_config": {**embedding, "api_key": reencrypt_value(key)}}
 
 
 def without_embedding_key(other_config: dict) -> dict:
@@ -129,7 +161,7 @@ SENSITIVE_LLM_FIELDS = [
 SENSITIVE_OTHER_FIELDS = ['githubToken', 'gitlabToken', 'giteaToken']
 
 
-def encrypt_config(config: dict, sensitive_fields: list) -> dict:
+def encrypt_config(config: dict, sensitive_fields: list, *, accept_encrypted: bool = False) -> dict:
     """加密配置中的敏感字段"""
     encrypted = config.copy()
     for field in sensitive_fields:
@@ -137,7 +169,7 @@ def encrypt_config(config: dict, sensitive_fields: list) -> dict:
             value = encrypted[field]
             if field == "llmCustomHeaders" and isinstance(value, dict):
                 value = json.dumps(value, ensure_ascii=False)
-            encrypted[field] = encrypt_sensitive_data(value)
+            encrypted[field] = reencrypt_value(value) if accept_encrypted else encrypt_sensitive_data(value)
     return encrypted
 
 
@@ -145,6 +177,6 @@ def decrypt_config(config: dict, sensitive_fields: list) -> dict:
     """解密配置中的敏感字段"""
     decrypted = config.copy()
     for field in sensitive_fields:
-        if field in decrypted and decrypted[field]:
+        if isinstance(decrypted.get(field), str) and decrypted[field]:
             decrypted[field] = decrypt_sensitive_data(decrypted[field])
     return decrypted
