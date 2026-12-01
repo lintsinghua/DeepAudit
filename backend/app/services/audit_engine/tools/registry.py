@@ -36,6 +36,8 @@ class AuditToolContext:
     taint_backend_ready: bool | None = None
     in_scope_files: set[str] | None = None
 
+    tool_timeout_seconds: float | None = None
+
     def includes_file(self, file_path: str) -> bool:
         if self.in_scope_files is None:
             return True

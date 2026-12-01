@@ -7,7 +7,36 @@ from abc import ABC, abstractmethod
 from typing import Dict, Any, Optional
 import httpx
 
-from .types import LLMConfig, LLMRequest, LLMResponse, LLMProvider, LLMError
+from .types import LLMConfig, LLMRequest, LLMResponse, LLMProvider, LLMError, is_allowlisted_endpoint, resolve_public_endpoint
+
+
+async def _reject_redirect(response):
+    if response.has_redirect_location:
+        # Provider URLs can contain credentials (for example Baidu's OAuth query).
+        raise httpx.HTTPStatusError("Model endpoint returned a redirect", request=response.request, response=response)
+
+
+def model_http_client(base_url: Optional[str], timeout) -> httpx.AsyncClient:
+    hooks = {"response": [_reject_redirect]}
+    if not base_url or is_allowlisted_endpoint(base_url):
+        return httpx.AsyncClient(timeout=timeout, follow_redirects=False, event_hooks=hooks)
+
+    # Each client belongs to one relay origin. Connect to the checked IP while
+    # preserving the HTTP Host header and the original TLS certificate/SNI name.
+    origin = httpx.URL(base_url)
+
+    async def pin_destination(request: httpx.Request):
+        url = request.url
+        if (url.scheme, url.raw_host, url.port) != (origin.scheme, origin.raw_host, origin.port):
+            raise ValueError("模型请求地址与配置不匹配")
+        host = url.raw_host.decode("ascii")
+        port = url.port or (443 if url.scheme == "https" else 80)
+        addresses = await asyncio.to_thread(resolve_public_endpoint, host, port)
+        request.extensions["sni_hostname"] = host
+        request.url = url.copy_with(host=addresses[0])
+
+    hooks["request"] = [pin_destination]
+    return httpx.AsyncClient(timeout=timeout, follow_redirects=False, event_hooks=hooks, trust_env=False)
 
 
 class BaseLLMAdapter(ABC):
@@ -21,7 +50,7 @@ class BaseLLMAdapter(ABC):
     def client(self) -> httpx.AsyncClient:
         """获取HTTP客户端"""
         if self._client is None:
-            self._client = httpx.AsyncClient(timeout=self.config.timeout)
+            self._client = model_http_client(self.config.base_url, self.config.timeout)
         return self._client
     
     @abstractmethod

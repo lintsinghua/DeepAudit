@@ -11,6 +11,7 @@
  * }
  */
 
+import { useTranslation } from "react-i18next";
 import React, { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 
@@ -57,6 +58,7 @@ const QRCodeDataUrl: React.FC<QRCodeDataUrlProps> = ({
   backgroundColor = '#ffffff',
   className = '',
 }) => {
+  const { t: translate } = useTranslation();
   const [dataUrl, setDataUrl] = useState<string>('');
 
   useEffect(() => {
@@ -71,7 +73,7 @@ const QRCodeDataUrl: React.FC<QRCodeDataUrlProps> = ({
         });
         setDataUrl(url);
       } catch (err) {
-        console.error('生成二维码失败:', err);
+        console.error('Could not generate QR code:', err);
       }
     };
 
@@ -83,12 +85,12 @@ const QRCodeDataUrl: React.FC<QRCodeDataUrlProps> = ({
       {dataUrl ? (
         <img
           src={dataUrl}
-          alt={`二维码: ${text}`}
+          alt={translate("common:qrCode", { text })}
           width={width}
           height={width}
         />
       ) : (
-        <div>生成二维码中...</div>
+        <div>{translate("common:generatingQrCode")}</div>
       )}
     </div>
   );

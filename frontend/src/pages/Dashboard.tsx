@@ -3,6 +3,8 @@
  * Cyberpunk Terminal Aesthetic
  */
 
+import { uiLocale } from "@/i18n";
+import { useTranslation } from "react-i18next";
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -25,6 +27,7 @@ import { getPromptTemplates } from "@/shared/api/prompts";
 import { getAgentTasks, type AgentTask } from "@/shared/api/agentTasks";
 
 export default function Dashboard() {
+  const { t: translate } = useTranslation();
   const [stats, setStats] = useState<ProjectStats | null>(null);
   const [recentProjects, setRecentProjects] = useState<Project[]>([]);
   const [recentTasks, setRecentTasks] = useState<UnifiedTask[]>([]);
@@ -99,7 +102,7 @@ export default function Dashboard() {
           .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
           .slice(-6)
           .map(t => ({
-            date: new Date(t.date).toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' }),
+            date: t.date,
             score: t.score
           }));
         setQualityTrendData(trendData);
@@ -120,11 +123,11 @@ export default function Dashboard() {
           });
 
           const typeMap: Record<string, { name: string; color: string }> = {
-            security: { name: '安全问题', color: '#f43f5e' },
-            bug: { name: '潜在Bug', color: '#f97316' },
-            performance: { name: '性能问题', color: '#eab308' },
-            style: { name: '代码风格', color: '#3b82f6' },
-            maintainability: { name: '可维护性', color: '#8b5cf6' }
+            security: { name: "dashboard:securityIssues", color: '#f43f5e' },
+            bug: { name: "dashboard:potentialBugs", color: '#f97316' },
+            performance: { name: "dashboard:performanceIssues", color: '#eab308' },
+            style: { name: "common:codeStyle", color: '#3b82f6' },
+            maintainability: { name: "common:maintainability", color: '#8b5cf6' }
           };
 
           const issueData = Object.entries(typeCount).map(([type, count]) => ({
@@ -154,11 +157,11 @@ export default function Dashboard() {
           active: promptsRes.items.filter(t => t.is_active).length
         });
       } catch (error) {
-        console.error('获取规则和模板统计失败:', error);
+        console.error('Could not load rule and template statistics:', error);
       }
     } catch (error) {
-      console.error('仪表盘数据加载失败:', error);
-      toast.error("数据加载失败");
+      console.error('Could not load dashboard data:', error);
+      toast.error(translate("dashboard:couldNotLoadData"));
     } finally {
       setLoading(false);
     }
@@ -167,7 +170,7 @@ export default function Dashboard() {
   const getStatusBadge = (status: string) => {
     switch (status) {
       case 'completed':
-        return <Badge className="cyber-badge-success">完成</Badge>;
+        return <Badge className="cyber-badge-success">{translate("common:complete")}</Badge>;
       case 'running':
       case 'initializing':
       case 'planning':
@@ -175,15 +178,15 @@ export default function Dashboard() {
       case 'analyzing':
       case 'verifying':
       case 'reporting':
-        return <Badge className="cyber-badge-info">运行中</Badge>;
+        return <Badge className="cyber-badge-info">{translate("common:running")}</Badge>;
       case 'failed':
-        return <Badge className="cyber-badge-danger">失败</Badge>;
+        return <Badge className="cyber-badge-danger">{translate("common:failed")}</Badge>;
       case 'cancelled':
-        return <Badge className="cyber-badge-muted">已取消</Badge>;
+        return <Badge className="cyber-badge-muted">{translate("common:cancelled")}</Badge>;
       case 'paused':
-        return <Badge className="cyber-badge-muted">已暂停</Badge>;
+        return <Badge className="cyber-badge-muted">{translate("common:paused")}</Badge>;
       default:
-        return <Badge className="cyber-badge-muted">待处理</Badge>;
+        return <Badge className="cyber-badge-muted">{translate("common:pending")}</Badge>;
     }
   };
 
@@ -192,7 +195,7 @@ export default function Dashboard() {
       <div className="flex items-center justify-center min-h-[60vh]">
         <div className="text-center space-y-4">
           <div className="loading-spinner mx-auto" />
-          <p className="text-muted-foreground font-mono text-base uppercase tracking-wider">加载数据中...</p>
+          <p className="text-muted-foreground font-mono text-base uppercase tracking-wider">{translate("dashboard:loadingData")}</p>
         </div>
       </div>
     );
@@ -209,9 +212,9 @@ export default function Dashboard() {
           <div className="flex items-start gap-3">
             <AlertTriangle className="w-5 h-5 text-amber-400 mt-0.5" />
             <div className="text-sm text-foreground/80">
-              当前使用<span className="text-amber-400 font-bold">演示模式</span>，显示的是模拟数据。
+              {translate("dashboard:currentlyUsing")}<span className="text-amber-400 font-bold">{translate("common:demoMode")}</span>{translate("dashboard:showingDemoData")}
               <Link to="/admin" className="ml-2 text-primary font-bold hover:underline">
-                前往配置 →
+                {translate("dashboard:openSettings")}
               </Link>
             </div>
           </div>
@@ -224,11 +227,11 @@ export default function Dashboard() {
         <div className="cyber-card p-4">
           <div className="flex items-center justify-between">
             <div>
-              <p className="stat-label">总项目数</p>
+              <p className="stat-label">{translate("dashboard:totalProjects")}</p>
               <p className="stat-value">{stats?.total_projects || 0}</p>
               <p className="text-sm text-emerald-400 mt-1 flex items-center gap-1">
                 <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                活跃: {stats?.active_projects || 0}
+                {translate("common:active")} {stats?.active_projects || 0}
               </p>
             </div>
             <div className="stat-icon text-primary">
@@ -241,11 +244,11 @@ export default function Dashboard() {
         <div className="cyber-card p-4">
           <div className="flex items-center justify-between">
             <div>
-              <p className="stat-label">审计任务</p>
+              <p className="stat-label">{translate("common:auditTasks")}</p>
               <p className="stat-value">{stats?.total_tasks || 0}</p>
               <p className="text-sm text-emerald-400 mt-1 flex items-center gap-1">
                 <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                已完成: {stats?.completed_tasks || 0}
+                {translate("dashboard:completed")} {stats?.completed_tasks || 0}
               </p>
             </div>
             <div className="stat-icon text-emerald-400">
@@ -258,11 +261,11 @@ export default function Dashboard() {
         <div className="cyber-card p-4">
           <div className="flex items-center justify-between">
             <div>
-              <p className="stat-label">发现问题</p>
+              <p className="stat-label">{translate("common:issuesFound")}</p>
               <p className="stat-value">{stats?.total_issues || 0}</p>
               <p className="text-sm text-amber-400 mt-1 flex items-center gap-1">
                 <span className="w-2 h-2 rounded-full bg-amber-400" />
-                已解决: {stats?.resolved_issues || 0}
+                {translate("dashboard:resolved")} {stats?.resolved_issues || 0}
               </p>
             </div>
             <div className="stat-icon text-amber-400">
@@ -275,17 +278,17 @@ export default function Dashboard() {
         <div className="cyber-card p-4">
           <div className="flex items-center justify-between">
             <div>
-              <p className="stat-label">平均质量分</p>
+              <p className="stat-label">{translate("common:averageQualityScore")}</p>
               <p className="stat-value">
                 {stats?.avg_quality_score ? stats.avg_quality_score.toFixed(1) : '0.0'}
               </p>
               {stats?.avg_quality_score ? (
                 <p className="text-sm text-emerald-400 mt-1 flex items-center gap-1">
                   <TrendingUp className="w-4 h-4" />
-                  持续改进
+                  {translate("dashboard:continuousImprovement")}
                 </p>
               ) : (
-                <p className="text-sm text-muted-foreground mt-1">暂无数据</p>
+                <p className="text-sm text-muted-foreground mt-1">{translate("dashboard:noDataYet")}</p>
               )}
             </div>
             <div className="stat-icon text-violet-400">
@@ -305,11 +308,16 @@ export default function Dashboard() {
             <div className="cyber-card p-4">
               <div className="section-header">
                 <TrendingUp className="w-5 h-5 text-primary" />
-                <h3 className="section-title">代码质量趋势</h3>
+                <h3 className="section-title">{translate("dashboard:codeQualityTrend")}</h3>
               </div>
               {qualityTrendData.length > 0 ? (
                 <ResponsiveContainer width="100%" height={220}>
-                  <LineChart data={qualityTrendData}>
+                  <LineChart
+                    margin={{ top: 5, right: 20, left: 0, bottom: 5 }}
+                    data={qualityTrendData.map(point => ({
+                      ...point, date: new Date(point.date).toLocaleDateString(uiLocale(), { month: "short", day: "numeric" }),
+                    }))}
+                  >
                     <CartesianGrid strokeDasharray="3 3" stroke="var(--cyber-border)" />
                     <XAxis dataKey="date" stroke="var(--cyber-text-muted)" fontSize={11} tick={{ fontFamily: 'monospace' }} />
                     <YAxis stroke="var(--cyber-text-muted)" fontSize={11} domain={[0, 100]} tick={{ fontFamily: 'monospace' }} />
@@ -336,7 +344,7 @@ export default function Dashboard() {
               ) : (
                 <div className="empty-state h-[220px]">
                   <TrendingUp className="empty-state-icon" />
-                  <p className="empty-state-description">暂无质量趋势数据</p>
+                  <p className="empty-state-description">{translate("dashboard:noQualityTrendDataYet")}</p>
                 </div>
               )}
             </div>
@@ -345,13 +353,13 @@ export default function Dashboard() {
             <div className="cyber-card p-4">
               <div className="section-header">
                 <BarChart3 className="w-5 h-5 text-violet-400" />
-                <h3 className="section-title">问题类型分布</h3>
+                <h3 className="section-title">{translate("dashboard:issuesByType")}</h3>
               </div>
               {issueTypeData.length > 0 ? (
                 <ResponsiveContainer width="100%" height={220}>
                   <PieChart>
                     <Pie
-                      data={issueTypeData}
+                      data={issueTypeData.map(item => ({ ...item, name: translate(item.name, { defaultValue: item.name }) }))}
                       cx="50%"
                       cy="50%"
                       labelLine={false}
@@ -380,7 +388,7 @@ export default function Dashboard() {
               ) : (
                 <div className="empty-state h-[220px]">
                   <BarChart3 className="empty-state-icon" />
-                  <p className="empty-state-description">暂无问题分布数据</p>
+                  <p className="empty-state-description">{translate("dashboard:noIssueDistributionDataYet")}</p>
                 </div>
               )}
             </div>
@@ -390,7 +398,7 @@ export default function Dashboard() {
           <div className="cyber-card p-4">
             <div className="section-header">
               <FileText className="w-5 h-5 text-primary" />
-              <h3 className="section-title">项目概览</h3>
+              <h3 className="section-title">{translate("common:projectOverview")}</h3>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
               {recentProjects.length > 0 ? (
@@ -417,23 +425,23 @@ export default function Dashboard() {
                         {project.name}
                       </h4>
                       <Badge className={`ml-2 flex-shrink-0 ${project.is_active ? 'cyber-badge-success' : 'cyber-badge-muted'}`}>
-                        {project.is_active ? '活跃' : '暂停'}
+                        {project.is_active ? translate("common:activeStatus") : translate("common:pausedStatus")}
                       </Badge>
                     </div>
                     <p className="text-sm text-muted-foreground line-clamp-2 mb-3">
-                      {project.description || '暂无描述'}
+                      {project.description || translate("dashboard:noDescription")}
                     </p>
                     <div className="flex items-center text-sm text-muted-foreground">
                       <Calendar className="w-4 h-4 mr-1" />
-                      {new Date(project.created_at).toLocaleDateString('zh-CN')}
+                      {new Date(project.created_at).toLocaleDateString(uiLocale())}
                     </div>
                   </Link>
                 ))
               ) : (
                 <div className="col-span-full empty-state">
                   <Code className="empty-state-icon" />
-                  <p className="empty-state-title">暂无项目</p>
-                  <p className="empty-state-description">创建您的第一个项目开始审计</p>
+                  <p className="empty-state-title">{translate("common:noProjectsYet")}</p>
+                  <p className="empty-state-description">{translate("dashboard:createYourFirstProjectToStartAuditing")}</p>
                 </div>
               )}
             </div>
@@ -443,10 +451,10 @@ export default function Dashboard() {
           <div className="cyber-card p-4">
             <div className="section-header">
               <Clock className="w-5 h-5 text-emerald-400" />
-              <h3 className="section-title">最近任务</h3>
+              <h3 className="section-title">{translate("dashboard:recentTasks")}</h3>
               <Link to="/audit-tasks" className="ml-auto">
                 <Button variant="ghost" size="sm" className="text-muted-foreground hover:text-foreground">
-                  查看全部 <ArrowUpRight className="w-3 h-3 ml-1" />
+                  {translate("dashboard:viewAll")} <ArrowUpRight className="w-3 h-3 ml-1" />
                 </Button>
               </Link>
             </div>
@@ -457,8 +465,8 @@ export default function Dashboard() {
                   const task = unified.task;
                   const taskLink = isAgent ? `/agent-audit/${task.id}` : `/tasks/${task.id}`;
                   const taskName = isAgent
-                    ? ((task as AgentTask).name || '未知项目')
-                    : ((task as AuditTask).project?.name || '未知项目');
+                    ? ((task as AgentTask).name || translate("common:unknownProject"))
+                    : ((task as AuditTask).project?.name || translate("common:unknownProject"));
                   const score = task.quality_score?.toFixed(1) || '0.0';
                   const isRunning = isAgent
                     ? ['running', 'initializing', 'planning', 'indexing', 'analyzing', 'verifying', 'reporting'].includes(task.status)
@@ -497,7 +505,7 @@ export default function Dashboard() {
                             {isAgent && <span className="ml-2 text-xs text-violet-400 font-mono">Agent</span>}
                           </p>
                           <p className="text-sm text-muted-foreground">
-                            质量分: <span className="text-foreground">{score}</span>
+                            {translate("dashboard:qualityScore")} <span className="text-foreground">{score}</span>
                           </p>
                         </div>
                       </div>
@@ -508,7 +516,7 @@ export default function Dashboard() {
               ) : (
                 <div className="empty-state">
                   <Activity className="empty-state-icon" />
-                  <p className="empty-state-title">暂无任务</p>
+                  <p className="empty-state-title">{translate("dashboard:noTasksYet")}</p>
                 </div>
               )}
             </div>
@@ -521,31 +529,31 @@ export default function Dashboard() {
           <div className="cyber-card p-4">
             <div className="section-header">
               <Zap className="w-5 h-5 text-primary" />
-              <h3 className="section-title">快速操作</h3>
+              <h3 className="section-title">{translate("dashboard:quickActions")}</h3>
             </div>
             <div className="space-y-2">
               <Link to="/agent-audit" className="block">
-                <Button className="w-full justify-start cyber-btn-primary h-10">
-                  <Bot className="w-4 h-4 mr-2" />
-                  Agent 智能审计
+                <Button className="w-full justify-start cyber-btn-primary h-10 px-3 text-xs overflow-hidden">
+                  <Bot className="w-4 h-4 mr-2 shrink-0" />
+                  <span className="truncate">{translate("common:agentAuditHeading")}</span>
                 </Button>
               </Link>
               <Link to="/instant-analysis" className="block">
-                <Button variant="outline" className="w-full justify-start cyber-btn-outline h-10">
-                  <Zap className="w-4 h-4 mr-2" />
-                  即时代码分析
+                <Button variant="outline" className="w-full justify-start cyber-btn-outline h-10 px-3 text-xs overflow-hidden">
+                  <Zap className="w-4 h-4 mr-2 shrink-0" />
+                  <span className="truncate">{translate("dashboard:instantCodeAnalysis")}</span>
                 </Button>
               </Link>
               <Link to="/projects" className="block">
-                <Button variant="outline" className="w-full justify-start cyber-btn-outline h-10">
-                  <GitBranch className="w-4 h-4 mr-2" />
-                  创建新项目
+                <Button variant="outline" className="w-full justify-start cyber-btn-outline h-10 px-3 text-xs overflow-hidden">
+                  <GitBranch className="w-4 h-4 mr-2 shrink-0" />
+                  <span className="truncate">{translate("dashboard:createProject")}</span>
                 </Button>
               </Link>
               <Link to="/audit-tasks" className="block">
-                <Button variant="outline" className="w-full justify-start cyber-btn-outline h-10">
-                  <Shield className="w-4 h-4 mr-2" />
-                  启动审计任务
+                <Button variant="outline" className="w-full justify-start cyber-btn-outline h-10 px-3 text-xs overflow-hidden">
+                  <Shield className="w-4 h-4 mr-2 shrink-0" />
+                  <span className="truncate">{translate("dashboard:startAuditTask")}</span>
                 </Button>
               </Link>
             </div>
@@ -555,26 +563,26 @@ export default function Dashboard() {
           <div className="cyber-card p-4">
             <div className="section-header">
               <Cpu className="w-5 h-5 text-emerald-400" />
-              <h3 className="section-title">系统状态</h3>
+              <h3 className="section-title">{translate("dashboard:systemStatus")}</h3>
             </div>
             <div className="space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-base text-muted-foreground">数据库模式</span>
+                <span className="text-base text-muted-foreground">{translate("dashboard:databaseMode")}</span>
                 <Badge className={`
                   ${dbMode === 'api' ? 'cyber-badge-primary' :
                     dbMode === 'local' ? 'cyber-badge-info' :
                     dbMode === 'supabase' ? 'cyber-badge-success' :
                     'cyber-badge-muted'}
                 `}>
-                  {dbMode === 'api' ? '后端' : dbMode === 'local' ? '本地' : dbMode === 'supabase' ? '云端' : '演示'}
+                  {dbMode === 'api' ? translate("dashboard:backend") : dbMode === 'local' ? translate("dashboard:local") : dbMode === 'supabase' ? translate("dashboard:cloud") : translate("dashboard:demo")}
                 </Badge>
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-base text-muted-foreground">活跃项目</span>
+                <span className="text-base text-muted-foreground">{translate("common:activeProjects")}</span>
                 <span className="text-base font-bold text-foreground">{stats?.active_projects || 0}</span>
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-base text-muted-foreground">运行中任务</span>
+                <span className="text-base text-muted-foreground">{translate("dashboard:runningTasks")}</span>
                 <span className="text-base font-bold text-sky-400">
                   {recentTasks.filter(u => {
                     const s = u.task.status;
@@ -583,7 +591,7 @@ export default function Dashboard() {
                 </span>
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-base text-muted-foreground">待解决问题</span>
+                <span className="text-base text-muted-foreground">{translate("dashboard:openIssues")}</span>
                 <span className="text-base font-bold text-amber-400">
                   {stats ? stats.total_issues - stats.resolved_issues : 0}
                 </span>
@@ -591,7 +599,7 @@ export default function Dashboard() {
               <div className="flex items-center justify-between">
                 <span className="text-base text-muted-foreground flex items-center gap-1">
                   <Shield className="w-4 h-4" />
-                  审计规则
+                  {translate("common:auditRules")}
                 </span>
                 <span className="text-base font-bold text-violet-400">
                   {ruleStats.enabled}/{ruleStats.total}
@@ -600,7 +608,7 @@ export default function Dashboard() {
               <div className="flex items-center justify-between">
                 <span className="text-base text-muted-foreground flex items-center gap-1">
                   <MessageSquare className="w-4 h-4" />
-                  提示词模板
+                  {translate("common:promptTemplate")}
                 </span>
                 <span className="text-base font-bold text-emerald-400">
                   {templateStats.active}/{templateStats.total}
@@ -613,7 +621,7 @@ export default function Dashboard() {
           <div className="cyber-card p-4">
             <div className="section-header">
               <Terminal className="w-5 h-5 text-amber-400" />
-              <h3 className="section-title">最新活动</h3>
+              <h3 className="section-title">{translate("dashboard:recentActivity")}</h3>
             </div>
             <div className="space-y-2">
               {recentTasks.length > 0 ? (
@@ -635,22 +643,22 @@ export default function Dashboard() {
                     const diffHours = Math.floor(diffMs / 3600000);
                     const diffDays = Math.floor(diffMs / 86400000);
 
-                    if (diffMins < 60) return `${diffMins}分钟前`;
-                    if (diffHours < 24) return `${diffHours}小时前`;
-                    return `${diffDays}天前`;
+                    if (diffMins < 60) return translate("dashboard:minAgo", { diffMins });
+                    if (diffHours < 24) return translate("dashboard:hrAgo", { diffHours });
+                    return translate("dashboard:daysAgo", { diffDays });
                   })();
 
                   const statusText = isAgent
-                    ? (isCompleted ? 'Agent任务完成' :
-                       isRunning ? 'Agent任务运行中' :
-                       isFailed ? 'Agent任务失败' : 'Agent任务待处理')
-                    : (isCompleted ? '任务完成' :
-                       isRunning ? '任务运行中' :
-                       isFailed ? '任务失败' : '任务待处理');
+                    ? (isCompleted ? translate("dashboard:agentTaskCompleted") :
+                       isRunning ? translate("dashboard:agentTaskRunning") :
+                       isFailed ? translate("dashboard:agentTaskFailed") : translate("dashboard:agentTaskPending"))
+                    : (isCompleted ? translate("dashboard:taskCompleted") :
+                       isRunning ? translate("dashboard:taskRunning") :
+                       isFailed ? translate("common:taskFailed") : translate("dashboard:taskPending"));
 
                   const taskName = isAgent
-                    ? ((task as AgentTask).name || '未知项目')
-                    : ((task as AuditTask).project?.name || '未知项目');
+                    ? ((task as AgentTask).name || translate("common:unknownProject"))
+                    : ((task as AuditTask).project?.name || translate("common:unknownProject"));
                   const issuesCount = isAgent
                     ? (task as AgentTask).findings_count
                     : (task as AuditTask).issues_count;
@@ -668,9 +676,9 @@ export default function Dashboard() {
                     >
                       <p className="text-base font-medium text-foreground">{statusText}</p>
                       <p className="text-sm text-muted-foreground mt-1 line-clamp-1">
-                        项目 "{taskName}"
+                        {translate("dashboard:project")}{taskName}"
                         {isCompleted && issuesCount > 0 &&
-                          ` - 发现 ${issuesCount} 个问题`
+                          translate("dashboard:issuesFound", { issuesCount })
                         }
                       </p>
                       <p className="text-sm text-muted-foreground/70 mt-1">{timeAgo}</p>
@@ -680,7 +688,7 @@ export default function Dashboard() {
               ) : (
                 <div className="empty-state py-6">
                   <Clock className="w-10 h-10 text-muted-foreground mb-2" />
-                  <p className="text-base text-muted-foreground">暂无活动记录</p>
+                  <p className="text-base text-muted-foreground">{translate("common:noActivityYet")}</p>
                 </div>
               )}
             </div>

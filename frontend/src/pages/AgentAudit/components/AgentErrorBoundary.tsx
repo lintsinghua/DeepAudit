@@ -3,6 +3,7 @@
  * Specialized error boundary for Agent Audit pages with retry and recovery
  */
 
+import i18n from "@/i18n";
 import { Component, ReactNode } from 'react';
 import { AlertTriangle, RefreshCw, Terminal, ArrowLeft, Bug } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -42,6 +43,14 @@ export class AgentErrorBoundary extends Component<Props, State> {
     return { hasError: true, error };
   }
 
+  private refreshLanguage = () => {
+    if (this.state.hasError) this.forceUpdate();
+  };
+
+  componentDidMount() {
+    i18n.on("languageChanged", this.refreshLanguage);
+  }
+
   componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
     console.error('[AgentErrorBoundary] Caught error:', error, errorInfo);
     this.setState({ errorInfo });
@@ -51,6 +60,7 @@ export class AgentErrorBoundary extends Component<Props, State> {
   }
 
   componentWillUnmount() {
+    i18n.off("languageChanged", this.refreshLanguage);
     if (this.retryTimeoutId) {
       clearTimeout(this.retryTimeoutId);
     }
@@ -98,13 +108,13 @@ export class AgentErrorBoundary extends Component<Props, State> {
     const category = this.getErrorCategory();
     switch (category) {
       case 'network':
-        return 'Check your network connection and try again';
+        return i18n.t("common:uiCheckYourNetworkConnectionAndTryAgain");
       case 'stream':
-        return 'The live connection was interrupted. Refresh to reconnect';
+        return i18n.t("common:uiTheLiveConnectionWasInterruptedRefreshToReconnect");
       case 'render':
-        return 'A display error occurred. Try refreshing the page';
+        return i18n.t("common:uiADisplayErrorOccurredTryRefreshingThePage");
       default:
-        return 'An unexpected error occurred';
+        return i18n.t("common:uiAnUnexpectedErrorOccurred");
     }
   }
 
@@ -179,7 +189,7 @@ export class AgentErrorBoundary extends Component<Props, State> {
               )} />
             </div>
             <div>
-              <h2 className="text-xl font-bold text-foreground">Agent Error</h2>
+              <h2 className="text-xl font-bold text-foreground">{i18n.t("common:uiAgentError")}</h2>
               <p className="text-sm text-muted-foreground">{this.getRecoveryHint()}</p>
             </div>
           </div>
@@ -189,7 +199,7 @@ export class AgentErrorBoundary extends Component<Props, State> {
             <div className="px-4 py-3 border-b border-border flex items-center gap-2">
               <Terminal className="w-4 h-4 text-muted-foreground" />
               <span className="text-xs text-muted-foreground uppercase tracking-wider font-bold">
-                Error Details
+                {i18n.t("common:uiErrorDetails")}
               </span>
             </div>
             <div className="p-4 space-y-3">
@@ -207,13 +217,13 @@ export class AgentErrorBoundary extends Component<Props, State> {
 
               {this.props.taskId && (
                 <div className="text-xs text-muted-foreground">
-                  Task ID: <span className="font-mono text-muted-foreground">{this.props.taskId}</span>
+                  {i18n.t("common:uiTaskID")} <span className="font-mono text-muted-foreground">{this.props.taskId}</span>
                 </div>
               )}
 
               {retryCount > 0 && (
                 <div className="text-xs text-muted-foreground">
-                  Retry attempts: <span className="text-yellow-400">{retryCount}/{maxRetries}</span>
+                  {i18n.t("common:uiRetryAttempts")} <span className="text-yellow-400">{retryCount}/{maxRetries}</span>
                 </div>
               )}
 
@@ -221,7 +231,7 @@ export class AgentErrorBoundary extends Component<Props, State> {
               {import.meta.env.DEV && error?.stack && (
                 <details className="text-xs">
                   <summary className="cursor-pointer text-muted-foreground hover:text-foreground transition-colors">
-                    Stack Trace
+                    {i18n.t("common:uiStackTrace")}
                   </summary>
                   <pre className="mt-2 p-3 bg-background/50 rounded text-xs text-muted-foreground overflow-auto max-h-40">
                     {error.stack}
@@ -232,7 +242,7 @@ export class AgentErrorBoundary extends Component<Props, State> {
               {import.meta.env.DEV && errorInfo?.componentStack && (
                 <details className="text-xs">
                   <summary className="cursor-pointer text-muted-foreground hover:text-foreground transition-colors">
-                    Component Stack
+                    {i18n.t("common:uiComponentStack")}
                   </summary>
                   <pre className="mt-2 p-3 bg-background/50 rounded text-xs text-muted-foreground overflow-auto max-h-40">
                     {errorInfo.componentStack}
@@ -251,7 +261,7 @@ export class AgentErrorBoundary extends Component<Props, State> {
                 className="flex-1 bg-primary hover:bg-primary/90"
               >
                 <RefreshCw className={cn("w-4 h-4 mr-2", isRetrying && "animate-spin")} />
-                {isRetrying ? 'Retrying...' : 'Retry'}
+                {isRetrying ? i18n.t("common:uiRetrying") : i18n.t("common:uiRetry")}
               </Button>
             )}
             <Button
@@ -260,21 +270,21 @@ export class AgentErrorBoundary extends Component<Props, State> {
               className="flex-1 border-border hover:bg-muted"
             >
               <ArrowLeft className="w-4 h-4 mr-2" />
-              Go Back
+              {i18n.t("common:uiGoBack")}
             </Button>
             <Button
               onClick={this.handleReload}
               variant="ghost"
               className="flex-1 text-muted-foreground hover:text-foreground"
             >
-              Refresh Page
+              {i18n.t("common:uiRefreshPage")}
             </Button>
           </div>
 
           {/* Recovery suggestion */}
           {!canRetry && (
             <p className="text-center text-xs text-muted-foreground">
-              Maximum retry attempts reached. Please refresh the page or contact support.
+              {i18n.t("common:uiMaximumRetryAttemptsReachedPleaseRefreshThePageOrContactSupport")}
             </p>
           )}
         </div>

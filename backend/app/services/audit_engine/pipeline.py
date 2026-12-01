@@ -39,6 +39,7 @@ class AuditPipelineConfig(BaseModel):
     max_concurrency: int = Field(6, ge=1, le=16)
     token_budget: int | None = Field(None, ge=0)
     timeout_seconds: float | None = Field(None, gt=0, allow_inf_nan=False)
+    tool_timeout_seconds: float = Field(60.0, gt=0, allow_inf_nan=False)
     agent_timeout_seconds: float = Field(1800, gt=0, allow_inf_nan=False)
     resume_state: dict | None = None
     max_auto_retries: int = Field(1, ge=0, le=3)

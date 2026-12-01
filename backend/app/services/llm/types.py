@@ -2,7 +2,10 @@
 LLM服务类型定义
 """
 
+import ipaddress
+import json
 import re
+import socket
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional, Dict, Any, List
@@ -26,6 +29,15 @@ class LLMProvider(str, Enum):
     DOUBAO = "doubao"        # 字节豆包
     OLLAMA = "ollama"        # Ollama 本地大模型
 
+    XAI = "xai"
+    MISTRAL = "mistral"
+    SILICONFLOW = "siliconflow"
+    GROQ = "groq"
+    TOGETHER = "together"
+    FIREWORKS = "fireworks"
+    AZURE = "azure"
+    OPENAI_COMPATIBLE = "openai_compatible"
+
 
 @dataclass
 class LLMConfig:
@@ -42,6 +54,8 @@ class LLMConfig:
     presence_penalty: float = 0
     custom_headers: Dict[str, str] = field(default_factory=dict)
     reasoning_effort: Optional[str] = None
+    llm_first_token_timeout: Optional[float] = None
+    llm_stream_timeout: Optional[float] = None
 
     def output_token_limit(self, requested: Optional[int] = None, effort: Optional[str] = None) -> int:
         if requested is not None:
@@ -49,13 +63,14 @@ class LLMConfig:
         if (effort or self.reasoning_effort) not in (None, "none"):
             return max(self.max_tokens, 32768)
         if self.provider == LLMProvider.OLLAMA:
-            return self.max_tokens
+            return max(self.max_tokens, 4096)
         if self.provider == LLMProvider.DEEPSEEK:
             return max(self.max_tokens, 8192)
         return max(self.max_tokens, 16384)
 
     def __post_init__(self):
         self.base_url = trusted_model_endpoint(self.base_url)
+        self.custom_headers = parse_custom_headers(self.custom_headers)
         if self.model:
             validate_model_name(self.model)
 
@@ -99,6 +114,7 @@ class LLMRequest:
     parallel_tool_calls: Optional[bool] = None
     reasoning_effort: Optional[str] = None
     extra_body: Optional[Dict[str, Any]] = None
+    custom_headers: Optional[Dict[str, str]] = None
 
 
 @dataclass
@@ -140,20 +156,28 @@ class LLMError(Exception):
         self.api_response = api_response  # API 服务器返回的原始错误信息
 
 
-# 各平台默认模型 (2025年最新推荐)
+# 各平台默认模型
 DEFAULT_MODELS: Dict[LLMProvider, str] = {
-    LLMProvider.GEMINI: "gemini-3-pro",
-    LLMProvider.OPENAI: "gpt-5",
-    LLMProvider.OPENROUTER: "openai/gpt-5-mini",
-    LLMProvider.CLAUDE: "claude-sonnet-4.5",
-    LLMProvider.QWEN: "qwen3-max-instruct",
-    LLMProvider.DEEPSEEK: "deepseek-v3.1-terminus",
-    LLMProvider.ZHIPU: "glm-4.6",
-    LLMProvider.MOONSHOT: "kimi-k2",
+    LLMProvider.GEMINI: "gemini-4-carbon",
+    LLMProvider.OPENAI: "gpt-6.2-astra",
+    LLMProvider.OPENROUTER: "deepseek/deepseek-v4.1-flash-1017",
+    LLMProvider.CLAUDE: "claude-sonnet-5-5",
+    LLMProvider.QWEN: "qwen4-max",
+    LLMProvider.DEEPSEEK: "deepseek-v4.1-flash",
+    LLMProvider.ZHIPU: "glm-5.4",
+    LLMProvider.MOONSHOT: "kimi-k3.1-pro",
     LLMProvider.BAIDU: "ernie-4.5",
     LLMProvider.MINIMAX: "minimax-m2",
     LLMProvider.DOUBAO: "doubao-1.6-pro",
-    LLMProvider.OLLAMA: "llama3.3-70b",
+    LLMProvider.OLLAMA: "deepseek-v4",
+    LLMProvider.XAI: "grok-4",
+    LLMProvider.MISTRAL: "mistral-large-latest",
+    LLMProvider.SILICONFLOW: "deepseek-ai/DeepSeek-V4",
+    LLMProvider.GROQ: "llama-3.3-70b-versatile",
+    LLMProvider.TOGETHER: "deepseek-ai/DeepSeek-V4",
+    LLMProvider.FIREWORKS: "accounts/fireworks/models/deepseek-v4",
+    LLMProvider.AZURE: "gpt-6.2-astra",
+    LLMProvider.OPENAI_COMPATIBLE: "gpt-6.2-astra",
 }
 
 
@@ -171,6 +195,14 @@ DEFAULT_BASE_URLS: Dict[LLMProvider, str] = {
     LLMProvider.OLLAMA: "http://localhost:11434/v1",
     LLMProvider.GEMINI: "https://generativelanguage.googleapis.com/v1beta",
     LLMProvider.CLAUDE: "https://api.anthropic.com/v1",
+    LLMProvider.XAI: "https://api.x.ai/v1",
+    LLMProvider.MISTRAL: "https://api.mistral.ai/v1",
+    LLMProvider.SILICONFLOW: "https://api.siliconflow.cn/v1",
+    LLMProvider.GROQ: "https://api.groq.com/openai/v1",
+    LLMProvider.TOGETHER: "https://api.together.xyz/v1",
+    LLMProvider.FIREWORKS: "https://api.fireworks.ai/inference/v1",
+    LLMProvider.AZURE: "",
+    LLMProvider.OPENAI_COMPATIBLE: "",
 }
 
 
@@ -191,18 +223,97 @@ def validate_model_name(model: str) -> str:
     return model
 
 
+_ENDPOINT_ERROR = "模型服务地址未获部署者授权，请检查地址或联系管理员"
+
+
+def explicit_endpoints() -> set[str]:
+    return {entry.strip() for entry in settings.MODEL_ALLOWED_ENDPOINTS.split(",") if entry.strip()}
+
+
+def custom_endpoints_enabled() -> bool:
+    entries = explicit_endpoints()
+    return settings.ALLOW_CUSTOM_MODEL_ENDPOINTS and (not entries or "*" in entries)
+
+
+def operator_endpoints() -> set[str]:
+    urls = (settings.LLM_BASE_URL, settings.OPENAI_BASE_URL, settings.OLLAMA_BASE_URL,
+            *(explicit_endpoints() - {"*"}))
+    return {url.strip().rstrip("/") for url in urls if url}
+
+
+def is_allowlisted_endpoint(value: str) -> bool:
+    urls = (*DEFAULT_BASE_URLS.values(), *EMBEDDING_BASE_URLS.values(), settings.EMBEDDING_BASE_URL)
+    return value.rstrip("/") in operator_endpoints() | {url.rstrip("/") for url in urls if url}
+
+
+def _public_ip(address: str) -> str:
+    ip = ipaddress.ip_address(address)
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    if (not ip.is_global or ip.is_multicast or ip.is_reserved
+            or (isinstance(ip, ipaddress.IPv6Address) and ip.is_site_local)):
+        raise ValueError(_ENDPOINT_ERROR)
+    return str(ip)
+
+
 def trusted_model_endpoint(value: Optional[str]) -> Optional[str]:
-    """Require an exact built-in or operator-configured service base, including its path."""
     if not value:
         return value
-    allowed = (*DEFAULT_BASE_URLS.values(), *EMBEDDING_BASE_URLS.values(),
-               settings.LLM_BASE_URL, settings.OPENAI_BASE_URL, settings.OLLAMA_BASE_URL,
-               settings.EMBEDDING_BASE_URL, *settings.MODEL_ALLOWED_ENDPOINTS.split(","))
+    if any(ord(c) <= 32 or ord(c) == 127 for c in value) or any(c in value for c in "\\?#"):
+        raise ValueError(_ENDPOINT_ERROR)
+    url = urlsplit(value)
+    if (url.scheme not in {"http", "https"} or not url.hostname or url.username is not None
+            or url.password is not None or url.port == 0):
+        raise ValueError(_ENDPOINT_ERROR)
     candidate = value.rstrip("/")
-    if candidate in {item.strip().rstrip("/") for item in allowed if item}:
-        url = urlsplit(candidate)
-        if (url.scheme in {"http", "https"} and url.hostname and url.username is None
-                and not url.query and not url.fragment and "\\" not in candidate
-                and not any(ord(c) <= 32 or ord(c) == 127 for c in candidate)):
-            return candidate
-    raise ValueError("模型服务地址未获部署者授权，请检查地址或联系管理员")
+    if is_allowlisted_endpoint(candidate):
+        return candidate
+    if not custom_endpoints_enabled() or (url.scheme != "https" and "*" not in explicit_endpoints()):
+        raise ValueError(_ENDPOINT_ERROR)
+
+    host = url.hostname.lower().rstrip(".")
+    official_hosts = {urlsplit(base).hostname for base in DEFAULT_BASE_URLS.values() if base}
+    if host in official_hosts or host.endswith((".localhost", ".local", ".internal", ".lan", ".home.arpa")):
+        raise ValueError(_ENDPOINT_ERROR)
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        if "." not in host or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                                      for label in host.split(".")):
+            raise ValueError(_ENDPOINT_ERROR)
+    else:
+        _public_ip(host)
+    return candidate
+
+
+def resolve_public_endpoint(host: str, port: int) -> list[str]:
+    records = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    addresses = [_public_ip(record[4][0]) for record in records]
+    if not addresses:
+        raise socket.gaierror("No addresses returned for model endpoint")
+    return addresses
+
+
+def validate_outbound_endpoint_ip(base_url: Optional[str]) -> None:
+    if not base_url or is_allowlisted_endpoint(base_url):
+        return
+    url = urlsplit(trusted_model_endpoint(base_url))
+    try:
+        resolve_public_endpoint(url.hostname, url.port or (443 if url.scheme == "https" else 80))
+    except socket.gaierror:
+        # The HTTP transport resolves again and fails closed before opening the socket.
+        pass
+
+
+def parse_custom_headers(value) -> Dict[str, str]:
+    if value is None or value == "":
+        return {}
+    headers = json.loads(value) if isinstance(value, str) else value
+    if not isinstance(headers, dict):
+        raise ValueError("自定义请求头必须为 JSON 对象")
+    for key, item in headers.items():
+        if (not isinstance(key, str) or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", key)
+                or not isinstance(item, str) or "\r" in item or "\n" in item
+                or key.lower() in {"host", "content-length", "transfer-encoding", "connection"}):
+            raise ValueError("自定义请求头格式无效")
+    return dict(headers)

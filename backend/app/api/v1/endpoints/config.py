@@ -2,11 +2,16 @@
 用户配置API端点
 """
 
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from app.services.llm.types import trusted_model_endpoint
+from app.services.llm.service import LLMService, _clean_api_key
+from app.services.llm.factory import LLMFactory, NATIVE_ONLY_PROVIDERS
+from app.services.llm.types import (
+    DEFAULT_BASE_URLS, LLMMessage, LLMProvider, LLMRequest, custom_endpoints_enabled,
+    parse_custom_headers, trusted_model_endpoint,
+)
 from pydantic import field_validator, BaseModel
 import json
 
@@ -15,35 +20,18 @@ from app.db.session import get_db
 from app.models.user_config import UserConfig
 from app.models.user import User
 from app.core.config import settings
-from app.core.encryption import encrypt_sensitive_data, decrypt_sensitive_data, without_embedding_key
+from app.core.encryption import (
+    SENSITIVE_LLM_FIELDS, SENSITIVE_OTHER_FIELDS, decrypt_config, encrypt_config, without_embedding_key,
+)
 
 router = APIRouter()
 
-# 需要加密的敏感字段列表
-SENSITIVE_LLM_FIELDS = [
-    'llmApiKey', 'geminiApiKey', 'openaiApiKey', 'claudeApiKey',
-    'qwenApiKey', 'deepseekApiKey', 'zhipuApiKey', 'moonshotApiKey',
-    'baiduApiKey', 'minimaxApiKey', 'doubaoApiKey'
-]
-SENSITIVE_OTHER_FIELDS = ['githubToken', 'gitlabToken', 'giteaToken']
+ReasoningEffort = Literal["", "none", "low", "medium", "high", "xhigh", "max"]
 
 
-def encrypt_config(config: dict, sensitive_fields: list) -> dict:
-    """加密配置中的敏感字段"""
-    encrypted = config.copy()
-    for field in sensitive_fields:
-        if field in encrypted and encrypted[field]:
-            encrypted[field] = encrypt_sensitive_data(encrypted[field])
-    return encrypted
-
-
-def decrypt_config(config: dict, sensitive_fields: list) -> dict:
-    """解密配置中的敏感字段"""
-    decrypted = config.copy()
-    for field in sensitive_fields:
-        if field in decrypted and decrypted[field]:
-            decrypted[field] = decrypt_sensitive_data(decrypted[field])
-    return decrypted
+def _header_string(value):
+    headers = parse_custom_headers(value)
+    return json.dumps(headers, ensure_ascii=False) if isinstance(value, dict) else value
 
 
 class LLMConfigSchema(BaseModel):
@@ -56,6 +44,14 @@ class LLMConfigSchema(BaseModel):
     llmTemperature: Optional[float] = None
     llmMaxTokens: Optional[int] = None
     llmCustomHeaders: Optional[str] = None
+    llmReasoningEffort: Optional[ReasoningEffort] = None
+
+    _check_headers = field_validator("llmCustomHeaders", mode="before")(_header_string)
+
+    @field_validator("llmProvider")
+    @classmethod
+    def validate_provider(cls, value):
+        return LLMService._parse_provider(value).value if value else value
 
     # Agent超时配置
     llmFirstTokenTimeout: Optional[int] = None  # 首Token超时（秒）
@@ -67,6 +63,14 @@ class LLMConfigSchema(BaseModel):
     # 平台专用配置
     geminiApiKey: Optional[str] = None
     openaiApiKey: Optional[str] = None
+    openrouterApiKey: Optional[str] = None
+    siliconflowApiKey: Optional[str] = None
+    xaiApiKey: Optional[str] = None
+    mistralApiKey: Optional[str] = None
+    groqApiKey: Optional[str] = None
+    togetherApiKey: Optional[str] = None
+    fireworksApiKey: Optional[str] = None
+    azureApiKey: Optional[str] = None
     claudeApiKey: Optional[str] = None
     qwenApiKey: Optional[str] = None
     deepseekApiKey: Optional[str] = None
@@ -105,6 +109,9 @@ class UserConfigResponse(BaseModel):
     otherConfig: dict
     created_at: str
     updated_at: Optional[str] = None
+    hasEnvApiKey: bool = False
+    envProvider: str = ""
+    allowCustomEndpoints: bool = True
 
     class Config:
         from_attributes = True
@@ -121,7 +128,7 @@ def get_default_config() -> dict:
             "llmTimeout": settings.LLM_TIMEOUT * 1000,  # 转换为毫秒
             "llmTemperature": settings.LLM_TEMPERATURE,
             "llmMaxTokens": settings.LLM_MAX_TOKENS,
-            "llmCustomHeaders": "",
+            "llmReasoningEffort": settings.LLM_REASONING_EFFORT or "",
             # Agent超时配置（秒）
             "llmFirstTokenTimeout": getattr(settings, 'LLM_FIRST_TOKEN_TIMEOUT', 30),
             "llmStreamTimeout": getattr(settings, 'LLM_STREAM_TIMEOUT', 60),
@@ -139,6 +146,33 @@ def get_default_config() -> dict:
             "outputLanguage": settings.OUTPUT_LANGUAGE,
         }
     }
+
+
+def _env_metadata(llm_config: dict) -> dict:
+    try:
+        provider = LLMService._parse_provider(llm_config.get("llmProvider") or settings.LLM_PROVIDER)
+        has_env_key = provider == LLMProvider.OLLAMA or bool(LLMService.env_api_key(provider))
+    except ValueError:
+        # A legacy row with an unknown provider must still be editable.
+        has_env_key = False
+    return {
+        "hasEnvApiKey": has_env_key,
+        "envProvider": settings.LLM_PROVIDER,
+        "allowCustomEndpoints": custom_endpoints_enabled(),
+    }
+
+
+def _merge_llm_defaults(defaults: dict, saved: dict) -> dict:
+    merged = {**defaults, **saved}
+    provider = merged.get("llmProvider") or settings.LLM_PROVIDER
+    try:
+        same_provider = LLMService._parse_provider(provider) == LLMService._parse_provider(settings.LLM_PROVIDER)
+    except ValueError:
+        same_provider = False
+    if not same_provider:
+        merged["llmBaseUrl"] = saved.get("llmBaseUrl") or ""
+        merged["llmModel"] = saved.get("llmModel") or ""
+    return merged
 
 
 @router.get("/defaults")
@@ -170,6 +204,7 @@ async def get_my_config(
             llmConfig=default_config["llmConfig"],
             otherConfig=default_config["otherConfig"],
             created_at="",
+            **_env_metadata(default_config["llmConfig"]),
         )
     
     # 合并用户配置和默认配置（用户配置优先）
@@ -180,18 +215,14 @@ async def get_my_config(
     user_llm_config = decrypt_config(user_llm_config, SENSITIVE_LLM_FIELDS)
     user_other_config = decrypt_config(user_other_config, SENSITIVE_OTHER_FIELDS)
     
-    print(f"[Config] 用户 {current_user.id} 的保存配置:")
-    print(f"  - llmProvider: {user_llm_config.get('llmProvider')}")
-    print(f"  - llmApiKey: {'***' + user_llm_config.get('llmApiKey', '')[-4:] if user_llm_config.get('llmApiKey') else '(空)'}")
-    print(f"  - llmModel: {user_llm_config.get('llmModel')}")
-    
-    merged_llm_config = {**default_config["llmConfig"], **user_llm_config}
+    merged_llm_config = _merge_llm_defaults(default_config["llmConfig"], user_llm_config)
     merged_other_config = {**default_config["otherConfig"], **without_embedding_key(user_other_config)}
     
     return UserConfigResponse(
         id=config.id,
         user_id=config.user_id,
         llmConfig=merged_llm_config,
+        **_env_metadata(merged_llm_config),
         otherConfig=merged_other_config,
         created_at=config.created_at.isoformat() if config.created_at else "",
         updated_at=config.updated_at.isoformat() if config.updated_at else None,
@@ -211,8 +242,8 @@ async def update_my_config(
     config = result.scalar_one_or_none()
     
     # 准备要保存的配置数据（加密敏感字段）
-    llm_data = config_in.llmConfig.dict(exclude_none=True) if config_in.llmConfig else {}
-    other_data = config_in.otherConfig.dict(exclude_none=True) if config_in.otherConfig else {}
+    llm_data = config_in.llmConfig.model_dump(exclude_none=True) if config_in.llmConfig else {}
+    other_data = config_in.otherConfig.model_dump(exclude_none=True) if config_in.otherConfig else {}
     
     # 加密敏感字段
     llm_data_encrypted = encrypt_config(llm_data, SENSITIVE_LLM_FIELDS)
@@ -254,13 +285,14 @@ async def update_my_config(
     user_llm_config = decrypt_config(user_llm_config, SENSITIVE_LLM_FIELDS)
     user_other_config = decrypt_config(user_other_config, SENSITIVE_OTHER_FIELDS)
     
-    merged_llm_config = {**default_config["llmConfig"], **user_llm_config}
+    merged_llm_config = _merge_llm_defaults(default_config["llmConfig"], user_llm_config)
     merged_other_config = {**default_config["otherConfig"], **without_embedding_key(user_other_config)}
     
     return UserConfigResponse(
         id=config.id,
         user_id=config.user_id,
         llmConfig=merged_llm_config,
+        **_env_metadata(merged_llm_config),
         otherConfig=merged_other_config,
         created_at=config.created_at.isoformat() if config.created_at else "",
         updated_at=config.updated_at.isoformat() if config.updated_at else None,
@@ -288,9 +320,13 @@ async def delete_my_config(
 class LLMTestRequest(BaseModel):
     """LLM测试请求"""
     provider: str
-    apiKey: str
+    apiKey: Optional[str] = ""
     model: Optional[str] = None
     baseUrl: Optional[str] = None
+    reasoningEffort: Optional[ReasoningEffort] = None
+    customHeaders: Optional[str] = None
+
+    _check_headers = field_validator("customHeaders", mode="before")(_header_string)
 
     _check_endpoint = field_validator("baseUrl")(trusted_model_endpoint)
 
@@ -312,10 +348,6 @@ async def test_llm_connection(
     current_user: User = Depends(deps.get_current_user),
 ) -> Any:
     """测试LLM连接是否正常"""
-    from app.services.llm.factory import LLMFactory, NATIVE_ONLY_PROVIDERS
-    from app.services.llm.adapters import LiteLLMAdapter, BaiduAdapter, MinimaxAdapter, DoubaoAdapter
-    from app.services.llm.types import LLMConfig, LLMProvider, LLMRequest, LLMMessage, DEFAULT_MODELS, DEFAULT_BASE_URLS
-    import traceback
     import time
 
     start_time = time.time()
@@ -355,7 +387,6 @@ async def test_llm_connection(
         "model_requested": request.model,
         "base_url_requested": request.baseUrl,
         "api_key_length": len(request.apiKey) if request.apiKey else 0,
-        "api_key_prefix": request.apiKey[:8] + "..." if request.apiKey and len(request.apiKey) > 8 else "(empty)",
         # 用户保存的配置参数
         "saved_config": {
             "timeout_ms": saved_timeout_ms,
@@ -369,82 +400,41 @@ async def test_llm_connection(
     }
 
     try:
-        # 解析provider
-        provider_map = {
-            'gemini': LLMProvider.GEMINI,
-            'openai': LLMProvider.OPENAI,
-            'claude': LLMProvider.CLAUDE,
-            'qwen': LLMProvider.QWEN,
-            'deepseek': LLMProvider.DEEPSEEK,
-            'zhipu': LLMProvider.ZHIPU,
-            'moonshot': LLMProvider.MOONSHOT,
-            'baidu': LLMProvider.BAIDU,
-            'minimax': LLMProvider.MINIMAX,
-            'doubao': LLMProvider.DOUBAO,
-            'ollama': LLMProvider.OLLAMA,
-        }
-
-        provider = provider_map.get(request.provider.lower())
-        if not provider:
+        try:
+            provider = LLMService._parse_provider(request.provider)
+        except ValueError:
             debug_info["error_type"] = "unsupported_provider"
-            return LLMTestResponse(
-                success=False,
-                message=f"不支持的LLM提供商: {request.provider}",
-                debug=debug_info
-            )
+            return LLMTestResponse(success=False, message=f"不支持的LLM提供商: {request.provider}", debug=debug_info)
 
-        # 获取默认模型
-        model = request.model or DEFAULT_MODELS.get(provider)
-        base_url = request.baseUrl or DEFAULT_BASE_URLS.get(provider, "")
-
-        # 测试时使用用户保存的所有配置参数
-        test_timeout = int(saved_timeout_ms / 1000) if saved_timeout_ms else settings.LLM_TIMEOUT
-        test_temperature = saved_temperature if saved_temperature is not None else settings.LLM_TEMPERATURE
-        test_max_tokens = saved_max_tokens if saved_max_tokens else settings.LLM_MAX_TOKENS
-
-        debug_info["model_used"] = model
-        debug_info["base_url_used"] = base_url
-        debug_info["is_native_adapter"] = provider in NATIVE_ONLY_PROVIDERS
-        debug_info["test_params"] = {
-            "timeout": test_timeout,
-            "temperature": test_temperature,
-            "max_tokens": test_max_tokens,
-        }
-
-        print(f"[LLM Test] 开始测试: provider={provider.value}, model={model}, base_url={base_url}, temperature={test_temperature}, timeout={test_timeout}s, max_tokens={test_max_tokens}")
-
-        # 创建配置
-        config = LLMConfig(
-            provider=provider,
-            api_key=request.apiKey,
-            model=model,
-            base_url=request.baseUrl,
-            timeout=test_timeout,
-            temperature=test_temperature,
-            max_tokens=test_max_tokens,
-        )
-
-        # 直接创建新的适配器实例（不使用缓存），确保使用最新的配置
-        if provider in NATIVE_ONLY_PROVIDERS:
-            native_adapter_map = {
-                LLMProvider.BAIDU: BaiduAdapter,
-                LLMProvider.MINIMAX: MinimaxAdapter,
-                LLMProvider.DOUBAO: DoubaoAdapter,
-            }
-            adapter = native_adapter_map[provider](config)
-            debug_info["adapter_type"] = type(adapter).__name__
-        else:
-            adapter = LiteLLMAdapter(config)
-            debug_info["adapter_type"] = "LiteLLMAdapter"
-            # 获取 LiteLLM 实际使用的模型名
-            debug_info["litellm_model"] = getattr(adapter, '_get_litellm_model', lambda: model)() if hasattr(adapter, '_get_litellm_model') else model
-
+        effective = saved_llm_config.copy()
+        saved_provider = effective.get("llmProvider") or settings.LLM_PROVIDER
+        try:
+            same_provider = provider == LLMService._parse_provider(saved_provider)
+        except ValueError:
+            same_provider = False
+        if not same_provider:
+            for field in ("llmApiKey", "llmModel", "llmBaseUrl", "llmCustomHeaders"):
+                effective.pop(field, None)
+        effective["llmProvider"] = provider.value
+        if _clean_api_key(request.apiKey):
+            effective["llmApiKey"] = request.apiKey
+        for field, value in (("llmModel", request.model), ("llmBaseUrl", request.baseUrl),
+                             ("llmReasoningEffort", request.reasoningEffort), ("llmCustomHeaders", request.customHeaders)):
+            if value is not None:
+                effective[field] = value
+        config = LLMService({"llmConfig": effective}).config
+        model = config.model
+        test_max_tokens = config.max_tokens
+        adapter = LLMFactory._instantiate_adapter(config)
+        debug_info.update(model_used=model, base_url_used=config.base_url or DEFAULT_BASE_URLS[provider],
+                          is_native_adapter=provider in NATIVE_ONLY_PROVIDERS, adapter_type=type(adapter).__name__,
+                          test_params={"timeout": config.timeout, "temperature": config.temperature, "max_tokens": test_max_tokens})
+        if hasattr(adapter, "_litellm_model"):
+            debug_info["litellm_model"] = adapter._litellm_model
         test_request = LLMRequest(
-            messages=[
-                LLMMessage(role="user", content="Say 'Hello' in one word.")
-            ],
-            temperature=test_temperature,
-            max_tokens=test_max_tokens,
+            messages=[LLMMessage(role="user", content="Say 'Hello' in one word.")],
+            temperature=config.temperature, max_tokens=test_max_tokens,
+            reasoning_effort=config.reasoning_effort, custom_headers=config.custom_headers,
         )
 
         print(f"[LLM Test] 发送测试请求...")
@@ -496,7 +486,6 @@ async def test_llm_connection(
         debug_info["elapsed_time_ms"] = round(elapsed_time * 1000, 2)
         debug_info["error_type"] = error_type
         debug_info["error_message"] = error_msg
-        debug_info["traceback"] = traceback.format_exc()
 
         # 提取 LLMError 中的 api_response
         if hasattr(e, 'api_response') and e.api_response:
@@ -505,7 +494,6 @@ async def test_llm_connection(
             debug_info["status_code"] = e.status_code
 
         print(f"[LLM Test] 失败: {error_type}: {error_msg}")
-        print(f"[LLM Test] Traceback:\n{traceback.format_exc()}")
 
         # 提供更友好的错误信息
         friendly_message = error_msg
@@ -545,18 +533,35 @@ async def test_llm_connection(
 @router.get("/llm-providers")
 async def get_llm_providers() -> Any:
     """获取支持的LLM提供商列表"""
-    from app.services.llm.factory import LLMFactory
-    from app.services.llm.types import LLMProvider, DEFAULT_BASE_URLS
-    
-    providers = []
-    for provider in LLMFactory.get_supported_providers():
-        providers.append({
-            "id": provider.value,
-            "name": provider.value.upper(),
-            "defaultModel": LLMFactory.get_default_model(provider),
-            "models": LLMFactory.get_available_models(provider),
-            "defaultBaseUrl": DEFAULT_BASE_URLS.get(provider, ""),
-        })
-    
-    return {"providers": providers}
-
+    catalog = {
+        LLMProvider.OPENAI: ("OpenAI", "international"),
+        LLMProvider.CLAUDE: ("Anthropic Claude", "international"),
+        LLMProvider.GEMINI: ("Google Gemini", "international"),
+        LLMProvider.XAI: ("xAI", "international"),
+        LLMProvider.MISTRAL: ("Mistral AI", "international"),
+        LLMProvider.AZURE: ("Azure OpenAI / AI Foundry", "international"),
+        LLMProvider.OPENROUTER: ("OpenRouter", "aggregator"),
+        LLMProvider.SILICONFLOW: ("SiliconFlow", "aggregator"),
+        LLMProvider.GROQ: ("Groq", "aggregator"),
+        LLMProvider.TOGETHER: ("Together AI", "aggregator"),
+        LLMProvider.FIREWORKS: ("Fireworks AI", "aggregator"),
+        LLMProvider.DEEPSEEK: ("DeepSeek", "china"),
+        LLMProvider.QWEN: ("Qwen", "china"),
+        LLMProvider.ZHIPU: ("Zhipu AI", "china"),
+        LLMProvider.MOONSHOT: ("Moonshot AI", "china"),
+        LLMProvider.BAIDU: ("Baidu", "china"),
+        LLMProvider.MINIMAX: ("MiniMax", "china"),
+        LLMProvider.DOUBAO: ("Doubao", "china"),
+        LLMProvider.OLLAMA: ("Ollama", "local"),
+        LLMProvider.OPENAI_COMPATIBLE: ("Custom OpenAI-compatible relay", "custom"),
+    }
+    return {"providers": [{
+        "id": provider.value, "name": name, "category": category,
+        "adapter": "native" if provider in NATIVE_ONLY_PROVIDERS else "litellm",
+        "defaultModel": LLMFactory.get_default_model(provider),
+        "models": LLMFactory.get_available_models(provider),
+        "defaultBaseUrl": DEFAULT_BASE_URLS[provider],
+        "requiresApiKey": provider != LLMProvider.OLLAMA,
+        "requiresBaseUrl": provider in {LLMProvider.OPENAI_COMPATIBLE, LLMProvider.AZURE},
+        "supportsReasoningEffort": provider not in NATIVE_ONLY_PROVIDERS,
+    } for provider, (name, category) in catalog.items()]}

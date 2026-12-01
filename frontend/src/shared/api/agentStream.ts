@@ -7,6 +7,7 @@
  * 3. 分类处理不同事件类型
  */
 
+import i18n from "@/i18n";
 // 事件类型定义
 export type StreamEventType =
   // LLM 相关
@@ -144,7 +145,7 @@ export class AgentStreamHandler {
 
     const token = localStorage.getItem('access_token') || sessionStorage.getItem('access_token');
     if (!token) {
-      this.options.onError?.('未登录');
+      this.options.onError?.(i18n.t("agent:signInRequired"));
       return;
     }
 
@@ -191,7 +192,7 @@ export class AgentStreamHandler {
 
       this.reader = response.body?.getReader() || null;
       if (!this.reader) {
-        throw new Error('无法获取响应流');
+        throw new Error(i18n.t("agent:couldNotOpenResponseStream"));
       }
 
       const decoder = new TextDecoder();
@@ -256,7 +257,7 @@ export class AgentStreamHandler {
           }
         }, this.reconnectDelay * this.reconnectAttempts);
       } else {
-        this.options.onError?.(`连接失败: ${error}`);
+        this.options.onError?.(i18n.t("agent:connectionFailed", { error }));
       }
     } finally {
       // 🔥 清理 reader
@@ -441,7 +442,7 @@ export class AgentStreamHandler {
       // 错误
       case 'task_error':
       case 'error':
-        this.options.onError?.(event.error || event.message || '未知错误');
+        this.options.onError?.(event.error || event.message || i18n.t("common:unknownError"));
         this.disconnect();
         break;
 

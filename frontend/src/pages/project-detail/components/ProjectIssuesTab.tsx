@@ -1,3 +1,5 @@
+import { useTranslation } from "react-i18next";
+import i18n from "@/i18n";
 import { Link } from "react-router-dom";
 import { AlertTriangle, CheckCircle, ChevronDown, FileText } from "lucide-react";
 
@@ -12,20 +14,20 @@ import {
 import type { IssuesSummary, LatestProblem } from "@/shared/types";
 
 const STATUS_LABELS: Record<string, string> = {
-  open: "待处理",
-  new: "待处理",
-  resolved: "已解决",
-  false_positive: "误报",
-  fixed: "已修复",
-  wont_fix: "不修复",
-  verified: "已验证",
-  analyzing: "分析中",
-  needs_review: "待审核",
-  duplicate: "重复",
+  get open() { return i18n.t("common:pending"); },
+  get new() { return i18n.t("common:pending"); },
+  get resolved() { return i18n.t("common:resolved"); },
+  get false_positive() { return i18n.t("common:falsePositive"); },
+  get fixed() { return i18n.t("common:fixed"); },
+  get wont_fix() { return i18n.t("projects:wontFix"); },
+  get verified() { return i18n.t("common:verified"); },
+  get analyzing() { return i18n.t("common:analyzing"); },
+  get needs_review() { return i18n.t("projects:awaitingReview"); },
+  get duplicate() { return i18n.t("common:duplicate"); },
 };
 
 function getStatusLabel(status?: string): string {
-  if (!status) return "待处理";
+  if (!status) return i18n.t("common:pending");
   return STATUS_LABELS[status] || status;
 }
 
@@ -51,6 +53,7 @@ export function ProjectIssuesTab(props: {
   formatDate: (dateString: string) => string;
   onStatusChange?: (problem: LatestProblem, newStatus: string) => void;
 }) {
+  const { t: translate } = useTranslation();
   const { hasAnyTasks, issuesSummary, loading, latestProblems, formatDate, onStatusChange } = props;
 
   return (
@@ -58,13 +61,13 @@ export function ProjectIssuesTab(props: {
       <div className="flex items-center justify-between">
         <div className="section-header mb-0 pb-0 border-0">
           <AlertTriangle className="w-5 h-5 text-amber-400" />
-          <h3 className="section-title">最新发现的问题</h3>
+          <h3 className="section-title">{translate("projects:latestFindings")}</h3>
         </div>
         {hasAnyTasks && (
           <p className="text-sm text-muted-foreground font-mono">
-            已完成审计任务：{issuesSummary.completedAuditTasksCount} 次 / Agent审计：{issuesSummary.completedAgentTasksCount} 次
-            {issuesSummary.isLimited ? `（各仅展示最近 ${issuesSummary.maxTasks} 次）` : ""}
-            ，共 {latestProblems.length} 条问题/漏洞
+            {translate("projects:auditSummary", { audits: issuesSummary.completedAuditTasksCount, agents: issuesSummary.completedAgentTasksCount })}
+            {issuesSummary.isLimited ? translate("projects:showingTheLatestOfEach", { maxTasks: issuesSummary.maxTasks }) : ""}
+            {translate("projects:findingTotal", { count: latestProblems.length })}
           </p>
         )}
       </div>
@@ -72,7 +75,7 @@ export function ProjectIssuesTab(props: {
       {loading ? (
         <div className="text-center py-12">
           <div className="loading-spinner mx-auto mb-4"></div>
-          <p className="text-muted-foreground font-mono">正在加载问题列表...</p>
+          <p className="text-muted-foreground font-mono">{translate("projects:loadingIssues")}</p>
         </div>
       ) : latestProblems.length > 0 ? (
         <div className="space-y-4">
@@ -96,7 +99,7 @@ export function ProjectIssuesTab(props: {
                     <h4 className="font-bold text-base text-foreground mb-1 uppercase">{issue.title}</h4>
                     <div className="flex items-center space-x-2 text-xs text-muted-foreground font-mono">
                       <span className="bg-muted px-2 py-0.5 rounded border border-border">
-                        {issue.file_path || "未知文件"}
+                        {issue.file_path || translate("projects:unknownFile")}
                         {issue.line_number != null
                           ? issue.line_end != null && issue.line_end !== issue.line_number
                             ? `:${issue.line_number}-${issue.line_end}`
@@ -106,7 +109,7 @@ export function ProjectIssuesTab(props: {
                       <span>{issue.category || "-"}</span>
                       {issue.task_created_at && (
                         <span className="bg-muted px-2 py-0.5 rounded border border-border">
-                          {issue.kind === "agent" ? "Agent" : "Audit"} {issue.task_id?.slice(0, 8)} ·{" "}
+                          {issue.kind === "agent" ? "Agent" : "Audit"} {issue.task_id?.slice(0, 8)} /{" "}
                           {formatDate(issue.task_created_at)}
                         </span>
                       )}
@@ -117,7 +120,7 @@ export function ProjectIssuesTab(props: {
                   <Link to={issue.kind === "agent" ? `/agent-audit/${issue.task_id}` : `/tasks/${issue.task_id}`}>
                     <Button variant="outline" size="sm" className="cyber-btn-outline">
                       <FileText className="w-4 h-4 mr-2" />
-                      查看任务
+                      {translate("projects:viewTask")}
                     </Button>
                   </Link>
                   {onStatusChange && (
@@ -131,16 +134,16 @@ export function ProjectIssuesTab(props: {
                       <DropdownMenuContent align="end">
                         {issue.kind === "audit" ? (
                           <>
-                            <DropdownMenuItem onClick={() => onStatusChange(issue, "resolved")}>已解决</DropdownMenuItem>
-                            <DropdownMenuItem onClick={() => onStatusChange(issue, "false_positive")}>误报</DropdownMenuItem>
-                            <DropdownMenuItem onClick={() => onStatusChange(issue, "open")}>恢复</DropdownMenuItem>
+                            <DropdownMenuItem onClick={() => onStatusChange(issue, "resolved")}>{translate("common:resolved")}</DropdownMenuItem>
+                            <DropdownMenuItem onClick={() => onStatusChange(issue, "false_positive")}>{translate("common:falsePositive")}</DropdownMenuItem>
+                            <DropdownMenuItem onClick={() => onStatusChange(issue, "open")}>{translate("common:restore")}</DropdownMenuItem>
                           </>
                         ) : (
                           <>
-                            <DropdownMenuItem onClick={() => onStatusChange(issue, "fixed")}>已修复</DropdownMenuItem>
-                            <DropdownMenuItem onClick={() => onStatusChange(issue, "wont_fix")}>不修复</DropdownMenuItem>
-                            <DropdownMenuItem onClick={() => onStatusChange(issue, "false_positive")}>误报</DropdownMenuItem>
-                            <DropdownMenuItem onClick={() => onStatusChange(issue, "new")}>恢复</DropdownMenuItem>
+                            <DropdownMenuItem onClick={() => onStatusChange(issue, "fixed")}>{translate("common:fixed")}</DropdownMenuItem>
+                            <DropdownMenuItem onClick={() => onStatusChange(issue, "wont_fix")}>{translate("projects:wontFix")}</DropdownMenuItem>
+                            <DropdownMenuItem onClick={() => onStatusChange(issue, "false_positive")}>{translate("common:falsePositive")}</DropdownMenuItem>
+                            <DropdownMenuItem onClick={() => onStatusChange(issue, "new")}>{translate("common:restore")}</DropdownMenuItem>
                           </>
                         )}
                       </DropdownMenuContent>
@@ -158,7 +161,7 @@ export function ProjectIssuesTab(props: {
                       font-bold uppercase px-2 py-1 rounded text-xs
                     `}
                   >
-                    {issue.severity === "critical" ? "严重" : issue.severity === "high" ? "高" : issue.severity === "medium" ? "中等" : "低"}
+                    {issue.severity === "critical" ? translate("common:critical") : issue.severity === "high" ? translate("common:high") : issue.severity === "medium" ? translate("common:medium") : translate("common:low")}
                   </Badge>
                 </div>
               </div>
@@ -169,8 +172,8 @@ export function ProjectIssuesTab(props: {
       ) : (
         <div className="cyber-card p-12 text-center">
           <CheckCircle className="w-16 h-16 text-emerald-600 dark:text-emerald-500 mx-auto mb-4" />
-          <h3 className="text-lg font-bold text-foreground mb-2 uppercase">未发现问题</h3>
-          <p className="text-sm text-muted-foreground font-mono">最近一次审计/Agent审计未发现明显问题，或尚未进行审计。</p>
+          <h3 className="text-lg font-bold text-foreground mb-2 uppercase">{translate("common:noIssuesFound")}</h3>
+          <p className="text-sm text-muted-foreground font-mono">{translate("projects:noIssuesFoundInTheLatestAuditOrNo")}</p>
         </div>
       )}
     </>

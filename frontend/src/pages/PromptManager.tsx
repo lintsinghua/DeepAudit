@@ -3,6 +3,8 @@
  * Cyberpunk Terminal Aesthetic
  */
 
+import { useTranslation } from "react-i18next";
+import i18n from "@/i18n";
 import { useState, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -45,9 +47,9 @@ import {
 import { TEST_CODE_SAMPLES, TEMPLATE_TEST_CODES } from './prompt-manager/testCodeSamples';
 
 const TEMPLATE_TYPES = [
-  { value: 'system', label: '系统提示词' },
-  { value: 'user', label: '用户提示词' },
-  { value: 'analysis', label: '分析提示词' },
+  { value: 'system', get label() { return i18n.t("rulesPrompts:systemPrompt"); } },
+  { value: 'user', get label() { return i18n.t("rulesPrompts:userPrompt"); } },
+  { value: 'analysis', get label() { return i18n.t("rulesPrompts:analysisPrompt"); } },
 ];
 
 const getTemplateIcon = (type: string) => {
@@ -60,6 +62,7 @@ const getTemplateIcon = (type: string) => {
 };
 
 export default function PromptManager() {
+  const { t: translate } = useTranslation();
   const [templates, setTemplates] = useState<PromptTemplate[]>([]);
   const [loading, setLoading] = useState(true);
   const [showCreateDialog, setShowCreateDialog] = useState(false);
@@ -83,7 +86,7 @@ export default function PromptManager() {
       const response = await getPromptTemplates();
       setTemplates(response.items);
     } catch (error) {
-      toast.error('加载提示词模板失败');
+      toast.error(translate("rulesPrompts:couldNotLoadPromptTemplates"));
     } finally {
       setLoading(false);
     }
@@ -92,30 +95,30 @@ export default function PromptManager() {
   const handleCreate = async () => {
     try {
       await createPromptTemplate(form);
-      toast.success('创建成功');
+      toast.success(translate("rulesPrompts:created"));
       setShowCreateDialog(false);
       resetForm();
       loadTemplates();
-    } catch (error) { toast.error('创建失败'); }
+    } catch (error) { toast.error(translate("rulesPrompts:couldNotCreate")); }
   };
 
   const handleUpdate = async () => {
     if (!selectedTemplate) return;
     try {
       await updatePromptTemplate(selectedTemplate.id, form);
-      toast.success('更新成功');
+      toast.success(translate("rulesPrompts:updated"));
       setShowEditDialog(false);
       loadTemplates();
-    } catch (error) { toast.error('更新失败'); }
+    } catch (error) { toast.error(translate("common:updateFailed")); }
   };
 
   const handleDelete = async (id: string) => {
-    if (!confirm('确定要删除此模板吗？')) return;
+    if (!confirm(translate("rulesPrompts:deleteThisTemplate"))) return;
     try {
       await deletePromptTemplate(id);
-      toast.success('删除成功');
+      toast.success(translate("common:deleted"));
       loadTemplates();
-    } catch (error: any) { toast.error(error.message || '删除失败'); }
+    } catch (error: any) { toast.error(error.message || translate("common:couldNotDelete")); }
   };
 
   const handleTest = async () => {
@@ -123,15 +126,15 @@ export default function PromptManager() {
     const content = testForm.promptLang === 'zh'
       ? (selectedTemplate.content_zh || selectedTemplate.content_en || '')
       : (selectedTemplate.content_en || selectedTemplate.content_zh || '');
-    if (!content) { toast.error('提示词内容为空'); return; }
+    if (!content) { toast.error(translate("rulesPrompts:enterAPrompt")); return; }
     setTesting(true);
     setTestResult(null);
     try {
       const result = await testPromptTemplate({ content, language: testForm.language, code: testForm.code, output_language: testForm.promptLang });
       setTestResult(result);
-      if (result.success) toast.success(`测试完成，耗时 ${result.execution_time}s`);
-      else toast.error(result.error || '测试失败');
-    } catch (error: any) { toast.error(error.message || '测试失败'); }
+      if (result.success) toast.success(translate("rulesPrompts:testCompletedInS", { execution_time: result.execution_time }));
+      else toast.error(result.error || translate("rulesPrompts:testFailed"));
+    } catch (error: any) { toast.error(error.message || translate("rulesPrompts:testFailed")); }
     finally { setTesting(false); }
   };
 
@@ -175,7 +178,7 @@ export default function PromptManager() {
 
   const copyToClipboard = (text: string) => {
     navigator.clipboard.writeText(text);
-    toast.success('已复制到剪贴板');
+    toast.success(translate("common:copiedToClipboard"));
   };
 
   if (loading) {
@@ -183,7 +186,7 @@ export default function PromptManager() {
       <div className="flex items-center justify-center min-h-screen cyber-bg-elevated">
         <div className="text-center space-y-4">
           <div className="loading-spinner mx-auto" />
-          <p className="text-muted-foreground font-mono text-sm uppercase tracking-wider">加载中...</p>
+          <p className="text-muted-foreground font-mono text-sm uppercase tracking-wider">{translate("common:loading")}</p>
         </div>
       </div>
     );
@@ -199,7 +202,7 @@ export default function PromptManager() {
         <div className="cyber-card p-4">
           <div className="flex items-center justify-between">
             <div>
-              <p className="stat-label">模板总数</p>
+              <p className="stat-label">{translate("rulesPrompts:totalTemplates")}</p>
               <p className="stat-value text-primary">{templates.length}</p>
             </div>
             <div className="stat-icon text-primary">
@@ -211,7 +214,7 @@ export default function PromptManager() {
         <div className="cyber-card p-4">
           <div className="flex items-center justify-between">
             <div>
-              <p className="stat-label">系统模板</p>
+              <p className="stat-label">{translate("rulesPrompts:systemTemplates")}</p>
               <p className="stat-value text-sky-400">{templates.filter(t => t.is_system).length}</p>
             </div>
             <div className="stat-icon text-sky-400">
@@ -223,7 +226,7 @@ export default function PromptManager() {
         <div className="cyber-card p-4">
           <div className="flex items-center justify-between">
             <div>
-              <p className="stat-label">自定义模板</p>
+              <p className="stat-label">{translate("rulesPrompts:customTemplates")}</p>
               <p className="stat-value text-emerald-400">{templates.filter(t => !t.is_system).length}</p>
             </div>
             <div className="stat-icon text-emerald-400">
@@ -235,7 +238,7 @@ export default function PromptManager() {
         <div className="cyber-card p-4">
           <div className="flex items-center justify-between">
             <div>
-              <p className="stat-label">已启用</p>
+              <p className="stat-label">{translate("rulesPrompts:enabled")}</p>
               <p className="stat-value text-amber-400">{templates.filter(t => t.is_active).length}</p>
             </div>
             <div className="stat-icon text-amber-400">
@@ -249,11 +252,11 @@ export default function PromptManager() {
       <div className="cyber-card p-0 relative z-10">
         <div className="cyber-card-header">
           <Terminal className="w-5 h-5 text-primary" />
-          <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">提示词模板管理</h3>
+          <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">{translate("rulesPrompts:promptTemplates")}</h3>
           <div className="ml-auto">
             <Button onClick={() => { resetForm(); setShowCreateDialog(true); }} className="cyber-btn-primary h-9">
               <Plus className="w-4 h-4 mr-2" />
-              新建模板
+              {translate("rulesPrompts:newTemplate")}
             </Button>
           </div>
         </div>
@@ -265,11 +268,11 @@ export default function PromptManager() {
           <div className="col-span-full cyber-card p-16">
             <div className="empty-state">
               <FileText className="empty-state-icon" />
-              <p className="empty-state-title">暂无提示词模板</p>
-              <p className="empty-state-description">点击"新建模板"创建自定义提示词</p>
+              <p className="empty-state-title">{translate("rulesPrompts:noPromptTemplatesYet")}</p>
+              <p className="empty-state-description">{translate("rulesPrompts:selectNewTemplateToCreateACustomPrompt")}</p>
               <Button className="cyber-btn-primary h-12 px-8 mt-6" onClick={() => { resetForm(); setShowCreateDialog(true); }}>
                 <Plus className="w-5 h-5 mr-2" />
-                创建模板
+                {translate("rulesPrompts:createTemplate")}
               </Button>
             </div>
           </div>
@@ -292,8 +295,8 @@ export default function PromptManager() {
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-2">
-                    {template.is_system && <Badge className="cyber-badge-info">系统</Badge>}
-                    {template.is_default && <Badge className="cyber-badge-success">默认</Badge>}
+                    {template.is_system && <Badge className="cyber-badge-info">{translate("common:system")}</Badge>}
+                    {template.is_default && <Badge className="cyber-badge-success">{translate("rulesPrompts:default")}</Badge>}
                     <Badge className="cyber-badge-muted">{TEMPLATE_TYPES.find(t => t.value === template.template_type)?.label}</Badge>
                   </div>
                 </div>
@@ -303,23 +306,23 @@ export default function PromptManager() {
                   <div
                     className="text-xs text-emerald-400 line-clamp-3 cyber-bg-elevated p-3 border border-border font-mono mb-4 cursor-pointer hover:border-border transition-colors rounded"
                     onClick={() => openViewDialog(template)}
-                    title="点击查看完整内容"
+                    title={translate("rulesPrompts:clickToViewFullContent")}
                   >
-                    {template.content_zh || template.content_en || '(无内容)'}
+                    {template.content_zh || template.content_en || translate("rulesPrompts:noContent")}
                   </div>
                   <div className="flex items-center justify-between">
                     <div className="flex gap-1">
                       <Button variant="ghost" size="sm" onClick={() => openViewDialog(template)} className="cyber-btn-ghost h-8 px-2">
                         <FileText className="w-4 h-4 mr-1" />
-                        查看
+                        {translate("rulesPrompts:view")}
                       </Button>
                       <Button variant="ghost" size="sm" onClick={() => openTestDialog(template)} className="cyber-btn-ghost h-8 px-2">
                         <Play className="w-4 h-4 mr-1" />
-                        测试
+                        {translate("common:test")}
                       </Button>
                       <Button variant="ghost" size="sm" onClick={() => copyToClipboard(template.content_zh || template.content_en || '')} className="cyber-btn-ghost h-8 px-2">
                         <Copy className="w-4 h-4 mr-1" />
-                        复制
+                        {translate("common:copy")}
                       </Button>
                     </div>
                     <div className="flex gap-1">
@@ -352,7 +355,7 @@ export default function PromptManager() {
               </div>
               <div>
                 <span className="text-base font-bold uppercase tracking-wider">
-                  {showEditDialog ? '编辑模板' : '新建模板'}
+                  {showEditDialog ? translate("rulesPrompts:editTemplate") : translate("rulesPrompts:newTemplate")}
                 </span>
                 <p className="text-xs text-muted-foreground font-normal mt-0.5">
                   {showEditDialog ? 'Edit Template' : 'Create Template'}
@@ -363,11 +366,11 @@ export default function PromptManager() {
           <div className="flex-1 overflow-y-auto p-6 space-y-4">
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label className="text-xs font-bold text-muted-foreground uppercase">模板名称 *</Label>
-                <Input value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} placeholder="如：安全专项审计" className="cyber-input" />
+                <Label className="text-xs font-bold text-muted-foreground uppercase">{translate("rulesPrompts:templateName")}</Label>
+                <Input value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} placeholder={translate("rulesPrompts:eGSecurityReview")} className="cyber-input" />
               </div>
               <div className="space-y-2">
-                <Label className="text-xs font-bold text-muted-foreground uppercase">模板类型</Label>
+                <Label className="text-xs font-bold text-muted-foreground uppercase">{translate("rulesPrompts:templateType")}</Label>
                 <Select value={form.template_type} onValueChange={v => setForm({ ...form, template_type: v })}>
                   <SelectTrigger className="cyber-input"><SelectValue /></SelectTrigger>
                   <SelectContent className="cyber-dialog border-border">
@@ -377,33 +380,33 @@ export default function PromptManager() {
               </div>
             </div>
             <div className="space-y-2">
-              <Label className="text-xs font-bold text-muted-foreground uppercase">描述</Label>
-              <Input value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} placeholder="模板用途描述" className="cyber-input" />
+              <Label className="text-xs font-bold text-muted-foreground uppercase">{translate("common:description")}</Label>
+              <Input value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} placeholder={translate("rulesPrompts:describeThePurposeOfThisTemplate")} className="cyber-input" />
             </div>
             <Tabs defaultValue="zh" className="w-full">
               <TabsList className="grid w-full grid-cols-2 bg-muted border border-border p-1 h-auto gap-1 rounded">
                 <TabsTrigger value="zh" className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
-                  中文提示词
+                  {translate("rulesPrompts:chinesePrompt")}
                 </TabsTrigger>
                 <TabsTrigger value="en" className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
-                  英文提示词
+                  {translate("rulesPrompts:englishPrompt")}
                 </TabsTrigger>
               </TabsList>
               <TabsContent value="zh" className="mt-4">
-                <Textarea value={form.content_zh} onChange={e => setForm({ ...form, content_zh: e.target.value })} placeholder="输入中文提示词内容..." rows={12} className="cyber-input font-mono text-sm text-emerald-400" />
+                <Textarea value={form.content_zh} onChange={e => setForm({ ...form, content_zh: e.target.value })} placeholder={translate("rulesPrompts:enterAPromptInChinese")} rows={12} className="cyber-input font-mono text-sm text-emerald-400" />
               </TabsContent>
               <TabsContent value="en" className="mt-4">
-                <Textarea value={form.content_en} onChange={e => setForm({ ...form, content_en: e.target.value })} placeholder="Enter English prompt content..." rows={12} className="cyber-input font-mono text-sm text-emerald-400" />
+                <Textarea value={form.content_en} onChange={e => setForm({ ...form, content_en: e.target.value })} placeholder={translate("common:uiEnterEnglishPromptContent")} rows={12} className="cyber-input font-mono text-sm text-emerald-400" />
               </TabsContent>
             </Tabs>
             <div className="flex items-center gap-2">
               <Switch checked={form.is_active} onCheckedChange={v => setForm({ ...form, is_active: v })} />
-              <Label className="text-xs font-bold text-muted-foreground uppercase">启用此模板</Label>
+              <Label className="text-xs font-bold text-muted-foreground uppercase">{translate("rulesPrompts:enableThisTemplate")}</Label>
             </div>
           </div>
           <DialogFooter className="flex-shrink-0 flex justify-end gap-3 px-6 py-4 bg-muted border-t border-border">
-            <Button variant="outline" onClick={() => { setShowCreateDialog(false); setShowEditDialog(false); }} className="cyber-btn-outline">取消</Button>
-            <Button onClick={showEditDialog ? handleUpdate : handleCreate} className="cyber-btn-primary">{showEditDialog ? '保存' : '创建'}</Button>
+            <Button variant="outline" onClick={() => { setShowCreateDialog(false); setShowEditDialog(false); }} className="cyber-btn-outline">{translate("common:cancel")}</Button>
+            <Button onClick={showEditDialog ? handleUpdate : handleCreate} className="cyber-btn-primary">{showEditDialog ? translate("common:save") : translate("rulesPrompts:create")}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -418,9 +421,9 @@ export default function PromptManager() {
               </div>
               <div>
                 <span className="text-base font-bold uppercase tracking-wider">
-                  测试提示词: {selectedTemplate?.name}
+                  {translate("rulesPrompts:testPrompt")} {selectedTemplate?.name}
                 </span>
-                <p className="text-xs text-muted-foreground font-normal mt-0.5">使用示例代码测试提示词效果</p>
+                <p className="text-xs text-muted-foreground font-normal mt-0.5">{translate("rulesPrompts:testThePromptAgainstSampleCode")}</p>
               </div>
             </DialogTitle>
           </DialogHeader>
@@ -429,7 +432,7 @@ export default function PromptManager() {
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-2">
-                  <Label className="text-xs font-bold text-muted-foreground uppercase">编程语言</Label>
+                  <Label className="text-xs font-bold text-muted-foreground uppercase">{translate("common:programmingLanguage")}</Label>
                   <Select value={testForm.language} onValueChange={v => {
                     const templateCodes = selectedTemplate ? TEMPLATE_TEST_CODES[selectedTemplate.name] : null;
                     const code = templateCodes?.[v] || TEST_CODE_SAMPLES[v] || TEST_CODE_SAMPLES.python;
@@ -444,27 +447,27 @@ export default function PromptManager() {
                   </Select>
                 </div>
                 <div className="space-y-2">
-                  <Label className="text-xs font-bold text-muted-foreground uppercase">提示词语言</Label>
+                  <Label className="text-xs font-bold text-muted-foreground uppercase">{translate("rulesPrompts:promptLanguage")}</Label>
                   <Select value={testForm.promptLang} onValueChange={(v: 'zh' | 'en') => setTestForm({ ...testForm, promptLang: v })}>
                     <SelectTrigger className="cyber-input"><SelectValue /></SelectTrigger>
                     <SelectContent className="cyber-dialog border-border">
-                      <SelectItem value="zh">中文提示词</SelectItem>
-                      <SelectItem value="en">英文提示词</SelectItem>
+                      <SelectItem value="zh">{translate("rulesPrompts:chinesePrompt")}</SelectItem>
+                      <SelectItem value="en">{translate("rulesPrompts:englishPrompt")}</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
               </div>
               <div className="space-y-2">
-                <Label className="text-xs font-bold text-muted-foreground uppercase">测试代码</Label>
+                <Label className="text-xs font-bold text-muted-foreground uppercase">{translate("rulesPrompts:testCode")}</Label>
                 <Textarea value={testForm.code} onChange={e => setTestForm({ ...testForm, code: e.target.value })} rows={10} className="cyber-input font-mono text-sm text-emerald-400" />
               </div>
               <Button onClick={handleTest} disabled={testing} className="w-full cyber-btn-primary h-12">
-                {testing ? (<><Loader2 className="w-4 h-4 mr-2 animate-spin" />分析中...</>) : (<><Play className="w-4 h-4 mr-2" />运行测试</>)}
+                {testing ? (<><Loader2 className="w-4 h-4 mr-2 animate-spin" />{translate("common:analyzingProgress")}</>) : (<><Play className="w-4 h-4 mr-2" />{translate("rulesPrompts:runTest")}</>)}
               </Button>
             </div>
             {/* Right: Results */}
             <div className="space-y-4">
-              <Label className="text-xs font-bold text-muted-foreground uppercase">分析结果</Label>
+              <Label className="text-xs font-bold text-muted-foreground uppercase">{translate("common:analysisResults")}</Label>
               <div className="border border-border h-[400px] overflow-auto cyber-bg-elevated rounded">
                 {testResult ? (
                   testResult.success ? (
@@ -473,7 +476,7 @@ export default function PromptManager() {
                       <div className="flex items-center justify-between p-3 bg-emerald-500/10 border-b border-emerald-500/30">
                         <div className="flex items-center gap-2 text-emerald-400 font-bold">
                           <Check className="w-5 h-5" />
-                          <span className="uppercase text-sm">分析成功</span>
+                          <span className="uppercase text-sm">{translate("rulesPrompts:analysisComplete")}</span>
                         </div>
                         <Badge className="cyber-badge-muted font-mono">
                           {testResult.execution_time}s
@@ -483,7 +486,7 @@ export default function PromptManager() {
                       {/* Quality Score */}
                       {testResult.result?.quality_score !== undefined && (
                         <div className="p-3 bg-muted border-b border-border flex items-center justify-between">
-                          <span className="text-xs font-bold uppercase text-muted-foreground">质量评分</span>
+                          <span className="text-xs font-bold uppercase text-muted-foreground">{translate("common:qualityScore")}</span>
                           <div className="flex items-center gap-2">
                             <div className={`text-2xl font-bold ${testResult.result.quality_score >= 80 ? 'text-emerald-400' :
                               testResult.result.quality_score >= 60 ? 'text-amber-400' : 'text-rose-400'
@@ -500,9 +503,9 @@ export default function PromptManager() {
                         {testResult.result?.issues?.length > 0 ? (
                           <div className="space-y-3">
                             <div className="flex items-center justify-between mb-2">
-                              <span className="text-xs font-bold uppercase text-muted-foreground">发现问题</span>
+                              <span className="text-xs font-bold uppercase text-muted-foreground">{translate("common:issuesFound")}</span>
                               <Badge className="cyber-badge-danger">
-                                {testResult.result.issues.length} 个
+                                {testResult.result.issues.length} {translate("common:items")}
                               </Badge>
                             </div>
                             {testResult.result.issues.map((issue: any, idx: number) => (
@@ -512,7 +515,7 @@ export default function PromptManager() {
                                     issue.severity === 'medium' ? 'bg-amber-500/20 text-amber-400' : 'bg-sky-500/20 text-sky-400'
                                   }`}>
                                   <span className="font-bold text-xs uppercase">{issue.severity}</span>
-                                  {issue.line && <span className="text-xs opacity-80">行 {issue.line}</span>}
+                                  {issue.line && <span className="text-xs opacity-80">{translate("common:lines")} {issue.line}</span>}
                                 </div>
                                 <div className="p-3">
                                   <h4 className="font-bold text-sm mb-1 text-foreground">{issue.title}</h4>
@@ -522,7 +525,7 @@ export default function PromptManager() {
                                   {issue.suggestion && (
                                     <div className="mt-2 p-2 bg-sky-500/10 border-l-2 border-sky-500 rounded-r">
                                       <p className="text-xs text-sky-300">
-                                        <span className="font-bold">建议: </span>
+                                        <span className="font-bold">{translate("rulesPrompts:suggestion")} </span>
                                         {issue.suggestion}
                                       </p>
                                     </div>
@@ -536,8 +539,8 @@ export default function PromptManager() {
                             <div className="w-12 h-12 bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center mx-auto mb-3 rounded">
                               <Check className="w-6 h-6 text-emerald-400" />
                             </div>
-                            <p className="font-bold text-emerald-400 uppercase text-sm">未发现问题</p>
-                            <p className="text-xs text-muted-foreground mt-1">代码质量良好</p>
+                            <p className="font-bold text-emerald-400 uppercase text-sm">{translate("common:noIssuesFound")}</p>
+                            <p className="text-xs text-muted-foreground mt-1">{translate("rulesPrompts:codeQualityLooksGood")}</p>
                           </div>
                         )}
                       </ScrollArea>
@@ -548,7 +551,7 @@ export default function PromptManager() {
                       <div className="flex items-center justify-between p-3 bg-rose-500/10 border-b border-rose-500/30">
                         <div className="flex items-center gap-2 text-rose-400 font-bold">
                           <AlertTriangle className="w-5 h-5" />
-                          <span className="uppercase text-sm">测试失败</span>
+                          <span className="uppercase text-sm">{translate("rulesPrompts:testFailed")}</span>
                         </div>
                         {testResult.execution_time && (
                           <Badge className="cyber-badge-muted font-mono">
@@ -560,7 +563,7 @@ export default function PromptManager() {
                       <div className="flex-1 p-4">
                         <div className="bg-rose-500/10 border border-rose-500/30 p-4 h-full overflow-auto rounded">
                           <pre className="text-sm text-rose-400 font-mono whitespace-pre-wrap break-words">
-                            {testResult.error || '未知错误'}
+                            {testResult.error || translate("common:unknownError")}
                           </pre>
                         </div>
                       </div>
@@ -571,15 +574,15 @@ export default function PromptManager() {
                     <div className="w-16 h-16 bg-muted border border-border flex items-center justify-center mb-4 rounded">
                       <Play className="w-8 h-8 opacity-50" />
                     </div>
-                    <p className="font-mono uppercase text-sm">点击"运行测试"</p>
-                    <p className="font-mono text-xs mt-1">查看分析结果</p>
+                    <p className="font-mono uppercase text-sm">{translate("rulesPrompts:selectRunTest")}</p>
+                    <p className="font-mono text-xs mt-1">{translate("rulesPrompts:viewAnalysisResults")}</p>
                   </div>
                 )}
               </div>
             </div>
           </div>
           <DialogFooter className="flex-shrink-0 flex justify-end gap-3 px-6 py-4 bg-muted border-t border-border">
-            <Button variant="outline" onClick={() => setShowTestDialog(false)} className="cyber-btn-outline">关闭</Button>
+            <Button variant="outline" onClick={() => setShowTestDialog(false)} className="cyber-btn-outline">{translate("common:close")}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -602,28 +605,28 @@ export default function PromptManager() {
           </DialogHeader>
           <div className="flex-1 overflow-y-auto p-6 space-y-4">
             <div className="flex flex-wrap gap-2 mb-4">
-              {viewTemplate?.is_system && <Badge className="cyber-badge-info">系统模板</Badge>}
-              {viewTemplate?.is_default && <Badge className="cyber-badge-success">默认</Badge>}
+              {viewTemplate?.is_system && <Badge className="cyber-badge-info">{translate("rulesPrompts:systemTemplates")}</Badge>}
+              {viewTemplate?.is_default && <Badge className="cyber-badge-success">{translate("rulesPrompts:default")}</Badge>}
               <Badge className="cyber-badge-muted">{TEMPLATE_TYPES.find(t => t.value === viewTemplate?.template_type)?.label}</Badge>
               {viewTemplate?.is_active ? (
-                <Badge className="cyber-badge-success">已启用</Badge>
+                <Badge className="cyber-badge-success">{translate("rulesPrompts:enabled")}</Badge>
               ) : (
-                <Badge className="cyber-badge-muted">已禁用</Badge>
+                <Badge className="cyber-badge-muted">{translate("rulesPrompts:disabled")}</Badge>
               )}
             </div>
 
             <Tabs defaultValue="zh" className="w-full">
               <TabsList className="grid w-full grid-cols-2 bg-muted border border-border p-1 h-auto gap-1 rounded">
                 <TabsTrigger value="zh" className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
-                  中文提示词
+                  {translate("rulesPrompts:chinesePrompt")}
                 </TabsTrigger>
                 <TabsTrigger value="en" className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
-                  英文提示词
+                  {translate("rulesPrompts:englishPrompt")}
                 </TabsTrigger>
               </TabsList>
               <TabsContent value="zh" className="mt-4">
                 <div className="cyber-bg-elevated text-emerald-400 p-4 border border-border font-mono text-sm whitespace-pre-wrap max-h-[500px] overflow-y-auto rounded">
-                  {viewTemplate?.content_zh || '(无中文内容)'}
+                  {viewTemplate?.content_zh || translate("rulesPrompts:noChineseContent")}
                 </div>
               </TabsContent>
               <TabsContent value="en" className="mt-4">
@@ -636,19 +639,19 @@ export default function PromptManager() {
           <DialogFooter className="flex-shrink-0 flex justify-end gap-3 px-6 py-4 bg-muted border-t border-border">
             <Button variant="outline" onClick={() => copyToClipboard(viewTemplate?.content_zh || viewTemplate?.content_en || '')} className="cyber-btn-outline">
               <Copy className="w-4 h-4 mr-2" />
-              复制内容
+              {translate("rulesPrompts:copyContent")}
             </Button>
             <Button variant="outline" onClick={() => { setShowViewDialog(false); if (viewTemplate) openTestDialog(viewTemplate); }} className="cyber-btn-outline">
               <Play className="w-4 h-4 mr-2" />
-              测试
+              {translate("common:test")}
             </Button>
             {!viewTemplate?.is_system && (
               <Button variant="outline" onClick={() => { setShowViewDialog(false); if (viewTemplate) openEditDialog(viewTemplate); }} className="cyber-btn-outline">
                 <Edit className="w-4 h-4 mr-2" />
-                编辑
+                {translate("common:edit")}
               </Button>
             )}
-            <Button onClick={() => setShowViewDialog(false)} className="cyber-btn-primary">关闭</Button>
+            <Button onClick={() => setShowViewDialog(false)} className="cyber-btn-primary">{translate("common:close")}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

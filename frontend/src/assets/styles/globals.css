@@ -291,7 +291,7 @@
   .terminal-title {
     font-size: 13px;
     margin-left: 0.75rem;
-    font-family: monospace;
+    font-family: inherit;
     letter-spacing: 0.15em;
     text-transform: uppercase;
     color: var(--cyber-text-muted);
@@ -299,14 +299,14 @@
 
   .terminal-content {
     padding: 1rem;
-    font-family: monospace;
-    font-size: 1rem;
+    font-family: inherit;
+    font-size: 0.9375rem;
     color: var(--cyber-text);
   }
 
   /* ============ Cyber Buttons ============ */
   .cyber-btn {
-    font-family: monospace;
+    font-family: inherit;
     font-weight: 600;
     padding: 0.625rem 1.25rem;
     border-radius: var(--radius);
@@ -379,10 +379,11 @@
   .cyber-input {
     background: var(--cyber-bg);
     border: 1px solid var(--cyber-border);
-    padding: 0.75rem 1rem;
+    padding: 0.5rem 0.75rem;
     border-radius: var(--radius);
-    font-family: monospace;
-    font-size: 1rem;
+    font-family: inherit;
+    font-size: 0.875rem;
+    line-height: 1.375rem;
     color: var(--cyber-text);
     transition: all 0.15s ease;
   }
@@ -408,7 +409,7 @@
     padding: 0.375rem 0.75rem;
     border-radius: var(--radius);
     font-size: 13px;
-    font-family: monospace;
+    font-family: inherit;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.1em;
@@ -639,7 +640,7 @@
     font-size: 14px;
     text-transform: uppercase;
     letter-spacing: 0.1em;
-    font-family: monospace;
+    font-family: inherit;
     font-weight: 700;
     color: var(--cyber-text-muted);
   }
@@ -670,7 +671,7 @@
     padding: 1rem 1rem;
     text-align: left;
     font-size: 14px;
-    font-family: monospace;
+    font-family: inherit;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.1em;
@@ -847,7 +848,7 @@
 
   /* ============ Theme-Aware Form Elements ============ */
   .cyber-label {
-    font-family: monospace;
+    font-family: inherit;
     font-weight: 700;
     text-transform: uppercase;
     font-size: 15px;

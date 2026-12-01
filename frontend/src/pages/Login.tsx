@@ -3,6 +3,8 @@
  * Cyberpunk Terminal Aesthetic
  */
 
+import { LanguageToggle } from "@/components/ui/language-toggle";
+import { useTranslation } from "react-i18next";
 import { useState, FormEvent, useEffect } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { useAuth } from "@/shared/context/AuthContext";
@@ -16,6 +18,7 @@ import { Lock, Mail, Terminal, Shield, Fingerprint, Cpu } from "lucide-react";
 import { version } from "../../package.json";
 
 export default function Login() {
+  const { t: translate } = useTranslation();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [rememberMe, setRememberMe] = useState(false);
@@ -67,16 +70,16 @@ export default function Login() {
       }
 
       await login(response.data.access_token, rememberMe);
-      toast.success("登录成功");
+      toast.success(translate("auth:signedIn"));
     } catch (error: any) {
       const detail = error.response?.data?.detail;
       if (Array.isArray(detail)) {
         const messages = detail.map((err: any) => err.msg || err.message || JSON.stringify(err)).join('; ');
-        toast.error(messages || "登录失败");
+        toast.error(messages || translate("auth:signInFailed"));
       } else if (typeof detail === 'object') {
         toast.error(detail.msg || detail.message || JSON.stringify(detail));
       } else {
-        toast.error(detail || "登录失败，请检查邮箱和密码");
+        toast.error(detail || translate("auth:signInFailedCheckYourEmailAndPassword"));
       }
     } finally {
       setLoading(false);
@@ -132,6 +135,7 @@ export default function Login() {
       </div>
 
       <div className="absolute top-4 right-4 text-sm font-mono text-muted-foreground text-right z-30 space-y-1">
+        <LanguageToggle compact />
         <div>SECURE_CONN: TRUE</div>
         <div>PORT: 443</div>
         <div>TLS: 1.3</div>
@@ -165,7 +169,7 @@ export default function Login() {
             <span className="text-foreground">AUDIT</span>
           </div>
           <p className="text-base font-mono text-muted-foreground">
-            // Autonomous Security Agent
+            {translate("common:uiAutonomousSecurityAgent")}
           </p>
         </div>
 
@@ -191,7 +195,7 @@ export default function Login() {
                   htmlFor="email"
                   className="font-mono text-sm text-muted-foreground uppercase tracking-wider"
                 >
-                  邮箱地址
+                  {translate("auth:emailAddress")}
                 </Label>
                 <div className="relative">
                   <Input
@@ -212,7 +216,7 @@ export default function Login() {
                   htmlFor="password"
                   className="font-mono text-sm text-muted-foreground uppercase tracking-wider"
                 >
-                  密码
+                  {translate("auth:password")}
                 </Label>
                 <div className="relative">
                   <Input
@@ -242,7 +246,7 @@ export default function Login() {
                     htmlFor="remember"
                     className="text-base font-mono text-muted-foreground cursor-pointer"
                   >
-                    记住我
+                    {translate("auth:rememberMe")}
                   </Label>
                 </div>
               </div>
@@ -256,22 +260,22 @@ export default function Login() {
                 {loading ? (
                   <span className="flex items-center gap-2">
                     <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                    验证中...
+                    {translate("auth:verifying")}
                   </span>
                 ) : (
-                  "登 录"
+                  translate("auth:signIn")
                 )}
               </Button>
             </form>
 
             {registrationEnabled && <div className="mt-6 pt-5 border-t border-border text-center">
               <p className="text-base font-mono text-muted-foreground">
-                还没有账号？{" "}
+                {translate("auth:noAccountYet")}{" "}
                 <span
                   className="text-primary font-bold cursor-pointer hover:underline"
                   onClick={() => navigate("/register")}
                 >
-                  立即注册
+                  {translate("auth:registerNow")}
                 </span>
               </p>
             </div>}
@@ -281,7 +285,7 @@ export default function Login() {
         {/* Version Info */}
         <div className="mt-6 text-center">
           <p className="font-mono text-sm text-muted-foreground uppercase">
-            Version {version}
+            {translate("common:uiVersion")} {version}
           </p>
         </div>
       </div>

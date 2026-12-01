@@ -3,6 +3,8 @@
  * Cyberpunk Terminal Aesthetic
  */
 
+import { useTranslation } from "react-i18next";
+import i18n from "@/i18n";
 import { useState, useEffect } from 'react';
 import { useAuth } from '@/shared/context/AuthContext';
 import { Button } from '@/components/ui/button';
@@ -51,22 +53,22 @@ import {
 } from '@/shared/api/rules';
 
 const CATEGORIES = [
-  { value: 'security', label: '安全', icon: Shield, color: 'text-rose-400', bg: 'bg-rose-500/20' },
+  { value: 'security', get label() { return i18n.t("rulesPrompts:security"); }, icon: Shield, color: 'text-rose-400', bg: 'bg-rose-500/20' },
   { value: 'bug', label: 'Bug', icon: Bug, color: 'text-orange-400', bg: 'bg-orange-500/20' },
-  { value: 'performance', label: '性能', icon: Zap, color: 'text-amber-400', bg: 'bg-amber-500/20' },
-  { value: 'style', label: '代码风格', icon: Code, color: 'text-sky-400', bg: 'bg-sky-500/20' },
-  { value: 'maintainability', label: '可维护性', icon: Settings, color: 'text-violet-400', bg: 'bg-violet-500/20' },
+  { value: 'performance', get label() { return i18n.t("common:performance"); }, icon: Zap, color: 'text-amber-400', bg: 'bg-amber-500/20' },
+  { value: 'style', get label() { return i18n.t("common:codeStyle"); }, icon: Code, color: 'text-sky-400', bg: 'bg-sky-500/20' },
+  { value: 'maintainability', get label() { return i18n.t("common:maintainability"); }, icon: Settings, color: 'text-violet-400', bg: 'bg-violet-500/20' },
 ];
 
 const SEVERITIES = [
-  { value: 'critical', label: '严重', color: 'severity-critical' },
-  { value: 'high', label: '高', color: 'severity-high' },
-  { value: 'medium', label: '中', color: 'severity-medium' },
-  { value: 'low', label: '低', color: 'severity-low' },
+  { value: 'critical', get label() { return i18n.t("common:critical"); }, color: 'severity-critical' },
+  { value: 'high', get label() { return i18n.t("common:high"); }, color: 'severity-high' },
+  { value: 'medium', get label() { return i18n.t("rulesPrompts:medium"); }, color: 'severity-medium' },
+  { value: 'low', get label() { return i18n.t("common:low"); }, color: 'severity-low' },
 ];
 
 const LANGUAGES = [
-  { value: 'all', label: '所有语言' },
+  { value: 'all', get label() { return i18n.t("rulesPrompts:allLanguages"); } },
   { value: 'python', label: 'Python' },
   { value: 'javascript', label: 'JavaScript' },
   { value: 'typescript', label: 'TypeScript' },
@@ -75,13 +77,14 @@ const LANGUAGES = [
 ];
 
 const RULE_TYPES = [
-  { value: 'security', label: '安全规则' },
-  { value: 'quality', label: '质量规则' },
-  { value: 'performance', label: '性能规则' },
-  { value: 'custom', label: '自定义规则' },
+  { value: 'security', get label() { return i18n.t("rulesPrompts:securityRules"); } },
+  { value: 'quality', get label() { return i18n.t("rulesPrompts:qualityRules"); } },
+  { value: 'performance', get label() { return i18n.t("rulesPrompts:performanceRules"); } },
+  { value: 'custom', get label() { return i18n.t("rulesPrompts:customRules"); } },
 ];
 
 export default function AuditRules() {
+  const { t: translate } = useTranslation();
   const { user } = useAuth();
   const [ruleSets, setRuleSets] = useState<AuditRuleSet[]>([]);
   const [loading, setLoading] = useState(true);
@@ -110,7 +113,7 @@ export default function AuditRules() {
       const response = await getRuleSets();
       setRuleSets(response.items);
     } catch (error) {
-      toast.error('加载规则集失败');
+      toast.error(translate("rulesPrompts:couldNotLoadRuleSets"));
     } finally {
       setLoading(false);
     }
@@ -126,30 +129,30 @@ export default function AuditRules() {
   const handleCreateRuleSet = async () => {
     try {
       await createRuleSet(ruleSetForm);
-      toast.success('规则集已创建');
+      toast.success(translate("rulesPrompts:ruleSetCreated"));
       setShowCreateDialog(false);
       setRuleSetForm({ name: '', description: '', language: 'all', rule_type: 'custom' });
       loadRuleSets();
-    } catch (error) { toast.error('创建失败'); }
+    } catch (error) { toast.error(translate("rulesPrompts:couldNotCreate")); }
   };
 
   const handleUpdateRuleSet = async () => {
     if (!selectedRuleSet) return;
     try {
       await updateRuleSet(selectedRuleSet.id, ruleSetForm);
-      toast.success('更新成功');
+      toast.success(translate("rulesPrompts:updated"));
       setShowEditDialog(false);
       loadRuleSets();
-    } catch (error) { toast.error('更新失败'); }
+    } catch (error) { toast.error(translate("common:updateFailed")); }
   };
 
   const handleDeleteRuleSet = async (id: string) => {
-    if (!confirm('确定要删除此规则集吗？')) return;
+    if (!confirm(translate("rulesPrompts:deleteThisRuleSet"))) return;
     try {
       await deleteRuleSet(id);
-      toast.success('删除成功');
+      toast.success(translate("common:deleted"));
       loadRuleSets();
-    } catch (error: any) { toast.error(error.message || '删除失败'); }
+    } catch (error: any) { toast.error(error.message || translate("common:couldNotDelete")); }
   };
 
   const handleExport = async (ruleSet: AuditRuleSet) => {
@@ -159,49 +162,49 @@ export default function AuditRules() {
       const a = document.createElement('a');
       a.href = url; a.download = `${ruleSet.name}.json`; a.click();
       URL.revokeObjectURL(url);
-      toast.success('导出成功');
-    } catch (error) { toast.error('导出失败'); }
+      toast.success(translate("common:exportComplete"));
+    } catch (error) { toast.error(translate("rulesPrompts:exportFailed")); }
   };
 
   const handleImport = async () => {
     try {
       const data = JSON.parse(importJson);
       await importRuleSet(data);
-      toast.success('导入成功');
+      toast.success(translate("rulesPrompts:imported"));
       setShowImportDialog(false);
       setImportJson('');
       loadRuleSets();
-    } catch (error: any) { toast.error(error.message || '导入失败'); }
+    } catch (error: any) { toast.error(error.message || translate("rulesPrompts:importFailed")); }
   };
 
   const handleAddRule = async () => {
     if (!selectedRuleSet) return;
     try {
       await addRuleToSet(selectedRuleSet.id, ruleForm);
-      toast.success('添加成功');
+      toast.success(translate("rulesPrompts:added"));
       setShowRuleDialog(false);
       setRuleForm({ rule_code: '', name: '', description: '', category: 'security', severity: 'medium', custom_prompt: '', fix_suggestion: '', reference_url: '', enabled: true });
       loadRuleSets();
-    } catch (error) { toast.error('添加失败'); }
+    } catch (error) { toast.error(translate("rulesPrompts:couldNotAdd")); }
   };
 
   const handleUpdateRule = async () => {
     if (!selectedRuleSet || !selectedRule) return;
     try {
       await updateRule(selectedRuleSet.id, selectedRule.id, ruleForm);
-      toast.success('更新成功');
+      toast.success(translate("rulesPrompts:updated"));
       setShowRuleDialog(false);
       loadRuleSets();
-    } catch (error) { toast.error('更新失败'); }
+    } catch (error) { toast.error(translate("common:updateFailed")); }
   };
 
   const handleDeleteRule = async (ruleSetId: string, ruleId: string) => {
-    if (!confirm('确定要删除此规则吗？')) return;
+    if (!confirm(translate("rulesPrompts:deleteThisRule"))) return;
     try {
       await deleteRule(ruleSetId, ruleId);
-      toast.success('删除成功');
+      toast.success(translate("common:deleted"));
       loadRuleSets();
-    } catch (error) { toast.error('删除失败'); }
+    } catch (error) { toast.error(translate("common:couldNotDelete")); }
   };
 
   const handleToggleRule = async (ruleSetId: string, ruleId: string) => {
@@ -209,7 +212,7 @@ export default function AuditRules() {
       const result = await toggleRule(ruleSetId, ruleId);
       toast.success(result.message);
       loadRuleSets();
-    } catch (error) { toast.error('操作失败'); }
+    } catch (error) { toast.error(translate("rulesPrompts:operationFailed")); }
   };
 
   const openEditRuleSetDialog = (ruleSet: AuditRuleSet) => {
@@ -240,7 +243,7 @@ export default function AuditRules() {
       <div className="flex items-center justify-center min-h-screen cyber-bg-elevated">
         <div className="text-center space-y-4">
           <div className="loading-spinner mx-auto" />
-          <p className="text-muted-foreground font-mono text-sm uppercase tracking-wider">加载中...</p>
+          <p className="text-muted-foreground font-mono text-sm uppercase tracking-wider">{translate("common:loading")}</p>
         </div>
       </div>
     );
@@ -256,7 +259,7 @@ export default function AuditRules() {
         <div className="cyber-card p-4">
           <div className="flex items-center justify-between">
             <div>
-              <p className="stat-label">规则集总数</p>
+              <p className="stat-label">{translate("rulesPrompts:totalRuleSets")}</p>
               <p className="stat-value text-primary">{ruleSets.length}</p>
             </div>
             <div className="stat-icon text-primary">
@@ -268,7 +271,7 @@ export default function AuditRules() {
         <div className="cyber-card p-4">
           <div className="flex items-center justify-between">
             <div>
-              <p className="stat-label">系统规则集</p>
+              <p className="stat-label">{translate("rulesPrompts:systemRuleSets")}</p>
               <p className="stat-value text-sky-400">{ruleSets.filter(r => r.is_system).length}</p>
             </div>
             <div className="stat-icon text-sky-400">
@@ -280,7 +283,7 @@ export default function AuditRules() {
         <div className="cyber-card p-4">
           <div className="flex items-center justify-between">
             <div>
-              <p className="stat-label">总规则数</p>
+              <p className="stat-label">{translate("rulesPrompts:totalRules")}</p>
               <p className="stat-value text-emerald-400">{ruleSets.reduce((acc, r) => acc + r.rules_count, 0)}</p>
             </div>
             <div className="stat-icon text-emerald-400">
@@ -292,7 +295,7 @@ export default function AuditRules() {
         <div className="cyber-card p-4">
           <div className="flex items-center justify-between">
             <div>
-              <p className="stat-label">已启用规则</p>
+              <p className="stat-label">{translate("rulesPrompts:enabledRules")}</p>
               <p className="stat-value text-amber-400">{ruleSets.reduce((acc, r) => acc + r.enabled_rules_count, 0)}</p>
             </div>
             <div className="stat-icon text-amber-400">
@@ -306,15 +309,15 @@ export default function AuditRules() {
       <div className="cyber-card p-0 relative z-10">
         <div className="cyber-card-header">
           <Terminal className="w-5 h-5 text-primary" />
-          <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">审计规则管理</h3>
+          <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">{translate("rulesPrompts:auditRuleManagement")}</h3>
           <div className="ml-auto flex gap-2">
             <Button variant="outline" onClick={() => setShowImportDialog(true)} className="cyber-btn-outline h-9">
               <Upload className="w-4 h-4 mr-2" />
-              导入规则集
+              {translate("rulesPrompts:importRuleSet")}
             </Button>
             <Button onClick={() => setShowCreateDialog(true)} className="cyber-btn-primary h-9">
               <Plus className="w-4 h-4 mr-2" />
-              新建规则集
+              {translate("rulesPrompts:newRuleSet")}
             </Button>
           </div>
         </div>
@@ -326,11 +329,11 @@ export default function AuditRules() {
           <div className="cyber-card p-16">
             <div className="empty-state">
               <Shield className="empty-state-icon" />
-              <p className="empty-state-title">暂无规则集</p>
-              <p className="empty-state-description">点击"新建规则集"创建自定义审计规则</p>
+              <p className="empty-state-title">{translate("rulesPrompts:noRuleSetsYet")}</p>
+              <p className="empty-state-description">{translate("rulesPrompts:selectNewRuleSetToDefineCustomAuditRules")}</p>
               <Button className="cyber-btn-primary h-12 px-8 mt-6" onClick={() => setShowCreateDialog(true)}>
                 <Plus className="w-5 h-5 mr-2" />
-                创建规则集
+                {translate("rulesPrompts:createRuleSet")}
               </Button>
             </div>
           </div>
@@ -347,8 +350,8 @@ export default function AuditRules() {
                     <div>
                       <h3 className="font-bold text-lg text-foreground uppercase flex items-center gap-2">
                         {ruleSet.name}
-                        {ruleSet.is_system && <Badge className="cyber-badge-info">系统</Badge>}
-                        {ruleSet.is_default && <Badge className="cyber-badge-success">默认</Badge>}
+                        {ruleSet.is_system && <Badge className="cyber-badge-info">{translate("common:system")}</Badge>}
+                        {ruleSet.is_default && <Badge className="cyber-badge-success">{translate("rulesPrompts:default")}</Badge>}
                       </h3>
                       <p className="text-sm text-muted-foreground">{ruleSet.description}</p>
                     </div>
@@ -358,7 +361,7 @@ export default function AuditRules() {
                     <Badge className="cyber-badge-muted">{LANGUAGES.find(l => l.value === ruleSet.language)?.label}</Badge>
                     <Badge className="cyber-badge-muted">{RULE_TYPES.find(t => t.value === ruleSet.rule_type)?.label}</Badge>
                     <span className="text-sm font-mono text-muted-foreground px-3 py-1 bg-muted border border-border rounded">
-                      {ruleSet.enabled_rules_count}/{ruleSet.rules_count} 启用
+                      {ruleSet.enabled_rules_count}/{ruleSet.rules_count} {translate("rulesPrompts:enable")}
                     </span>
                     <Button variant="ghost" size="icon" onClick={() => handleExport(ruleSet)} className="cyber-btn-ghost h-9 w-9">
                       <Download className="w-4 h-4" />
@@ -383,7 +386,7 @@ export default function AuditRules() {
                   {!ruleSet.is_system && (
                     <Button variant="outline" size="sm" onClick={() => openAddRuleDialog(ruleSet)} className="mb-4 cyber-btn-outline h-8">
                       <Plus className="w-4 h-4 mr-2" />
-                      添加规则
+                      {translate("rulesPrompts:addRule")}
                     </Button>
                   )}
                   <ScrollArea className="h-[400px]">
@@ -408,7 +411,7 @@ export default function AuditRules() {
                                   {rule.description && <p className="text-sm text-muted-foreground mb-2">{rule.description}</p>}
                                   {rule.reference_url && (
                                     <a href={rule.reference_url} target="_blank" rel="noopener noreferrer" className="text-sm text-primary hover:underline flex items-center gap-1">
-                                      参考链接 <ExternalLink className="w-3 h-3" />
+                                      {translate("rulesPrompts:references")} <ExternalLink className="w-3 h-3" />
                                     </a>
                                   )}
                                 </div>
@@ -443,21 +446,21 @@ export default function AuditRules() {
               <div className="p-2 bg-primary/20 rounded border border-primary/30">
                 <Terminal className="w-5 h-5 text-primary" />
               </div>
-              <span className="text-base font-bold uppercase tracking-wider">新建规则集</span>
+              <span className="text-base font-bold uppercase tracking-wider">{translate("rulesPrompts:newRuleSet")}</span>
             </DialogTitle>
           </DialogHeader>
           <div className="flex-1 overflow-y-auto p-6 space-y-4">
             <div className="space-y-2">
-              <Label className="text-xs font-bold text-muted-foreground uppercase">名称 *</Label>
-              <Input value={ruleSetForm.name} onChange={e => setRuleSetForm({ ...ruleSetForm, name: e.target.value })} placeholder="规则集名称" className="cyber-input" />
+              <Label className="text-xs font-bold text-muted-foreground uppercase">{translate("rulesPrompts:name")}</Label>
+              <Input value={ruleSetForm.name} onChange={e => setRuleSetForm({ ...ruleSetForm, name: e.target.value })} placeholder={translate("rulesPrompts:ruleSetName")} className="cyber-input" />
             </div>
             <div className="space-y-2">
-              <Label className="text-xs font-bold text-muted-foreground uppercase">描述</Label>
-              <Textarea value={ruleSetForm.description} onChange={e => setRuleSetForm({ ...ruleSetForm, description: e.target.value })} placeholder="规则集描述" className="cyber-input" />
+              <Label className="text-xs font-bold text-muted-foreground uppercase">{translate("common:description")}</Label>
+              <Textarea value={ruleSetForm.description} onChange={e => setRuleSetForm({ ...ruleSetForm, description: e.target.value })} placeholder={translate("rulesPrompts:ruleSetDescription")} className="cyber-input" />
             </div>
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label className="text-xs font-bold text-muted-foreground uppercase">适用语言</Label>
+                <Label className="text-xs font-bold text-muted-foreground uppercase">{translate("rulesPrompts:languages")}</Label>
                 <Select value={ruleSetForm.language} onValueChange={v => setRuleSetForm({ ...ruleSetForm, language: v })}>
                   <SelectTrigger className="cyber-input"><SelectValue /></SelectTrigger>
                   <SelectContent className="cyber-dialog border-border">
@@ -466,7 +469,7 @@ export default function AuditRules() {
                 </Select>
               </div>
               <div className="space-y-2">
-                <Label className="text-xs font-bold text-muted-foreground uppercase">规则类型</Label>
+                <Label className="text-xs font-bold text-muted-foreground uppercase">{translate("rulesPrompts:ruleType")}</Label>
                 <Select value={ruleSetForm.rule_type} onValueChange={v => setRuleSetForm({ ...ruleSetForm, rule_type: v })}>
                   <SelectTrigger className="cyber-input"><SelectValue /></SelectTrigger>
                   <SelectContent className="cyber-dialog border-border">
@@ -477,8 +480,8 @@ export default function AuditRules() {
             </div>
           </div>
           <DialogFooter className="flex-shrink-0 flex justify-end gap-3 px-6 py-4 bg-muted border-t border-border">
-            <Button variant="outline" onClick={() => setShowCreateDialog(false)} className="cyber-btn-outline">取消</Button>
-            <Button onClick={handleCreateRuleSet} className="cyber-btn-primary">创建</Button>
+            <Button variant="outline" onClick={() => setShowCreateDialog(false)} className="cyber-btn-outline">{translate("common:cancel")}</Button>
+            <Button onClick={handleCreateRuleSet} className="cyber-btn-primary">{translate("rulesPrompts:create")}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -491,28 +494,28 @@ export default function AuditRules() {
               <div className="p-2 bg-primary/20 rounded border border-primary/30">
                 <Edit className="w-5 h-5 text-primary" />
               </div>
-              <span className="text-base font-bold uppercase tracking-wider">编辑规则集</span>
+              <span className="text-base font-bold uppercase tracking-wider">{translate("rulesPrompts:editRuleSet")}</span>
             </DialogTitle>
           </DialogHeader>
           <div className="flex-1 overflow-y-auto p-6 space-y-4">
             <div className="space-y-2">
-              <Label className="text-xs font-bold text-muted-foreground uppercase">名称</Label>
+              <Label className="text-xs font-bold text-muted-foreground uppercase">{translate("rulesPrompts:nameLabel")}</Label>
               <Input value={ruleSetForm.name} onChange={e => setRuleSetForm({ ...ruleSetForm, name: e.target.value })} className="cyber-input" />
             </div>
             <div className="space-y-2">
-              <Label className="text-xs font-bold text-muted-foreground uppercase">描述</Label>
+              <Label className="text-xs font-bold text-muted-foreground uppercase">{translate("common:description")}</Label>
               <Textarea value={ruleSetForm.description} onChange={e => setRuleSetForm({ ...ruleSetForm, description: e.target.value })} className="cyber-input" />
             </div>
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label className="text-xs font-bold text-muted-foreground uppercase">适用语言</Label>
+                <Label className="text-xs font-bold text-muted-foreground uppercase">{translate("rulesPrompts:languages")}</Label>
                 <Select value={ruleSetForm.language} onValueChange={v => setRuleSetForm({ ...ruleSetForm, language: v })}>
                   <SelectTrigger className="cyber-input"><SelectValue /></SelectTrigger>
                   <SelectContent className="cyber-dialog border-border">{LANGUAGES.map(l => <SelectItem key={l.value} value={l.value}>{l.label}</SelectItem>)}</SelectContent>
                 </Select>
               </div>
               <div className="space-y-2">
-                <Label className="text-xs font-bold text-muted-foreground uppercase">规则类型</Label>
+                <Label className="text-xs font-bold text-muted-foreground uppercase">{translate("rulesPrompts:ruleType")}</Label>
                 <Select value={ruleSetForm.rule_type} onValueChange={v => setRuleSetForm({ ...ruleSetForm, rule_type: v })}>
                   <SelectTrigger className="cyber-input"><SelectValue /></SelectTrigger>
                   <SelectContent className="cyber-dialog border-border">{RULE_TYPES.map(t => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}</SelectContent>
@@ -521,8 +524,8 @@ export default function AuditRules() {
             </div>
           </div>
           <DialogFooter className="flex-shrink-0 flex justify-end gap-3 px-6 py-4 bg-muted border-t border-border">
-            <Button variant="outline" onClick={() => setShowEditDialog(false)} className="cyber-btn-outline">取消</Button>
-            <Button onClick={handleUpdateRuleSet} className="cyber-btn-primary">保存</Button>
+            <Button variant="outline" onClick={() => setShowEditDialog(false)} className="cyber-btn-outline">{translate("common:cancel")}</Button>
+            <Button onClick={handleUpdateRuleSet} className="cyber-btn-primary">{translate("common:save")}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -535,34 +538,34 @@ export default function AuditRules() {
               <div className="p-2 bg-primary/20 rounded border border-primary/30">
                 <Code className="w-5 h-5 text-primary" />
               </div>
-              <span className="text-base font-bold uppercase tracking-wider">{selectedRule ? '编辑规则' : '添加规则'}</span>
+              <span className="text-base font-bold uppercase tracking-wider">{selectedRule ? translate("rulesPrompts:editRule") : translate("rulesPrompts:addRule")}</span>
             </DialogTitle>
           </DialogHeader>
           <div className="flex-1 overflow-y-auto p-6 space-y-4">
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label className="text-xs font-bold text-muted-foreground uppercase">规则代码 *</Label>
-                <Input value={ruleForm.rule_code} onChange={e => setRuleForm({ ...ruleForm, rule_code: e.target.value })} placeholder="如 SEC001" className="cyber-input" />
+                <Label className="text-xs font-bold text-muted-foreground uppercase">{translate("rulesPrompts:ruleId")}</Label>
+                <Input value={ruleForm.rule_code} onChange={e => setRuleForm({ ...ruleForm, rule_code: e.target.value })} placeholder={translate("rulesPrompts:eGSec001")} className="cyber-input" />
               </div>
               <div className="space-y-2">
-                <Label className="text-xs font-bold text-muted-foreground uppercase">规则名称 *</Label>
-                <Input value={ruleForm.name} onChange={e => setRuleForm({ ...ruleForm, name: e.target.value })} placeholder="规则名称" className="cyber-input" />
+                <Label className="text-xs font-bold text-muted-foreground uppercase">{translate("rulesPrompts:ruleName")}</Label>
+                <Input value={ruleForm.name} onChange={e => setRuleForm({ ...ruleForm, name: e.target.value })} placeholder={translate("rulesPrompts:ruleNameLabel")} className="cyber-input" />
               </div>
             </div>
             <div className="space-y-2">
-              <Label className="text-xs font-bold text-muted-foreground uppercase">描述</Label>
-              <Textarea value={ruleForm.description} onChange={e => setRuleForm({ ...ruleForm, description: e.target.value })} placeholder="规则描述" className="cyber-input" />
+              <Label className="text-xs font-bold text-muted-foreground uppercase">{translate("common:description")}</Label>
+              <Textarea value={ruleForm.description} onChange={e => setRuleForm({ ...ruleForm, description: e.target.value })} placeholder={translate("rulesPrompts:ruleDescription")} className="cyber-input" />
             </div>
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label className="text-xs font-bold text-muted-foreground uppercase">类别</Label>
+                <Label className="text-xs font-bold text-muted-foreground uppercase">{translate("rulesPrompts:category")}</Label>
                 <Select value={ruleForm.category} onValueChange={v => setRuleForm({ ...ruleForm, category: v })}>
                   <SelectTrigger className="cyber-input"><SelectValue /></SelectTrigger>
                   <SelectContent className="cyber-dialog border-border">{CATEGORIES.map(c => <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>)}</SelectContent>
                 </Select>
               </div>
               <div className="space-y-2">
-                <Label className="text-xs font-bold text-muted-foreground uppercase">严重程度</Label>
+                <Label className="text-xs font-bold text-muted-foreground uppercase">{translate("rulesPrompts:severity")}</Label>
                 <Select value={ruleForm.severity} onValueChange={v => setRuleForm({ ...ruleForm, severity: v })}>
                   <SelectTrigger className="cyber-input"><SelectValue /></SelectTrigger>
                   <SelectContent className="cyber-dialog border-border">{SEVERITIES.map(s => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}</SelectContent>
@@ -570,21 +573,21 @@ export default function AuditRules() {
               </div>
             </div>
             <div className="space-y-2">
-              <Label className="text-xs font-bold text-muted-foreground uppercase">自定义检测提示词</Label>
-              <Textarea value={ruleForm.custom_prompt} onChange={e => setRuleForm({ ...ruleForm, custom_prompt: e.target.value })} placeholder="用于增强LLM检测的自定义提示词" rows={3} className="cyber-input" />
+              <Label className="text-xs font-bold text-muted-foreground uppercase">{translate("rulesPrompts:customDetectionPrompt")}</Label>
+              <Textarea value={ruleForm.custom_prompt} onChange={e => setRuleForm({ ...ruleForm, custom_prompt: e.target.value })} placeholder={translate("rulesPrompts:aCustomPromptToGuideLlmDetection")} rows={3} className="cyber-input" />
             </div>
             <div className="space-y-2">
-              <Label className="text-xs font-bold text-muted-foreground uppercase">修复建议</Label>
-              <Textarea value={ruleForm.fix_suggestion} onChange={e => setRuleForm({ ...ruleForm, fix_suggestion: e.target.value })} placeholder="修复建议模板" rows={2} className="cyber-input" />
+              <Label className="text-xs font-bold text-muted-foreground uppercase">{translate("common:remediation")}</Label>
+              <Textarea value={ruleForm.fix_suggestion} onChange={e => setRuleForm({ ...ruleForm, fix_suggestion: e.target.value })} placeholder={translate("rulesPrompts:remediationTemplate")} rows={2} className="cyber-input" />
             </div>
             <div className="space-y-2">
-              <Label className="text-xs font-bold text-muted-foreground uppercase">参考链接</Label>
-              <Input value={ruleForm.reference_url} onChange={e => setRuleForm({ ...ruleForm, reference_url: e.target.value })} placeholder="如 https://owasp.org/..." className="cyber-input" />
+              <Label className="text-xs font-bold text-muted-foreground uppercase">{translate("rulesPrompts:references")}</Label>
+              <Input value={ruleForm.reference_url} onChange={e => setRuleForm({ ...ruleForm, reference_url: e.target.value })} placeholder={translate("rulesPrompts:eGHttpsOwaspOrg")} className="cyber-input" />
             </div>
           </div>
           <DialogFooter className="flex-shrink-0 flex justify-end gap-3 px-6 py-4 bg-muted border-t border-border">
-            <Button variant="outline" onClick={() => setShowRuleDialog(false)} className="cyber-btn-outline">取消</Button>
-            <Button onClick={selectedRule ? handleUpdateRule : handleAddRule} className="cyber-btn-primary">{selectedRule ? '保存' : '添加'}</Button>
+            <Button variant="outline" onClick={() => setShowRuleDialog(false)} className="cyber-btn-outline">{translate("common:cancel")}</Button>
+            <Button onClick={selectedRule ? handleUpdateRule : handleAddRule} className="cyber-btn-primary">{selectedRule ? translate("common:save") : translate("common:add")}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -598,8 +601,8 @@ export default function AuditRules() {
                 <Upload className="w-5 h-5 text-primary" />
               </div>
               <div>
-                <span className="text-base font-bold uppercase tracking-wider">导入规则集</span>
-                <p className="text-xs text-muted-foreground font-normal mt-0.5">粘贴导出的 JSON 内容</p>
+                <span className="text-base font-bold uppercase tracking-wider">{translate("rulesPrompts:importRuleSet")}</span>
+                <p className="text-xs text-muted-foreground font-normal mt-0.5">{translate("rulesPrompts:pasteExportedJson")}</p>
               </div>
             </DialogTitle>
           </DialogHeader>
@@ -607,8 +610,8 @@ export default function AuditRules() {
             <Textarea value={importJson} onChange={e => setImportJson(e.target.value)} placeholder='{"name": "...", "rules": [...]}' rows={15} className="cyber-input font-mono text-sm text-emerald-400" />
           </div>
           <DialogFooter className="flex-shrink-0 flex justify-end gap-3 px-6 py-4 bg-muted border-t border-border">
-            <Button variant="outline" onClick={() => setShowImportDialog(false)} className="cyber-btn-outline">取消</Button>
-            <Button onClick={handleImport} className="cyber-btn-primary">导入</Button>
+            <Button variant="outline" onClick={() => setShowImportDialog(false)} className="cyber-btn-outline">{translate("common:cancel")}</Button>
+            <Button onClick={handleImport} className="cyber-btn-primary">{translate("rulesPrompts:import")}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

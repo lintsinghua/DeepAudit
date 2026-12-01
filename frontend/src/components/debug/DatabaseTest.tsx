@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -21,6 +22,7 @@ interface TestResult {
 }
 
 export default function DatabaseTest() {
+  const { t: translate } = useTranslation();
   const [testing, setTesting] = useState(false);
   const [results, setResults] = useState<TestResult[]>([]);
 
@@ -30,7 +32,7 @@ export default function DatabaseTest() {
     
     const tests: Array<{ name: string; test: () => Promise<any> }> = [
       {
-        name: "数据库连接测试",
+        name: translate("system:databaseConnectionTest"),
         test: async () => {
           const start = Date.now();
           await api.getProjectStats();
@@ -38,7 +40,7 @@ export default function DatabaseTest() {
         }
       },
       {
-        name: "项目数据查询",
+        name: translate("system:projectQuery"),
         test: async () => {
           const start = Date.now();
           const projects = await api.getProjects();
@@ -49,7 +51,7 @@ export default function DatabaseTest() {
         }
       },
       {
-        name: "审计任务查询",
+        name: translate("system:auditTaskQuery"),
         test: async () => {
           const start = Date.now();
           const tasks = await api.getAuditTasks();
@@ -60,7 +62,7 @@ export default function DatabaseTest() {
         }
       },
       {
-        name: "用户配置查询",
+        name: translate("system:userSettingsQuery"),
         test: async () => {
           const start = Date.now();
           const count = await api.getProfilesCount();
@@ -75,7 +77,7 @@ export default function DatabaseTest() {
     for (const { name, test } of tests) {
       try {
         // 添加pending状态
-        setResults(prev => [...prev, { name, status: 'pending', message: '测试中...' }]);
+        setResults(prev => [...prev, { name, status: 'pending', message: translate("system:testing") }]);
         
         const result = await test();
         
@@ -85,7 +87,7 @@ export default function DatabaseTest() {
             ? { 
                 name, 
                 status: 'success', 
-                message: `测试通过 (${result.duration}ms)${result.count !== undefined ? ` - 数据量: ${result.count}` : ''}`,
+                message: translate("system:passedMs", { duration: result.duration, value2: result.count !== undefined ? translate("system:records", { count: result.count }) : '' }),
                 duration: result.duration
               }
             : r
@@ -97,7 +99,7 @@ export default function DatabaseTest() {
             ? { 
                 name, 
                 status: 'error', 
-                message: `测试失败: ${error.message || '未知错误'}`
+                message: translate("system:testFailed", { value1: error.message || translate("common:unknownError") })
               }
             : r
         ));
@@ -113,9 +115,9 @@ export default function DatabaseTest() {
     const totalCount = tests.length;
     
     if (successCount === totalCount) {
-      toast.success("所有数据库测试通过！");
+      toast.success(translate("system:allDatabaseTestsPassed"));
     } else {
-      toast.error(`${totalCount - successCount} 个测试失败`);
+      toast.error(translate("system:testsFailed", { value1: totalCount - successCount }));
     }
   };
 
@@ -135,11 +137,11 @@ export default function DatabaseTest() {
   const getStatusBadge = (status: TestResult['status']) => {
     switch (status) {
       case 'success':
-        return <Badge className="bg-green-100 text-green-800">通过</Badge>;
+        return <Badge className="bg-green-100 text-green-800">{translate("common:passed")}</Badge>;
       case 'error':
-        return <Badge className="bg-red-100 text-red-800">失败</Badge>;
+        return <Badge className="bg-red-100 text-red-800">{translate("common:failed")}</Badge>;
       case 'pending':
-        return <Badge className="bg-red-50 text-red-800">测试中</Badge>;
+        return <Badge className="bg-red-50 text-red-800">{translate("system:testingStatus")}</Badge>;
       default:
         return null;
     }
@@ -150,13 +152,13 @@ export default function DatabaseTest() {
       <CardHeader>
         <CardTitle className="flex items-center">
           <Database className="w-5 h-5 mr-2" />
-          数据库连接测试
+          {translate("system:databaseConnectionTest")}
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="flex items-center justify-between">
           <p className="text-sm text-muted-foreground">
-            测试数据库连接状态和基本功能
+            {translate("system:checkDatabaseConnectivityAndBasicOperations")}
           </p>
           <Button 
             onClick={runTests} 
@@ -166,12 +168,12 @@ export default function DatabaseTest() {
             {testing ? (
               <>
                 <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                测试中...
+                {translate("system:testing")}
               </>
             ) : (
               <>
                 <RefreshCw className="w-4 h-4 mr-2" />
-                开始测试
+                {translate("system:runTests")}
               </>
             )}
           </Button>
@@ -201,8 +203,7 @@ export default function DatabaseTest() {
           <Alert>
             <AlertTriangle className="h-4 w-4" />
             <AlertDescription>
-              测试完成！成功: {results.filter(r => r.status === 'success').length} / 
-              总计: {results.length}
+              {translate("system:testsCompletePassed")} {results.filter(r => r.status === 'success').length} {translate("system:total")} {results.length}
             </AlertDescription>
           </Alert>
         )}
@@ -211,7 +212,7 @@ export default function DatabaseTest() {
           <Alert>
             <Database className="h-4 w-4" />
             <AlertDescription>
-              点击"开始测试"按钮来检查数据库连接状态
+              {translate("system:selectRunTestsToCheckTheDatabaseConnection")}
             </AlertDescription>
           </Alert>
         )}

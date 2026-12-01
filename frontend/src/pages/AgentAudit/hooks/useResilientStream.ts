@@ -4,6 +4,7 @@
  * and exponential backoff
  */
 
+import i18n from "@/i18n";
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { StreamOptions, StreamEventData } from '@/shared/api/agentStream';
 
@@ -282,7 +283,7 @@ export function useResilientStream(
 
       case 'task_error':
       case 'error':
-        opts.onError?.(event.error || event.message || 'Unknown error');
+        opts.onError?.(event.error || event.message || i18n.t("common:unknownError"));
         disconnectInternal();
         break;
 
@@ -336,7 +337,7 @@ export function useResilientStream(
 
       readerRef.current = response.body?.getReader() || null;
       if (!readerRef.current) {
-        throw new Error('Unable to get response stream');
+        throw new Error(i18n.t("common:uiUnableToGetResponseStream"));
       }
 
       const decoder = new TextDecoder();

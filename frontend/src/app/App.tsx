@@ -1,3 +1,4 @@
+import PageMeta from "@/components/layout/PageMeta";
 import { useState } from "react";
 import { BrowserRouter, Routes, Route, Outlet } from "react-router-dom";
 import { Toaster } from "sonner";
@@ -32,8 +33,8 @@ function App() {
         <Toaster position="top-right" />
         <Routes>
           {/* Public Routes */}
-          <Route path="/login" element={<Login />} />
-          <Route path="/register" element={<Register />} />
+          <Route path="/login" element={<><PageMeta titleKey="common:loginTitle" /><Login /></>} />
+          <Route path="/register" element={<><PageMeta titleKey="common:registerTitle" /><Register /></>} />
 
           {/* Protected Routes */}
           <Route element={<ProtectedRoute />}>
@@ -42,7 +43,7 @@ function App() {
                 <Route
                   key={route.path}
                   path={route.path}
-                  element={route.element}
+                  element={<><PageMeta titleKey={route.titleKey} />{route.element}</>}
                 />
               ))}
             </Route>

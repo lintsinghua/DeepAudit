@@ -3,6 +3,8 @@
  * Cyberpunk Terminal Aesthetic
  */
 
+import { uiLocale } from "@/i18n";
+import { useTranslation } from "react-i18next";
 import { useState, useEffect } from "react";
 import { useParams, Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
@@ -62,6 +64,7 @@ function parseAIExplanation(aiExplanation: string) {
 
 // Issues List Component
 function IssuesList({ issues, onStatusChange }: { issues: AuditIssue[]; onStatusChange?: (issue: AuditIssue, newStatus: string) => void }) {
+  const { t: translate } = useTranslation();
   const getSeverityClasses = (severity: string) => {
     switch (severity) {
       case 'critical': return 'severity-critical';
@@ -108,8 +111,8 @@ function IssuesList({ issues, onStatusChange }: { issues: AuditIssue[]; onStatus
             {issue.line_number && (
               <div className="flex items-center space-x-1 text-xs text-muted-foreground mt-1 font-mono">
                 <span className="text-primary">&gt;</span>
-                <span>LINE: {issue.line_number}</span>
-                {issue.column_number && <span>, COL: {issue.column_number}</span>}
+                <span>{translate("common:uiLine")} {issue.line_number}</span>
+                {issue.column_number && <span>{translate("common:uiCol")} {issue.column_number}</span>}
               </div>
             )}
           </div>
@@ -119,21 +122,21 @@ function IssuesList({ issues, onStatusChange }: { issues: AuditIssue[]; onStatus
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button variant="outline" size="sm" className="text-xs font-mono">
-                  {issue.status === 'resolved' ? '已解决' : issue.status === 'false_positive' ? '误报' : '待处理'}
+                  {issue.status === 'resolved' ? translate("common:resolved") : issue.status === 'false_positive' ? translate("common:falsePositive") : translate("common:pending")}
                   <ChevronDown className="w-3 h-3 ml-1" />
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem onClick={() => onStatusChange(issue, "resolved")}>已解决</DropdownMenuItem>
-                <DropdownMenuItem onClick={() => onStatusChange(issue, "false_positive")}>误报</DropdownMenuItem>
-                <DropdownMenuItem onClick={() => onStatusChange(issue, "open")}>恢复</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => onStatusChange(issue, "resolved")}>{translate("common:resolved")}</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => onStatusChange(issue, "false_positive")}>{translate("common:falsePositive")}</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => onStatusChange(issue, "open")}>{translate("common:restore")}</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
           )}
           <Badge className={`${getSeverityClasses(issue.severity)} font-bold uppercase px-2 py-1 rounded text-xs`}>
-            {issue.severity === 'critical' ? '严重' :
-              issue.severity === 'high' ? '高' :
-                issue.severity === 'medium' ? '中等' : '低'}
+            {issue.severity === 'critical' ? translate("common:critical") :
+              issue.severity === 'high' ? translate("common:high") :
+                issue.severity === 'medium' ? translate("common:medium") : translate("common:low")}
           </Badge>
         </div>
       </div>
@@ -142,7 +145,7 @@ function IssuesList({ issues, onStatusChange }: { issues: AuditIssue[]; onStatus
         <div className="bg-muted border border-border p-3 mb-3 rounded font-mono">
           <div className="flex items-center mb-1 border-b border-border pb-1">
             <Info className="w-3 h-3 text-muted-foreground mr-1" />
-            <span className="font-bold text-muted-foreground text-xs uppercase">问题详情</span>
+            <span className="font-bold text-muted-foreground text-xs uppercase">{translate("audit:issueDetails")}</span>
           </div>
           <p className="text-foreground text-xs leading-relaxed mt-1">
             {issue.description}
@@ -160,7 +163,7 @@ function IssuesList({ issues, onStatusChange }: { issues: AuditIssue[]; onStatus
               <span className="text-emerald-600 dark:text-emerald-400 text-xs font-bold font-mono uppercase">CODE_SNIPPET</span>
             </div>
             {issue.line_number && (
-              <span className="text-muted-foreground text-xs font-mono">LINE: {issue.line_number}</span>
+              <span className="text-muted-foreground text-xs font-mono">{translate("common:uiLine")} {issue.line_number}</span>
             )}
           </div>
           <div className="bg-slate-100 dark:bg-black/40 p-2 border border-border rounded">
@@ -178,7 +181,7 @@ function IssuesList({ issues, onStatusChange }: { issues: AuditIssue[]; onStatus
               <div className="w-5 h-5 bg-sky-500/20 border border-sky-500/40 rounded flex items-center justify-center mr-2">
                 <Lightbulb className="w-3 h-3 text-sky-600 dark:text-sky-400" />
               </div>
-              <span className="font-bold text-sky-700 dark:text-sky-300 text-sm uppercase">修复建议</span>
+              <span className="font-bold text-sky-700 dark:text-sky-300 text-sm uppercase">{translate("common:remediation")}</span>
             </div>
             <p className="text-sky-800 dark:text-sky-200/80 text-xs leading-relaxed font-mono">{issue.suggestion}</p>
           </div>
@@ -194,34 +197,34 @@ function IssuesList({ issues, onStatusChange }: { issues: AuditIssue[]; onStatus
                   <div className="w-5 h-5 bg-violet-500/20 border border-violet-500/40 rounded flex items-center justify-center mr-2">
                     <Zap className="w-3 h-3 text-violet-600 dark:text-violet-400" />
                   </div>
-                  <span className="font-bold text-violet-700 dark:text-violet-300 text-sm uppercase">AI 解释</span>
+                  <span className="font-bold text-violet-700 dark:text-violet-300 text-sm uppercase">{translate("audit:aiExplanation")}</span>
                 </div>
 
                 <div className="space-y-2 text-xs font-mono">
                   {parsedExplanation.what && (
                     <div className="border-l-2 border-rose-500 pl-2">
-                      <span className="font-bold text-rose-600 dark:text-rose-400 uppercase">问题：</span>
+                      <span className="font-bold text-rose-600 dark:text-rose-400 uppercase">{translate("audit:issue")}</span>
                       <span className="text-foreground ml-1">{parsedExplanation.what}</span>
                     </div>
                   )}
 
                   {parsedExplanation.why && (
                     <div className="border-l-2 border-amber-500 pl-2">
-                      <span className="font-bold text-amber-600 dark:text-amber-400 uppercase">原因：</span>
+                      <span className="font-bold text-amber-600 dark:text-amber-400 uppercase">{translate("audit:cause")}</span>
                       <span className="text-foreground ml-1">{parsedExplanation.why}</span>
                     </div>
                   )}
 
                   {parsedExplanation.how && (
                     <div className="border-l-2 border-emerald-500 pl-2">
-                      <span className="font-bold text-emerald-600 dark:text-emerald-400 uppercase">方案：</span>
+                      <span className="font-bold text-emerald-600 dark:text-emerald-400 uppercase">{translate("audit:solution")}</span>
                       <span className="text-foreground ml-1">{parsedExplanation.how}</span>
                     </div>
                   )}
 
                   {parsedExplanation.learn_more && (
                     <div className="border-l-2 border-sky-500 pl-2">
-                      <span className="font-bold text-sky-600 dark:text-sky-400 uppercase">链接：</span>
+                      <span className="font-bold text-sky-600 dark:text-sky-400 uppercase">{translate("audit:link")}</span>
                       <a
                         href={parsedExplanation.learn_more}
                         target="_blank"
@@ -240,7 +243,7 @@ function IssuesList({ issues, onStatusChange }: { issues: AuditIssue[]; onStatus
               <div className="bg-violet-500/10 border border-violet-500/30 p-3 rounded">
                 <div className="flex items-center mb-2 border-b border-violet-500/20 pb-1">
                   <Zap className="w-4 h-4 text-violet-600 dark:text-violet-400 mr-2" />
-                  <span className="font-bold text-violet-700 dark:text-violet-300 text-sm uppercase">AI 解释</span>
+                  <span className="font-bold text-violet-700 dark:text-violet-300 text-sm uppercase">{translate("audit:aiExplanation")}</span>
                 </div>
                 <p className="text-foreground text-xs leading-relaxed font-mono">{issue.ai_explanation}</p>
               </div>
@@ -255,11 +258,11 @@ function IssuesList({ issues, onStatusChange }: { issues: AuditIssue[]; onStatus
     return (
       <div className="cyber-card p-16 text-center border-dashed">
         <CheckCircle className="w-16 h-16 text-emerald-600 dark:text-emerald-400 mx-auto mb-4" />
-        <h3 className="text-xl font-bold text-emerald-700 dark:text-emerald-300 mb-2 uppercase">代码质量优秀！</h3>
-        <p className="text-emerald-600 dark:text-emerald-400/80 mb-4 font-mono">恭喜！没有发现任何问题</p>
+        <h3 className="text-xl font-bold text-emerald-700 dark:text-emerald-300 mb-2 uppercase">{translate("audit:excellentCodeQuality")}</h3>
+        <p className="text-emerald-600 dark:text-emerald-400/80 mb-4 font-mono">{translate("audit:noIssuesFound")}</p>
         <div className="bg-emerald-500/10 border border-emerald-500/30 p-4 max-w-md mx-auto rounded">
           <p className="text-emerald-700 dark:text-emerald-300/80 text-sm font-mono">
-            您的代码通过了所有质量检查，包括安全性、性能、可维护性等各个方面的评估。
+            {translate("audit:theCodePassedAllQualityChecksIncludingSecurityPerformance")}
           </p>
         </div>
       </div>
@@ -270,19 +273,19 @@ function IssuesList({ issues, onStatusChange }: { issues: AuditIssue[]; onStatus
     <Tabs defaultValue="all" className="w-full">
       <TabsList className="grid w-full grid-cols-5 bg-muted border border-border p-1 h-auto gap-1 rounded">
         <TabsTrigger value="all" className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
-          全部 ({issues.length})
+          {translate("audit:allIssuesTab")}{issues.length})
         </TabsTrigger>
         <TabsTrigger value="critical" className="data-[state=active]:bg-rose-500 data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
-          严重 ({criticalIssues.length})
+          {translate("audit:critical")}{criticalIssues.length})
         </TabsTrigger>
         <TabsTrigger value="high" className="data-[state=active]:bg-orange-500 data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
-          高 ({highIssues.length})
+          {translate("audit:high")}{highIssues.length})
         </TabsTrigger>
         <TabsTrigger value="medium" className="data-[state=active]:bg-amber-500 data-[state=active]:text-background font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
-          中等 ({mediumIssues.length})
+          {translate("audit:medium")}{mediumIssues.length})
         </TabsTrigger>
         <TabsTrigger value="low" className="data-[state=active]:bg-sky-500 data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
-          低 ({lowIssues.length})
+          {translate("audit:low")}{lowIssues.length})
         </TabsTrigger>
       </TabsList>
 
@@ -296,8 +299,8 @@ function IssuesList({ issues, onStatusChange }: { issues: AuditIssue[]; onStatus
         ) : (
           <div className="cyber-card p-12 text-center border-dashed">
             <CheckCircle className="w-16 h-16 text-emerald-400 mx-auto mb-4" />
-            <h3 className="text-lg font-bold text-foreground uppercase mb-2">没有发现严重问题</h3>
-            <p className="text-muted-foreground font-mono">代码在严重级别的检查中表现良好</p>
+            <h3 className="text-lg font-bold text-foreground uppercase mb-2">{translate("audit:noCriticalIssuesFound")}</h3>
+            <p className="text-muted-foreground font-mono">{translate("audit:theCodePassedCriticalSeverityChecks")}</p>
           </div>
         )}
       </TabsContent>
@@ -308,8 +311,8 @@ function IssuesList({ issues, onStatusChange }: { issues: AuditIssue[]; onStatus
         ) : (
           <div className="cyber-card p-12 text-center border-dashed">
             <CheckCircle className="w-16 h-16 text-emerald-400 mx-auto mb-4" />
-            <h3 className="text-lg font-bold text-foreground uppercase mb-2">没有发现高优先级问题</h3>
-            <p className="text-muted-foreground font-mono">代码在高优先级检查中表现良好</p>
+            <h3 className="text-lg font-bold text-foreground uppercase mb-2">{translate("audit:noHighPriorityIssuesFound")}</h3>
+            <p className="text-muted-foreground font-mono">{translate("audit:theCodePassedHighPriorityChecks")}</p>
           </div>
         )}
       </TabsContent>
@@ -320,8 +323,8 @@ function IssuesList({ issues, onStatusChange }: { issues: AuditIssue[]; onStatus
         ) : (
           <div className="cyber-card p-12 text-center border-dashed">
             <CheckCircle className="w-16 h-16 text-emerald-400 mx-auto mb-4" />
-            <h3 className="text-lg font-bold text-foreground uppercase mb-2">没有发现中等优先级问题</h3>
-            <p className="text-muted-foreground font-mono">代码在中等优先级检查中表现良好</p>
+            <h3 className="text-lg font-bold text-foreground uppercase mb-2">{translate("audit:noMediumPriorityIssuesFound")}</h3>
+            <p className="text-muted-foreground font-mono">{translate("audit:theCodePassedMediumPriorityChecks")}</p>
           </div>
         )}
       </TabsContent>
@@ -332,8 +335,8 @@ function IssuesList({ issues, onStatusChange }: { issues: AuditIssue[]; onStatus
         ) : (
           <div className="cyber-card p-12 text-center border-dashed">
             <CheckCircle className="w-16 h-16 text-emerald-400 mx-auto mb-4" />
-            <h3 className="text-lg font-bold text-foreground uppercase mb-2">没有发现低优先级问题</h3>
-            <p className="text-muted-foreground font-mono">代码在低优先级检查中表现良好</p>
+            <h3 className="text-lg font-bold text-foreground uppercase mb-2">{translate("audit:noLowPriorityIssuesFound")}</h3>
+            <p className="text-muted-foreground font-mono">{translate("audit:theCodePassedLowPriorityChecks")}</p>
           </div>
         )}
       </TabsContent>
@@ -342,6 +345,7 @@ function IssuesList({ issues, onStatusChange }: { issues: AuditIssue[]; onStatus
 }
 
 export default function TaskDetail() {
+  const { t: translate } = useTranslation();
   const { id } = useParams<{ id: string }>();
   const [task, setTask] = useState<AuditTask | null>(null);
   const [issues, setIssues] = useState<AuditIssue[]>([]);
@@ -376,7 +380,7 @@ export default function TaskDetail() {
           ]);
 
           if (!taskData) {
-            console.error('任务数据获取失败');
+            console.error('Could not fetch task data');
             return;
           }
 
@@ -385,7 +389,7 @@ export default function TaskDetail() {
             setLastProgress(currentProgress);
             setLastProgressTime(Date.now());
           } else if (taskData.status === 'running' && Date.now() - lastProgressTime > ZOMBIE_TIMEOUT) {
-            toast.warning("任务可能已停止响应，建议取消后重试", {
+            toast.warning(translate("audit:taskMayHaveStoppedRespondingCancelItAndTry"), {
               id: 'zombie-warning',
               duration: 10000,
             });
@@ -404,8 +408,8 @@ export default function TaskDetail() {
             }
           }
         } catch (error) {
-          console.error('静默更新任务失败:', error);
-          toast.error("获取任务状态失败，请检查网络连接", {
+          console.error('Could not refresh task:', error);
+          toast.error(translate("audit:couldNotGetTaskStatusCheckYourConnection"), {
             id: 'network-error',
             duration: 5000,
           });
@@ -422,14 +426,14 @@ export default function TaskDetail() {
     try {
       setCancelling(true);
       await api.cancelAuditTask(id);
-      toast.success("任务已取消");
+      toast.success(translate("common:taskCancelled"));
       const taskData = await api.getAuditTaskById(id);
       if (taskData) {
         setTask(taskData);
       }
     } catch (error: any) {
-      console.error('取消任务失败:', error);
-      toast.error(error?.response?.data?.detail || "取消任务失败");
+      console.error('Could not cancel task:', error);
+      toast.error(error?.response?.data?.detail || translate("audit:couldNotCancelTask"));
     } finally {
       setCancelling(false);
     }
@@ -449,7 +453,7 @@ export default function TaskDetail() {
       setIssues(issuesData);
     } catch (error) {
       console.error('Failed to load task detail:', error);
-      toast.error("加载任务详情失败");
+      toast.error(translate("audit:couldNotLoadTaskDetails"));
     } finally {
       setLoading(false);
     }
@@ -459,27 +463,27 @@ export default function TaskDetail() {
     if (!id) return;
     try {
       await api.updateAuditIssue(id, issue.id, { status: newStatus } as any);
-      toast.success("状态已更新");
+      toast.success(translate("common:statusUpdated"));
       const issuesData = await api.getAuditIssues(id);
       setIssues(issuesData);
     } catch (error) {
       console.error("Failed to update issue status:", error);
-      toast.error("状态更新失败");
+      toast.error(translate("common:couldNotUpdateStatus"));
     }
   };
 
   const getStatusBadge = (status: string) => {
     switch (status) {
       case 'completed':
-        return <Badge className="cyber-badge-success">完成</Badge>;
+        return <Badge className="cyber-badge-success">{translate("common:complete")}</Badge>;
       case 'running':
-        return <Badge className="cyber-badge-info">运行中</Badge>;
+        return <Badge className="cyber-badge-info">{translate("common:running")}</Badge>;
       case 'failed':
-        return <Badge className="cyber-badge-danger">失败</Badge>;
+        return <Badge className="cyber-badge-danger">{translate("common:failed")}</Badge>;
       case 'cancelled':
-        return <Badge className="cyber-badge-muted">已取消</Badge>;
+        return <Badge className="cyber-badge-muted">{translate("common:cancelled")}</Badge>;
       default:
-        return <Badge className="cyber-badge-muted">等待中</Badge>;
+        return <Badge className="cyber-badge-muted">{translate("common:waiting")}</Badge>;
     }
   };
 
@@ -494,7 +498,7 @@ export default function TaskDetail() {
   };
 
   const formatDate = (dateString: string) => {
-    return new Date(dateString).toLocaleDateString('zh-CN', {
+    return new Date(dateString).toLocaleDateString(uiLocale(), {
       year: 'numeric',
       month: 'short',
       day: 'numeric',
@@ -508,7 +512,7 @@ export default function TaskDetail() {
       <div className="flex items-center justify-center min-h-[60vh]">
         <div className="text-center space-y-4">
           <div className="loading-spinner mx-auto" />
-          <p className="text-muted-foreground font-mono text-sm uppercase tracking-wider">加载任务详情...</p>
+          <p className="text-muted-foreground font-mono text-sm uppercase tracking-wider">{translate("audit:loadingTaskDetails")}</p>
         </div>
       </div>
     );
@@ -526,8 +530,8 @@ export default function TaskDetail() {
         </div>
         <div className="cyber-card p-16 text-center">
           <AlertTriangle className="w-16 h-16 text-rose-400 mx-auto mb-4" />
-          <h3 className="text-xl font-bold text-foreground uppercase mb-2">任务不存在</h3>
-          <p className="text-muted-foreground font-mono">请检查任务ID是否正确</p>
+          <h3 className="text-xl font-bold text-foreground uppercase mb-2">{translate("audit:taskNotFound")}</h3>
+          <p className="text-muted-foreground font-mono">{translate("audit:checkTheTaskId")}</p>
         </div>
       </div>
     );
@@ -559,7 +563,7 @@ export default function TaskDetail() {
               disabled={cancelling}
             >
               <XCircle className="w-4 h-4 mr-2" />
-              {cancelling ? '取消中...' : '取消任务'}
+              {cancelling ? translate("audit:cancelling") : translate("audit:cancelTask")}
             </Button>
           )}
 
@@ -570,7 +574,7 @@ export default function TaskDetail() {
               onClick={() => setExportDialogOpen(true)}
             >
               <Download className="w-4 h-4 mr-2" />
-              导出报告
+              {translate("common:exportReport")}
             </Button>
           )}
         </div>
@@ -581,7 +585,7 @@ export default function TaskDetail() {
         <div className="cyber-card p-4">
           <div className="flex items-center justify-between">
             <div className="w-full">
-              <p className="stat-label">扫描进度</p>
+              <p className="stat-label">{translate("audit:scanProgress")}</p>
               <p className="stat-value mb-2">{progressPercentage}%</p>
               <Progress value={progressPercentage} className="h-2 bg-muted [&>div]:bg-primary" />
             </div>
@@ -594,7 +598,7 @@ export default function TaskDetail() {
         <div className="cyber-card p-4">
           <div className="flex items-center justify-between">
             <div>
-              <p className="stat-label">发现问题</p>
+              <p className="stat-label">{translate("common:issuesFound")}</p>
               <p className="stat-value text-amber-400">{task.issues_count}</p>
             </div>
             <div className="stat-icon text-amber-400">
@@ -606,7 +610,7 @@ export default function TaskDetail() {
         <div className="cyber-card p-4">
           <div className="flex items-center justify-between">
             <div>
-              <p className="stat-label">质量评分</p>
+              <p className="stat-label">{translate("common:qualityScore")}</p>
               <p className="stat-value text-emerald-400">{task.quality_score.toFixed(1)}</p>
             </div>
             <div className="stat-icon text-emerald-400">
@@ -618,7 +622,7 @@ export default function TaskDetail() {
         <div className="cyber-card p-4">
           <div className="flex items-center justify-between">
             <div>
-              <p className="stat-label">代码行数</p>
+              <p className="stat-label">{translate("common:linesOfCode")}</p>
               <p className="stat-value text-violet-400">{task.total_lines.toLocaleString()}</p>
             </div>
             <div className="stat-icon text-violet-400">
@@ -634,25 +638,25 @@ export default function TaskDetail() {
           <div className="cyber-card p-0">
             <div className="cyber-card-header">
               <Shield className="w-5 h-5 text-primary" />
-              <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">任务信息</h3>
+              <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">{translate("audit:taskInformation")}</h3>
             </div>
             <div className="p-6 space-y-4 font-mono">
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <p className="text-xs font-bold text-muted-foreground uppercase mb-1">任务类型</p>
+                  <p className="text-xs font-bold text-muted-foreground uppercase mb-1">{translate("audit:taskType")}</p>
                   <p className="text-base font-bold text-foreground">
-                    {task.task_type === 'repository' ? '仓库审计任务' : '即时分析任务'}
+                    {task.task_type === 'repository' ? translate("audit:repositoryAuditTask") : translate("common:instantAnalysisTask")}
                   </p>
                 </div>
                 <div>
-                  <p className="text-xs font-bold text-muted-foreground uppercase mb-1">目标分支</p>
+                  <p className="text-xs font-bold text-muted-foreground uppercase mb-1">{translate("audit:targetBranch")}</p>
                   <p className="text-base font-bold text-foreground flex items-center">
                     <GitBranch className="w-4 h-4 mr-1" />
-                    {task.branch_name || '默认分支'}
+                    {task.branch_name || translate("common:defaultBranch")}
                   </p>
                 </div>
                 <div>
-                  <p className="text-xs font-bold text-muted-foreground uppercase mb-1">创建时间</p>
+                  <p className="text-xs font-bold text-muted-foreground uppercase mb-1">{translate("common:created")}</p>
                   <p className="text-base font-bold text-foreground flex items-center">
                     <Calendar className="w-4 h-4 mr-1" />
                     {formatDate(task.created_at)}
@@ -660,7 +664,7 @@ export default function TaskDetail() {
                 </div>
                 {task.completed_at && (
                   <div>
-                    <p className="text-xs font-bold text-muted-foreground uppercase mb-1">完成时间</p>
+                    <p className="text-xs font-bold text-muted-foreground uppercase mb-1">{translate("audit:completedAt")}</p>
                     <p className="text-base font-bold text-foreground flex items-center">
                       <CheckCircle className="w-4 h-4 mr-1" />
                       {formatDate(task.completed_at)}
@@ -671,7 +675,7 @@ export default function TaskDetail() {
 
               {task.exclude_patterns && (
                 <div>
-                  <p className="text-xs font-bold text-muted-foreground uppercase mb-2">排除模式</p>
+                  <p className="text-xs font-bold text-muted-foreground uppercase mb-2">{translate("audit:exclusionPatterns")}</p>
                   <div className="flex flex-wrap gap-2">
                     {JSON.parse(task.exclude_patterns).map((pattern: string) => (
                       <Badge key={pattern} className="cyber-badge-muted">
@@ -694,7 +698,7 @@ export default function TaskDetail() {
                     ) : (
                       <ChevronRight className="w-4 h-4" />
                     )}
-                    扫描配置
+                    {translate("audit:scanSettings")}
                   </button>
                   {scanConfigExpanded && (
                     <div className="cyber-bg-elevated border border-border p-3 rounded">
@@ -713,36 +717,36 @@ export default function TaskDetail() {
           <div className="cyber-card p-0">
             <div className="cyber-card-header">
               <FileText className="w-5 h-5 text-primary" />
-              <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">项目信息</h3>
+              <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">{translate("common:projectInformation")}</h3>
             </div>
             <div className="p-6 space-y-4 font-mono">
               {task.project ? (
                 <>
                   <div>
-                    <p className="text-xs font-bold text-muted-foreground uppercase mb-1">项目名称</p>
+                    <p className="text-xs font-bold text-muted-foreground uppercase mb-1">{translate("audit:projectNameLabel")}</p>
                     <Link to={`/projects/${task.project.id}`} className="text-base font-bold text-primary hover:underline">
                       {task.project.name}
                     </Link>
                   </div>
                   {task.project.description && (
                     <div>
-                      <p className="text-xs font-bold text-muted-foreground uppercase mb-1">项目描述</p>
+                      <p className="text-xs font-bold text-muted-foreground uppercase mb-1">{translate("common:projectDescription")}</p>
                       <p className="text-sm text-foreground">{task.project.description}</p>
                     </div>
                   )}
                   <div>
-                    <p className="text-xs font-bold text-muted-foreground uppercase mb-1">项目类型</p>
+                    <p className="text-xs font-bold text-muted-foreground uppercase mb-1">{translate("common:projectType")}</p>
                     <p className="text-base font-bold text-foreground">{getSourceTypeLabel(task.project.source_type)}</p>
                   </div>
                   {isRepositoryProject(task.project) && (
                     <div>
-                      <p className="text-xs font-bold text-muted-foreground uppercase mb-1">仓库平台</p>
+                      <p className="text-xs font-bold text-muted-foreground uppercase mb-1">{translate("common:repositoryPlatform")}</p>
                       <p className="text-base font-bold text-foreground">{getRepositoryPlatformLabel(task.project.repository_type)}</p>
                     </div>
                   )}
                   {task.project.programming_languages && (
                     <div>
-                      <p className="text-xs font-bold text-muted-foreground uppercase mb-2">编程语言</p>
+                      <p className="text-xs font-bold text-muted-foreground uppercase mb-2">{translate("common:programmingLanguage")}</p>
                       <div className="flex flex-wrap gap-1">
                         {JSON.parse(task.project.programming_languages).map((lang: string) => (
                           <Badge key={lang} className="cyber-badge-primary">
@@ -754,7 +758,7 @@ export default function TaskDetail() {
                   )}
                 </>
               ) : (
-                <p className="text-muted-foreground font-bold">项目信息不可用</p>
+                <p className="text-muted-foreground font-bold">{translate("audit:projectDetailsUnavailable")}</p>
               )}
             </div>
           </div>
@@ -766,7 +770,7 @@ export default function TaskDetail() {
         <div className="cyber-card p-0 relative z-10">
           <div className="cyber-card-header">
             <Bug className="w-5 h-5 text-amber-400" />
-            <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">发现的问题 ({issues.length})</h3>
+            <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">{translate("audit:issuesHeading")}{issues.length})</h3>
           </div>
           <div className="p-6">
             <IssuesList issues={issues} onStatusChange={handleIssueStatusChange} />

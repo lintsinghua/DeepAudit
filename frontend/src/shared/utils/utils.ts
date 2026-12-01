@@ -1,3 +1,4 @@
+import i18n, { uiLocale } from "@/i18n";
 import { type ClassValue, clsx } from "clsx";
 import { twMerge } from "tailwind-merge";
 
@@ -14,7 +15,7 @@ export function formatDate(date: string | Date, options?: Intl.DateTimeFormatOpt
     minute: '2-digit'
   };
   
-  return new Date(date).toLocaleDateString('zh-CN', { ...defaultOptions, ...options });
+  return new Date(date).toLocaleDateString(uiLocale(), { ...defaultOptions, ...options });
 }
 
 export function formatFileSize(bytes: number): string {
@@ -28,7 +29,7 @@ export function formatFileSize(bytes: number): string {
 }
 
 export function formatNumber(num: number): string {
-  return new Intl.NumberFormat('zh-CN').format(num);
+  return new Intl.NumberFormat(uiLocale()).format(num);
 }
 
 export function generateId(): string {
@@ -113,31 +114,31 @@ export function calculateQualityGrade(score: number): {
     return {
       grade: 'A',
       color: 'text-green-600',
-      description: '优秀'
+      description: i18n.t("common:excellent")
     };
   } else if (score >= 80) {
     return {
       grade: 'B',
       color: 'text-blue-600',
-      description: '良好'
+      description: i18n.t("common:good")
     };
   } else if (score >= 70) {
     return {
       grade: 'C',
       color: 'text-yellow-600',
-      description: '一般'
+      description: i18n.t("common:fair")
     };
   } else if (score >= 60) {
     return {
       grade: 'D',
       color: 'text-orange-600',
-      description: '较差'
+      description: i18n.t("common:poor")
     };
   } else {
     return {
       grade: 'F',
       color: 'text-red-600',
-      description: '差'
+      description: i18n.t("common:veryPoor")
     };
   }
 }
@@ -205,7 +206,7 @@ export function getTaskProgressInfo(scannedFiles?: number, totalFiles?: number) 
     percentage,
     scanned,
     total,
-    text: `${scanned} / ${total} 文件`,
+    text: i18n.t("common:scanFileProgress", { scanned, total }),
     percentText: `${percentage}%`,
     isComplete: total > 0 && scanned >= total,
     isStarted: scanned > 0

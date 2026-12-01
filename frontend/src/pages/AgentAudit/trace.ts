@@ -1,3 +1,4 @@
+import i18n from "@/i18n";
 import type { AgentEvent } from "@/shared/api/agentTasks";
 import { truncateOutput } from "./utils";
 
@@ -55,12 +56,29 @@ const reasoningEvents = new Set(["reasoning_delta", "thinking_delta", "thinking_
 const legacyThoughts = new Set(["llm_thought", "llm_decision", "llm_start", "llm_complete", "llm_action", "llm_observation"]);
 const toolEvents = new Set(["tool_batch_start", "tool_call", "tool_call_start", "tool_result", "tool_call_end", "tool_call_error", "tool_error"]);
 export const traceLabels: Record<string, string> = {
-  slice_update: "切片更新", note_recorded: "黑板已记录", finding: "新发现", finding_new: "新发现",
-  finding_verified: "发现已验证", finding_rejected_fp: "Critic 拦截误报", finding_false_positive: "标记为误报",
-  agent_start: "Agent 已启动", agent_complete: "Agent 已完成", task_start: "任务已启动", task_complete: "任务已完成",
-  task_error: "任务失败", task_end: "任务结束", task_cancel: "任务已取消", phase_start: "阶段开始", phase_complete: "阶段完成",
-  finding_update: "Critic 审查更新", artifact_submitted: "已提交审计产物", architecture_plan: "架构规划",
-  slice_complete: "切片已完成", warning: "警告", error: "错误", agent_error: "Agent 执行失败",
+  get slice_update() { return i18n.t("agent:sliceUpdated"); },
+  get note_recorded() { return i18n.t("agent:blackboardEntryRecorded"); },
+  get finding() { return i18n.t("agent:newFinding"); },
+  get finding_new() { return i18n.t("agent:newFinding"); },
+  get finding_verified() { return i18n.t("agent:findingVerified"); },
+  get finding_rejected_fp() { return i18n.t("agent:criticRejectedFalsePositives"); },
+  get finding_false_positive() { return i18n.t("agent:markedAsFalsePositive"); },
+  get agent_start() { return i18n.t("agent:agentStarted"); },
+  get agent_complete() { return i18n.t("agent:agentCompleted"); },
+  get task_start() { return i18n.t("agent:taskStarted"); },
+  get task_complete() { return i18n.t("agent:taskCompleted"); },
+  get task_error() { return i18n.t("common:taskFailed"); },
+  get task_end() { return i18n.t("agent:taskEnded"); },
+  get task_cancel() { return i18n.t("common:taskCancelled"); },
+  get phase_start() { return i18n.t("agent:phaseStarted"); },
+  get phase_complete() { return i18n.t("agent:phaseCompleted"); },
+  get finding_update() { return i18n.t("agent:criticReviewUpdated"); },
+  get artifact_submitted() { return i18n.t("agent:auditArtifactSubmitted"); },
+  get architecture_plan() { return i18n.t("agent:architecturePlan"); },
+  get slice_complete() { return i18n.t("agent:sliceCompleted"); },
+  get warning() { return i18n.t("common:warning"); },
+  get error() { return i18n.t("common:error"); },
+  get agent_error() { return i18n.t("agent:agentFailed"); },
 };
 
 function addToolEvent(state: TraceState, base: TraceEntry, event: TraceEvent) {
@@ -68,7 +86,7 @@ function addToolEvent(state: TraceState, base: TraceEntry, event: TraceEvent) {
   const { agent, eventType } = base;
   const data = { ...event.metadata, ...event.payload };
   const callId = stringValue(data.call_id, data.tool_call_id);
-  const name = stringValue(event.tool_name, event.tool?.name, data.tool_name, data.name, event.message) || "工具";
+  const name = stringValue(event.tool_name, event.tool?.name, data.tool_name, data.name, event.message) || i18n.t("agent:tools");
   const batchId = stringValue(data.batch_id);
   const batchKey = JSON.stringify([agent, batchId]);
   // v1 supplies only the tool name. v2 call IDs distinguish same-name concurrent calls.

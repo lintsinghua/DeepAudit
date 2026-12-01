@@ -1,3 +1,5 @@
+import { useTranslation } from "react-i18next";
+import i18n from "@/i18n";
 import { useMemo } from "react";
 import { ArrowRight, Braces, FileSearch, Fingerprint, Network, ShieldCheck } from "lucide-react";
 import type { AgentTask, AuditBlackboardNote, AuditSastSignal } from "@/shared/api/agentTasks";
@@ -6,27 +8,28 @@ import { formatTitle } from "../utils";
 import { Empty, RecordFields, Tag } from "./WorkbenchUI";
 
 const categories = [
-  { key: "defense_primitive", title: "全局防御原语", icon: ShieldCheck },
-  { key: "taint_spec", title: "自定义污点规范", icon: Fingerprint },
-  { key: "function_summary", title: "函数摘要", icon: Braces },
-  { key: "custom_rule", title: "自定义规则与命中", icon: FileSearch },
+  { key: "defense_primitive", get title() { return i18n.t("agent:globalSecurityControls"); }, icon: ShieldCheck },
+  { key: "taint_spec", get title() { return i18n.t("agent:customTaintSpecifications"); }, icon: Fingerprint },
+  { key: "function_summary", get title() { return i18n.t("agent:functionSummaries"); }, icon: Braces },
+  { key: "custom_rule", get title() { return i18n.t("agent:customRulesAndMatches"); }, icon: FileSearch },
 ];
 
 function Entrypoints({ notes, extracted }: { notes: AuditBlackboardNote[]; extracted: unknown[] }) {
+  const { t: translate } = useTranslation();
   const entries = notes.map(note => ({ title: note.note_key, payload: note.payload, agent: note.author_agent_id }));
   for (const value of extracted) {
     if (value == null) continue;
     const payload: Record<string, unknown> = typeof value === "object" && !Array.isArray(value)
       ? value as Record<string, unknown> : { name: String(value) };
-    const title = String(payload.name ?? payload.route ?? payload.path ?? payload.file_path ?? "入口");
+    const title = String(payload.name ?? payload.route ?? payload.path ?? payload.file_path ?? translate("agent:entryPoints"));
     entries.push({ title, payload, agent: null });
   }
   if (!entries.length) return null;
   return <section className="space-y-2">
-    <h3 className="flex items-center gap-2 text-sm font-semibold"><Network size={15} />入口端点<Tag>{entries.length}</Tag></h3>
+    <h3 className="flex items-center gap-2 text-sm font-semibold"><Network size={15} />{translate("agent:endpointList")}<Tag>{entries.length}</Tag></h3>
     <div className="overflow-x-auto rounded-lg border border-border">
       <table className="w-full text-left text-sm">
-        <thead className="bg-muted/60 text-xs text-muted-foreground"><tr><th scope="col" className="p-2.5">入口</th><th scope="col" className="p-2.5">源码位置</th><th scope="col" className="p-2.5">Agent</th></tr></thead>
+        <thead className="bg-muted/60 text-xs text-muted-foreground"><tr><th scope="col" className="p-2.5">{translate("agent:entryPoints")}</th><th scope="col" className="p-2.5">{translate("agent:sourceLocation")}</th><th scope="col" className="p-2.5">Agent</th></tr></thead>
         <tbody className="divide-y divide-border">{entries.map(({ title, payload, agent }, i) => {
           const path = payload.file_path ?? payload.path;
           const location = locationLabel(typeof path === "string" ? path : null, typeof payload.line_start === "number" ? payload.line_start : null);
@@ -42,6 +45,7 @@ function Entrypoints({ notes, extracted }: { notes: AuditBlackboardNote[]; extra
 export function SurfacePanel({ task, notes, signals, onSignal }: {
   task: AgentTask; notes: AuditBlackboardNote[]; signals: AuditSastSignal[] | null; onSignal: (id: string) => void;
 }) {
+  const { t: translate } = useTranslation();
   const summary = { ...task.attack_surface_summary };
   const extracted = summary.entrypoints ?? summary.entry_points;
   if (Array.isArray(extracted)) {
@@ -62,13 +66,13 @@ export function SurfacePanel({ task, notes, signals, onSignal }: {
 
   return <div className="space-y-4">
     {Object.keys(summary).length > 0 && <section className="rounded-lg border border-border p-4">
-      <h3 className="mb-1 text-sm font-semibold">攻击面概览</h3><RecordFields record={summary} />
+      <h3 className="mb-1 text-sm font-semibold">{translate("agent:attackSurfaceOverview")}</h3><RecordFields record={summary} />
     </section>}
     {task.repo_stats && Object.keys(task.repo_stats).length > 0 && <details className="rounded-lg border border-border p-3">
-      <summary className="cursor-pointer rounded text-sm font-medium">仓库统计</summary><RecordFields record={task.repo_stats} />
+      <summary className="cursor-pointer rounded text-sm font-medium">{translate("agent:repositoryStatistics")}</summary><RecordFields record={task.repo_stats} />
     </details>}
     <Entrypoints notes={notes.filter(note => note.note_type === "entrypoint")} extracted={Array.isArray(extracted) ? extracted : []} />
-    {!notes.length ? <Empty>暂无安全黑板记录</Empty> : sections.map(({ key, title, icon: Icon }) => {
+    {!notes.length ? <Empty>{translate("agent:noSharedBlackboardEntriesYet")}</Empty> : sections.map(({ key, title, icon: Icon }) => {
       const entries = notes.filter(note => note.note_type === key);
       if (!entries.length) return null;
       return <section key={key} className="space-y-2">
@@ -79,7 +83,7 @@ export function SurfacePanel({ task, notes, signals, onSignal }: {
           return <details key={note.id} className="rounded-lg border border-border bg-card p-3">
             <summary className="cursor-pointer rounded text-sm">
               <strong className="break-all font-medium">{formatTitle(note.note_key)}</strong>
-              {hits && <span className="ml-2 text-xs text-muted-foreground">{hits.length} 条关联信号</span>}
+              {hits && <span className="ml-2 text-xs text-muted-foreground">{hits.length} {translate("agent:linkedSignals")}</span>}
               {note.author_agent_id && <span className="ml-2 break-all text-xs text-muted-foreground">{note.author_agent_id}</span>}
             </summary>
             <RecordFields record={note.payload} />

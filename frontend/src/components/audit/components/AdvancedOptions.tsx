@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -23,15 +24,16 @@ export default function AdvancedOptions({
   onUpdate,
   onOpenFileSelection,
 }: AdvancedOptionsProps) {
+  const { t: translate } = useTranslation();
   const hasSelectedFiles =
     scanConfig.file_paths && scanConfig.file_paths.length > 0;
 
   return (
     <div className="space-y-6">
       <div>
-        <Label className="text-base font-bold uppercase">扫描配置</Label>
+        <Label className="text-base font-bold uppercase">{translate("audit:scanSettings")}</Label>
         <p className="text-sm text-muted-foreground mt-1 font-bold">
-          配置代码扫描的详细参数
+          {translate("audit:configureTheCodeScan")}
         </p>
       </div>
 
@@ -41,14 +43,14 @@ export default function AdvancedOptions({
           <CheckboxOption
             checked={scanConfig.include_tests}
             onChange={(checked) => onUpdate({ include_tests: checked })}
-            label="包含测试文件"
-            description="扫描 *test*, *spec* 等测试文件"
+            label={translate("audit:includeTestFiles")}
+            description={translate("audit:scanFilesMatchingTestSpecAndSimilarPatterns")}
           />
           <CheckboxOption
             checked={scanConfig.include_docs}
             onChange={(checked) => onUpdate({ include_docs: checked })}
-            label="包含文档文件"
-            description="扫描 README, docs 等文档文件"
+            label={translate("audit:includeDocumentation")}
+            description={translate("audit:scanReadmeFilesAndDocumentationDirectories")}
           />
         </div>
 
@@ -56,7 +58,7 @@ export default function AdvancedOptions({
         <div className="space-y-4">
           <div className="space-y-2">
             <Label htmlFor="max_file_size" className="font-bold uppercase">
-              最大文件大小 (KB)
+              {translate("audit:maximumFileSizeKb")}
             </Label>
             <Input
               id="max_file_size"
@@ -73,7 +75,7 @@ export default function AdvancedOptions({
 
           <div className="space-y-2">
             <Label htmlFor="analysis_depth" className="font-bold uppercase">
-              分析深度
+              {translate("audit:analysisDepth")}
             </Label>
             <Select
               value={scanConfig.analysis_depth}
@@ -89,13 +91,13 @@ export default function AdvancedOptions({
               </SelectTrigger>
               <SelectContent className="rounded-none border-2 border-border shadow-[4px_4px_0px_0px_rgba(0,0,0,1)]">
                 <SelectItem value="basic" className="font-mono">
-                  基础 (快速)
+                  {translate("audit:basicFast")}
                 </SelectItem>
                 <SelectItem value="standard" className="font-mono">
-                  标准 (推荐)
+                  {translate("audit:standardRecommended")}
                 </SelectItem>
                 <SelectItem value="deep" className="font-mono">
-                  深度 (全面)
+                  {translate("audit:deepComprehensive")}
                 </SelectItem>
               </SelectContent>
             </Select>
@@ -105,18 +107,18 @@ export default function AdvancedOptions({
 
       {/* 分析范围 */}
       <div className="space-y-2 border-t-2 border-dashed border-border pt-4">
-        <Label className="font-bold uppercase">分析范围</Label>
+        <Label className="font-bold uppercase">{translate("audit:analysisScope")}</Label>
         <div className="flex items-center justify-between p-3 border-2 border-border bg-background">
           <div>
             <p className="text-sm font-bold uppercase">
               {hasSelectedFiles
-                ? `已选择 ${scanConfig.file_paths!.length} 个文件`
-                : "全量扫描 (所有文件)"}
+                ? translate("audit:selectedFilesSummary", { length: scanConfig.file_paths!.length })
+                : translate("audit:fullScanAllFiles")}
             </p>
             <p className="text-xs text-muted-foreground font-bold">
               {hasSelectedFiles
-                ? "仅分析选中的文件"
-                : "分析项目中的所有代码文件"}
+                ? translate("audit:analyzeSelectedFilesOnly")
+                : translate("audit:analyzeAllSourceFilesInTheProject")}
             </p>
           </div>
           <div className="flex space-x-2">
@@ -128,7 +130,7 @@ export default function AdvancedOptions({
                 onClick={() => onUpdate({ file_paths: undefined })}
                 className="retro-btn bg-background text-red-600 hover:bg-red-50 h-8"
               >
-                重置
+                {translate("common:reset")}
               </Button>
             )}
             <Button
@@ -138,7 +140,7 @@ export default function AdvancedOptions({
               onClick={onOpenFileSelection}
               className="retro-btn bg-background text-foreground hover:bg-background h-8"
             >
-              {hasSelectedFiles ? "修改选择" : "选择文件"}
+              {hasSelectedFiles ? translate("audit:changeSelection") : translate("common:selectFiles")}
             </Button>
           </div>
         </div>
@@ -177,24 +179,25 @@ function CheckboxOption({
 }
 
 function DepthExplanation() {
+  const { t: translate } = useTranslation();
   return (
     <div className="bg-amber-50 border-2 border-border p-4 shadow-[4px_4px_0px_0px_rgba(0,0,0,1)]">
       <div className="flex items-start space-x-3">
         <AlertCircle className="w-5 h-5 text-amber-600 mt-0.5" />
         <div className="text-sm font-mono">
           <p className="font-bold text-amber-900 mb-2 uppercase">
-            分析深度说明：
+            {translate("audit:depthGuide")}
           </p>
           <ul className="text-amber-800 space-y-1 text-xs font-bold">
             <li>
-              • <strong>基础扫描</strong>：快速检查语法错误和基本问题
+              • <strong>{translate("audit:basicScan")}</strong>{translate("audit:checksSyntaxAndCommonIssues")}
             </li>
             <li>
-              • <strong>标准扫描</strong>：包含代码质量、安全性和性能分析
+              • <strong>{translate("audit:standardScan")}</strong>{translate("audit:checksCodeQualitySecurityAndPerformance")}
             </li>
             <li>
-              • <strong>深度扫描</strong>
-              ：全面分析，包含复杂度、可维护性等高级指标
+              • <strong>{translate("audit:deepScan")}</strong>
+              {translate("audit:alsoEvaluatesComplexityMaintainabilityAndOtherAdvancedMetrics")}
             </li>
           </ul>
         </div>

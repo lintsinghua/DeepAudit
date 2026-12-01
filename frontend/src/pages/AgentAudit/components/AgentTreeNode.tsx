@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { useState } from "react";
 import { Bug, ChevronDown, Layers3, Repeat2 } from "lucide-react";
 import { cn } from "@/shared/utils/utils";
@@ -9,6 +10,7 @@ import { statusLabels } from "../workbench";
 type NodeProps = AgentTreeNodeItemProps & { slices?: Map<string, AuditSlice>; onSlice?: (id: string) => void; isLast?: boolean };
 
 export function AgentTreeNodeItem({ node, depth = 0, selectedId, onSelect, slices, onSlice, isLast }: NodeProps) {
+  const { t: translate } = useTranslation();
   const [expanded, setExpanded] = useState(true);
   const name = formatTitle(node.agent_name) || node.agent_id;
   const slice = node.slice_id ? slices?.get(node.slice_id) : undefined;
@@ -25,7 +27,7 @@ export function AgentTreeNodeItem({ node, depth = 0, selectedId, onSelect, slice
       superseded && "text-muted-foreground",
       node.status === "failed" && "border-rose-500/45 bg-rose-500/5")}>
       <div className="flex items-center gap-1">
-        {!!node.children?.length && <button type="button" aria-label={`${expanded ? "折叠" : "展开"} ${name}`} aria-expanded={expanded} onClick={() => setExpanded(!expanded)} className="rounded p-0.5 text-muted-foreground hover:text-primary">
+        {!!node.children?.length && <button type="button" aria-label={`${expanded ? translate("common:collapse") : translate("common:expand")} ${name}`} aria-expanded={expanded} onClick={() => setExpanded(!expanded)} className="rounded p-0.5 text-muted-foreground hover:text-primary">
           <ChevronDown className={cn("size-3.5 transition-transform", !expanded && "-rotate-90")} />
         </button>}
         <button type="button" aria-pressed={selectedId === node.agent_id} onClick={() => onSelect(node.agent_id)} title={`${name} / ${status}`}
@@ -34,11 +36,11 @@ export function AgentTreeNodeItem({ node, depth = 0, selectedId, onSelect, slice
             {running && <span className="absolute inset-0 rounded-full bg-emerald-500 motion-safe:animate-ping" />}
           </span>
           <strong className="min-w-0 flex-1 truncate text-xs font-medium">{name}</strong><span className={superseded ? "text-[10px]" : "sr-only"}>{status}</span>
-          <span title={`${node.iterations ?? 0} 轮`} className="inline-flex items-center gap-1 rounded border border-border bg-background px-1 text-[10px] tabular-nums text-muted-foreground">
-            <Repeat2 className="size-3" />{node.iterations ?? 0}<span className="sr-only">轮</span>
+          <span title={translate("agent:rounds", { value1: node.iterations ?? 0 })} className="inline-flex items-center gap-1 rounded border border-border bg-background px-1 text-[10px] tabular-nums text-muted-foreground">
+            <Repeat2 className="size-3" />{node.iterations ?? 0}<span className="sr-only">{translate("agent:roundUnit")}</span>
           </span>
           {!!node.findings_count && <span className="inline-flex items-center gap-1 rounded border border-rose-500/35 bg-rose-500/10 px-1 text-[10px] text-rose-700 dark:text-rose-300">
-            <Bug className="size-3" />{node.findings_count}<span className="sr-only">个发现</span>
+            <Bug className="size-3" />{node.findings_count}<span className="sr-only">{translate("agent:findingCountUnit")}</span>
           </span>}
         </button>
       </div>

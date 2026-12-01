@@ -3,6 +3,8 @@
  * Cyberpunk Terminal Aesthetic
  */
 
+import { uiLocale } from "@/i18n";
+import { useTranslation } from "react-i18next";
 import { useEffect, useRef, useState, useCallback } from "react";
 import { Dialog, DialogOverlay, DialogPortal } from "@/components/ui/dialog";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
@@ -24,6 +26,7 @@ interface LogEntry {
     id: string;
     timestamp: string;
     message: string;
+    values?: Record<string, string | number>;
     type: "info" | "success" | "error" | "warning";
 }
 
@@ -33,11 +36,12 @@ export default function TerminalProgressDialog({
     taskId,
     taskType
 }: TerminalProgressDialogProps) {
+  const { t: translate } = useTranslation();
     const [logs, setLogs] = useState<LogEntry[]>([]);
     const [isCompleted, setIsCompleted] = useState(false);
     const [isFailed, setIsFailed] = useState(false);
     const [isCancelled, setIsCancelled] = useState(false);
-    const [currentTime, setCurrentTime] = useState(new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
+    const [currentTime, setCurrentTime] = useState(new Date().toLocaleTimeString(uiLocale(), { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
     const logsEndRef = useRef<HTMLDivElement>(null);
     const pollIntervalRef = useRef<number | null>(null);
     const hasInitializedLogsRef = useRef(false);
@@ -66,13 +70,13 @@ export default function TerminalProgressDialog({
     }, [isCancelled]);
 
     // 添加日志条目
-    const addLog = useCallback((message: string, type: LogEntry["type"] = "info") => {
-        const timestamp = new Date().toLocaleTimeString("zh-CN", {
+    const addLog = useCallback((message: string, type: LogEntry["type"] = "info", values?: LogEntry["values"]) => {
+        const timestamp = new Date().toLocaleTimeString(uiLocale(), {
             hour: "2-digit",
             minute: "2-digit",
             second: "2-digit"
         });
-        const newLog = { id: Math.random().toString(36).substr(2, 9), timestamp, message, type };
+        const newLog = { id: Math.random().toString(36).substr(2, 9), timestamp, message, type, values };
         setLogs(prev => [...prev, newLog]);
     }, []);
 
@@ -80,7 +84,7 @@ export default function TerminalProgressDialog({
     const handleCancel = async () => {
         if (!taskId) return;
 
-        if (!confirm('确定要取消此任务吗？已分析的结果将被保留。')) {
+        if (!confirm(translate("audit:cancelThisTaskResultsCollectedSoFarWillBe"))) {
             return;
         }
 
@@ -88,11 +92,11 @@ export default function TerminalProgressDialog({
             const { api } = await import("@/shared/config/database");
             await api.cancelAuditTask(taskId);
             setIsCancelled(true);
-            addLog("[WARN] 用户已取消任务", "warning");
-            toast.success("任务已取消");
+            addLog("audit:warnUserCancelledTask", "warning");
+            toast.success(translate("common:taskCancelled"));
         } catch (error) {
-            console.error("取消任务失败", error);
-            toast.error("取消失败，请刷新任务状态后重试");
+            console.error("Could not cancel task", error);
+            toast.error(translate("audit:couldNotCancelRefreshTheTaskStatusAndTry"));
         }
     };
 
@@ -109,7 +113,7 @@ export default function TerminalProgressDialog({
         }
 
         const timeInterval = setInterval(() => {
-            setCurrentTime(new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
+            setCurrentTime(new Date().toLocaleTimeString(uiLocale(), { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
         }, 1000);
 
         return () => {
@@ -139,10 +143,10 @@ export default function TerminalProgressDialog({
             hasInitializedLogsRef.current = true;
 
             // 初始化日志
-            addLog("[INFO] 审计任务已启动", "info");
+            addLog("audit:infoAuditTaskStarted", "info");
             addLog(`TASK_ID: ${taskId}`, "info");
             addLog(`TYPE: ${taskType === "repository" ? "REPO_AUDIT" : "ZIP_AUDIT"}`, "info");
-            addLog("[WAIT] 正在初始化审计环境...", "info");
+            addLog("audit:waitInitializingAuditEnvironment", "info");
         }
 
         let lastScannedFiles = 0;
@@ -177,8 +181,8 @@ export default function TerminalProgressDialog({
                 const requestDuration = Date.now() - requestStartTime;
 
                 if (!task) {
-                    addLog(`[ERR] 任务不存在 (${requestDuration}ms)`, "error");
-                    throw new Error("任务不存在");
+                    addLog("audit:errTaskNotFoundMs", "error", { requestDuration });
+                    throw new Error(translate("audit:taskNotFound"));
                 }
 
                 // 检查是否有数据变化
@@ -196,11 +200,8 @@ export default function TerminalProgressDialog({
 
                 // 只在有变化时显示请求/响应信息（跳过 pending 状态）
                 if (hasDataChange && task.status !== "pending") {
-                    addLog(`[NET] 正在获取任务状态...`, "info");
-                    addLog(
-                        `[OK] 状态: ${task.status} | 文件: ${task.scanned_files}/${task.total_files} | 问题: ${task.issues_count} (${requestDuration}ms)`,
-                        "success"
-                    );
+                    addLog("audit:netFetchingTaskStatus", "info");
+                    addLog("audit:okStatusFilesIssuesMs", "success", { status: task.status, scanned_files: task.scanned_files, total_files: task.total_files, issues_count: task.issues_count, requestDuration });
                 }
 
                 // 更新上次状态
@@ -213,12 +214,12 @@ export default function TerminalProgressDialog({
                     // 静默跳过 pending 状态，不显示任何日志
                 } else if (task.status === "running") {
                     // 首次进入运行状态
-                    if (statusChanged && logsRef.current.filter(l => l.message.includes("开始扫描")).length === 0) {
-                        addLog("[SCAN] 开始扫描代码文件...", "info");
+                    if (statusChanged && !logsRef.current.some(log => log.message === "audit:scanScanningSourceFiles")) {
+                        addLog("audit:scanScanningSourceFiles", "info");
                         if (task.project) {
-                            addLog(`[PROJ] 项目: ${task.project.name}`, "info");
+                            addLog("audit:projProject", "info", { name: task.project.name });
                             if (task.branch_name) {
-                                addLog(`[BRCH] 分支: ${task.branch_name}`, "info");
+                                addLog("audit:brchBranch", "info", { branch_name: task.branch_name });
                             }
                         }
                     }
@@ -227,35 +228,32 @@ export default function TerminalProgressDialog({
                     if (filesChanged && task.scanned_files > lastScannedFiles) {
                         const progress = calculateTaskProgress(task.scanned_files, task.total_files, task.status);
                         const filesProcessed = task.scanned_files - lastScannedFiles;
-                        addLog(
-                            `[PROG] 扫描进度: ${task.scanned_files || 0}/${task.total_files || 0} 文件 (${progress}%) [+${filesProcessed}]`,
-                            "info"
-                        );
+                        addLog("audit:progScannedFiles", "info", { value1: task.scanned_files || 0, value2: task.total_files || 0, progress, filesProcessed });
                         lastScannedFiles = task.scanned_files;
                     }
 
                     // 显示问题发现（仅在有变化时）
                     if (issuesChanged && task.issues_count > lastIssuesCount) {
                         const newIssues = task.issues_count - lastIssuesCount;
-                        addLog(`[WARN] 发现 ${newIssues} 个新问题 (总计: ${task.issues_count})`, "warning");
+                        addLog("audit:warnNewIssuesTotal", "warning", { newIssues, issues_count: task.issues_count });
                         lastIssuesCount = task.issues_count;
                     }
 
                     // 显示代码行数（仅在有变化时）
                     if (linesChanged && task.total_lines > lastTotalLines) {
                         const newLines = task.total_lines - lastTotalLines;
-                        addLog(`[STAT] 已分析 ${task.total_lines.toLocaleString()} 行代码 [+${newLines.toLocaleString()}]`, "info");
+                        addLog("audit:statAnalyzedLines", "info", { value1: task.total_lines.toLocaleString(), value2: newLines.toLocaleString() });
                         lastTotalLines = task.total_lines;
                     }
                 } else if (task.status === "completed") {
                     // 任务完成
                     if (!isCompletedRef.current) {
                         addLog("", "info"); // 空行分隔
-                        addLog("[DONE] 代码扫描完成", "success");
+                        addLog("audit:doneCodeScanComplete", "success");
                         addLog("----------------------------------", "info");
-                        addLog(`[STAT] 已分析: ${task.scanned_files}/${task.total_files} 个文件`, "success");
-                        addLog(`[STAT] 总计分析: ${task.total_lines.toLocaleString()} 行代码`, "success");
-                        addLog(`[RSLT] 发现问题: ${task.issues_count} 个`, task.issues_count > 0 ? "warning" : "success");
+                        addLog("audit:statAnalyzedFiles", "success", { scanned_files: task.scanned_files, total_files: task.total_files });
+                        addLog("audit:statTotalLinesAnalyzed", "success", { value1: task.total_lines.toLocaleString() });
+                        addLog("audit:rsltIssuesFound", task.issues_count > 0 ? "warning" : "success", { issues_count: task.issues_count });
 
                         // 解析问题类型分布
                         if (task.issues_count > 0) {
@@ -271,31 +269,31 @@ export default function TerminalProgressDialog({
                                 };
 
                                 if (severityCounts.critical > 0) {
-                                    addLog(`  [CRIT] 严重: ${severityCounts.critical} 个`, "error");
+                                    addLog("audit:critCritical", "error", { critical: severityCounts.critical });
                                 }
                                 if (severityCounts.high > 0) {
-                                    addLog(`  [HIGH] 高: ${severityCounts.high} 个`, "warning");
+                                    addLog("audit:highHigh", "warning", { high: severityCounts.high });
                                 }
                                 if (severityCounts.medium > 0) {
-                                    addLog(`  [MED] 中等: ${severityCounts.medium} 个`, "warning");
+                                    addLog("audit:medMedium", "warning", { medium: severityCounts.medium });
                                 }
                                 if (severityCounts.low > 0) {
-                                    addLog(`  [LOW] 低: ${severityCounts.low} 个`, "info");
+                                    addLog("audit:lowLow", "info", { low: severityCounts.low });
                                 }
                             } catch (_e) {
                                 // 静默处理错误
                             }
                         }
 
-                        addLog(`[SCOR] 质量评分: ${task.quality_score.toFixed(1)}/100`, "success");
+                        addLog("audit:scorQualityScore100", "success", { value1: task.quality_score.toFixed(1) });
                         addLog("----------------------------------", "info");
-                        addLog("[FIN] 审计任务已完成！", "success");
+                        addLog("audit:finAuditComplete", "success");
 
                         if (task.completed_at) {
                             const startTime = new Date(task.created_at).getTime();
                             const endTime = new Date(task.completed_at).getTime();
                             const duration = Math.round((endTime - startTime) / 1000);
-                            addLog(`[TIME] 总耗时: ${duration} 秒`, "info");
+                            addLog("audit:timeElapsedSeconds", "info", { duration });
                         }
 
                         setIsCompleted(true);
@@ -308,14 +306,14 @@ export default function TerminalProgressDialog({
                     // 任务被取消
                     if (!isCancelledRef.current) {
                         addLog("", "info"); // 空行分隔
-                        addLog("[STOP] 任务已被用户取消", "warning");
+                        addLog("audit:stopUserCancelledTask", "warning");
                         addLog("----------------------------------", "warning");
-                        addLog(`[STAT] 完成统计:`, "info");
-                        addLog(`  • 已分析文件: ${task.scanned_files}/${task.total_files}`, "info");
-                        addLog(`  • 发现问题: ${task.issues_count} 个`, "info");
-                        addLog(`  • 代码行数: ${task.total_lines.toLocaleString()} 行`, "info");
+                        addLog("audit:statFinalStatistics", "info");
+                        addLog("audit:filesAnalyzed", "info", { scanned_files: task.scanned_files, total_files: task.total_files });
+                        addLog("audit:issuesFound", "info", { issues_count: task.issues_count });
+                        addLog("audit:linesOfCode", "info", { value1: task.total_lines.toLocaleString() });
                         addLog("----------------------------------", "warning");
-                        addLog("[SAVE] 已分析的结果已保存到数据库", "success");
+                        addLog("audit:saveAnalysisResultsSavedToTheDatabase", "success");
 
                         setIsCancelled(true);
                         if (pollIntervalRef.current) {
@@ -327,17 +325,17 @@ export default function TerminalProgressDialog({
                     // 任务失败
                     if (!isFailedRef.current) {
                         addLog("", "info"); // 空行分隔
-                        addLog("[FAIL] 审计任务执行失败", "error");
+                        addLog("audit:failAuditTaskFailed", "error");
                         addLog("----------------------------------", "error");
 
-                        addLog(`[STAT] 已分析文件: ${task.scanned_files}/${task.total_files}`, "info");
+                        addLog("audit:statFilesAnalyzed", "info", { scanned_files: task.scanned_files, total_files: task.total_files });
                         try {
                             const failure = JSON.parse(task.scan_config || "{}").failure;
                             if (typeof failure === "string") addLog(failure, "error");
                         } catch {
                             // Older tasks may have no structured scan configuration.
                         }
-                        addLog(`[LOGS] 可在后端容器日志中按任务 ID ${taskId} 查询`, "info");
+                        addLog("audit:logsSearchTheBackendContainerLogsForTaskId", "info", { taskId });
 
                         setIsFailed(true);
                         if (pollIntervalRef.current) {
@@ -347,7 +345,7 @@ export default function TerminalProgressDialog({
                     }
                 }
             } catch (error: unknown) {
-                const errorMessage = error instanceof Error ? error.message : "未知错误";
+                const errorMessage = error instanceof Error ? error.message : translate("common:unknownError");
                 addLog(`[ERR] ${errorMessage}`, "error");
                 // 不中断轮询，继续尝试
             }
@@ -401,9 +399,9 @@ export default function TerminalProgressDialog({
                     onInteractOutside={(e) => e.preventDefault()}
                 >
                     <VisuallyHidden.Root>
-                        <DialogPrimitive.Title>审计进度监控</DialogPrimitive.Title>
+                        <DialogPrimitive.Title>{translate("audit:auditProgress")}</DialogPrimitive.Title>
                         <DialogPrimitive.Description>
-                            实时显示代码审计任务的执行进度和详细信息
+                            {translate("audit:liveProgressAndDetailsForThisCodeAudit")}
                         </DialogPrimitive.Description>
                     </VisuallyHidden.Root>
 
@@ -453,14 +451,14 @@ export default function TerminalProgressDialog({
                         {/* Left Sidebar - Task Info */}
                         <div className="w-48 p-4 border-r border-slate-200 dark:border-[#1a2535] bg-slate-50 dark:bg-[#060810] flex flex-col gap-4">
                             <div className="space-y-1.5">
-                                <div className="text-xs font-bold text-slate-500 dark:text-[#5a6577] uppercase tracking-[0.15em]">Task ID</div>
+                                <div className="text-xs font-bold text-slate-500 dark:text-[#5a6577] uppercase tracking-[0.15em]">{translate("common:uiTaskID")}</div>
                                 <div className="text-xs font-mono text-primary truncate bg-white dark:cyber-bg-elevated p-2.5 rounded border border-slate-200 dark:border-[#1a2535]">
                                     {taskId?.slice(0, 8)}...
                                 </div>
                             </div>
 
                             <div className="space-y-1.5">
-                                <div className="text-xs font-bold text-slate-500 dark:text-[#5a6577] uppercase tracking-[0.15em]">Type</div>
+                                <div className="text-xs font-bold text-slate-500 dark:text-[#5a6577] uppercase tracking-[0.15em]">{translate("common:uiType")}</div>
                                 <div className="flex items-center gap-2 bg-white dark:cyber-bg-elevated p-2.5 rounded border border-slate-200 dark:border-[#1a2535]">
                                     {taskType === 'repository'
                                         ? <Cpu className="w-3.5 h-3.5 text-cyan-600 dark:text-[#22d3ee]" />
@@ -473,7 +471,7 @@ export default function TerminalProgressDialog({
 
                             {/* Status Badge */}
                             <div className="space-y-2">
-                                <div className="text-xs font-bold text-slate-500 dark:text-[#5a6577] uppercase tracking-[0.15em]">Status</div>
+                                <div className="text-xs font-bold text-slate-500 dark:text-[#5a6577] uppercase tracking-[0.15em]">{translate("common:uiStatus")}</div>
                                 {isCancelled ? (
                                     <Badge className="w-full justify-center cyber-badge-warning">CANCELLED</Badge>
                                 ) : isCompleted ? (
@@ -500,7 +498,7 @@ export default function TerminalProgressDialog({
                                                 {log.timestamp}
                                             </span>
                                             <span className={`${getLogColor(log.type)} flex-1 font-mono text-sm`}>
-                                                {log.message}
+                                                {log.message.startsWith("audit:") ? translate(log.message, log.values) : log.message}
                                             </span>
                                         </div>
                                     ))}
@@ -533,7 +531,7 @@ export default function TerminalProgressDialog({
                                             className="h-8 bg-transparent border-amber-500/40 text-amber-600 dark:text-[#fbbf24] hover:bg-amber-50 dark:hover:bg-[#fbbf24]/10 hover:border-amber-500/60 font-mono uppercase tracking-wider text-xs"
                                         >
                                             <AlertTriangle className="w-3 h-3 mr-1.5" />
-                                            取消任务
+                                            {translate("audit:cancelTask")}
                                         </Button>
                                     )}
 
@@ -545,7 +543,7 @@ export default function TerminalProgressDialog({
                                             className="h-8 bg-transparent border-slate-300 dark:border-[#6a7587]/40 text-slate-600 dark:text-[#a8b0c0] hover:bg-slate-100 dark:hover:bg-[#1a2030]/50 hover:border-slate-400 dark:hover:border-[#6a7587]/60 font-mono uppercase tracking-wider text-xs"
                                         >
                                             <Activity className="w-3 h-3 mr-1.5" />
-                                            查看任务详情
+                                            {translate("audit:viewTaskDetails")}
                                         </Button>
                                     )}
 
@@ -556,7 +554,7 @@ export default function TerminalProgressDialog({
                                             className="h-8 cyber-btn-primary font-mono uppercase tracking-wider text-xs"
                                         >
                                             <CheckCircle2 className="w-3 h-3 mr-1.5" />
-                                            确认
+                                            {translate("audit:confirm")}
                                         </Button>
                                     )}
                                 </div>

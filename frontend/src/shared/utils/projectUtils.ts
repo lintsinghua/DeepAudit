@@ -3,6 +3,7 @@
  * 用于统一处理项目类型判断和相关逻辑
  */
 
+import i18n from "@/i18n";
 import type { Project, ProjectSourceType } from '@/shared/types';
 import { REPOSITORY_PLATFORM_LABELS } from '@/shared/constants/projectTypes';
 
@@ -25,10 +26,10 @@ export function isZipProject(project: Project): boolean {
  */
 export function getSourceTypeLabel(sourceType: ProjectSourceType): string {
   const labels: Record<ProjectSourceType, string> = {
-    repository: '远程仓库',
-    zip: 'ZIP上传'
+    repository: i18n.t("common:remoteRepository"),
+    zip: i18n.t("common:zipUpload")
   };
-  return labels[sourceType] || '未知';
+  return labels[sourceType] || i18n.t("common:unknown");
 }
 
 /**
@@ -68,9 +69,9 @@ export function requiresZipUpload(project: Project): boolean {
  */
 export function getScanMethodDescription(project: Project): string {
   if (isRepositoryProject(project)) {
-    return `从 ${getRepositoryPlatformLabel(project.repository_type)} 仓库拉取代码`;
+    return i18n.t("projects:fetchCodeFrom", { value1: getRepositoryPlatformLabel(project.repository_type) });
   }
-  return '上传ZIP文件进行扫描';
+  return i18n.t("projects:uploadAZipFileToScan");
 }
 
 /**
@@ -80,12 +81,12 @@ export function validateProjectConfig(project: Project): { valid: boolean; error
   const errors: string[] = [];
 
   if (!project.name?.trim()) {
-    errors.push('项目名称不能为空');
+    errors.push(i18n.t("projects:enterAProjectName"));
   }
 
   if (isRepositoryProject(project)) {
     if (!project.repository_url?.trim()) {
-      errors.push('仓库地址不能为空');
+      errors.push(i18n.t("projects:enterARepositoryUrl"));
     }
   }
 

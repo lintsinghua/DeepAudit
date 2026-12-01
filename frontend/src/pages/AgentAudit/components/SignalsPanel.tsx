@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AuditSastSignal } from "@/shared/api/agentTasks";
 import { Button } from "@/components/ui/button";
@@ -9,6 +10,7 @@ const tools = ["semgrep", "bandit", "gitleaks", "osv-scanner", "joern", "codeql"
 const triageStatuses = ["confirmed", "false_positive", "duplicate", "pending"];
 
 function SignalRow({ item, focused, onFinding }: { item: AuditSastSignal; focused: boolean; onFinding: (id: string) => void }) {
+  const { t: translate } = useTranslation();
   const findingId = item.linked_finding_id;
   const linked = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
@@ -25,14 +27,15 @@ function SignalRow({ item, focused, onFinding }: { item: AuditSastSignal; focuse
       </summary>
       <div className="mt-2 space-y-2 border-t border-border pt-2">
         {item.cwe_id && <Tag>{item.cwe_id}</Tag>}
-        {item.cluster_key && <p className="break-all text-xs text-muted-foreground">信号簇 {item.cluster_key}</p>}
+        {item.cluster_key && <p className="break-all text-xs text-muted-foreground">{translate("agent:signalCluster")} {item.cluster_key}</p>}
         {item.snippet && <EvidenceCode code={item.snippet} start={item.line_start ?? 1} />}
-        {findingId && <Button size="sm" variant="outline" onClick={() => onFinding(findingId)}>查看关联发现</Button>}
+        {findingId && <Button size="sm" variant="outline" onClick={() => onFinding(findingId)}>{translate("agent:viewLinkedFinding")}</Button>}
       </div>
     </details>;
 }
 
 export function SignalsPanel({ signals, focusId, onFinding }: { signals: AuditSastSignal[]; focusId: string | null; onFinding: (id: string) => void }) {
+  const { t: translate } = useTranslation();
   const [tool, setTool] = useState(() => signals.find(s => s.id === focusId)?.tool_name ?? "");
   const [status, setStatus] = useState("");
   const [limit, setLimit] = useState(() => Math.max(50, signals.filter(s => s.tool_name === tool).findIndex(s => s.id === focusId) + 1));
@@ -48,21 +51,21 @@ export function SignalsPanel({ signals, focusId, onFinding }: { signals: AuditSa
   }, [filtered, limit]);
   return <section className="space-y-3">
     <div className="flex flex-wrap items-center gap-2">
-      <FilterSelect aria-label="信号工具" value={tool} onChange={e => { setTool(e.target.value); setLimit(50); }}>
-        <option value="">全部工具</option>
+      <FilterSelect aria-label={translate("agent:signalSource")} value={tool} onChange={e => { setTool(e.target.value); setLimit(50); }}>
+        <option value="">{translate("agent:allTools")}</option>
         {[...new Set([...tools, ...signals.map(item => item.tool_name)])].map(name => <option key={name}>{name}</option>)}
       </FilterSelect>
-      <FilterSelect aria-label="信号处置状态" value={status} onChange={e => { setStatus(e.target.value); setLimit(50); }}>
-        <option value="">全部处置状态</option>
+      <FilterSelect aria-label={translate("agent:signalTriageStatus")} value={status} onChange={e => { setStatus(e.target.value); setLimit(50); }}>
+        <option value="">{translate("agent:allTriageStatuses")}</option>
         {[...new Set([...triageStatuses, ...signals.map(item => item.triage_status)])].map(key => <option key={key} value={key}>{statusLabels[key] ?? key}</option>)}
       </FilterSelect>
-      <span className="ml-auto text-xs text-muted-foreground">{filtered.length} 条信号</span>
+      <span className="ml-auto text-xs text-muted-foreground">{filtered.length} {translate("agent:signalCountUnit")}</span>
     </div>
-    {!filtered.length && <Empty>{signals.length ? "当前筛选下没有信号" : "暂无 SAST 信号"}</Empty>}
+    {!filtered.length && <Empty>{signals.length ? translate("agent:noSignalsMatchTheseFilters") : translate("agent:noSastSignalsYet")}</Empty>}
     {Array.from(grouped, ([name, items]) => <section key={name} className="space-y-2">
       <h3 className="font-mono text-sm font-semibold">{name}</h3>
       {items.map(item => <SignalRow key={item.id} item={item} focused={item.id === focusId} onFinding={onFinding} />)}
     </section>)}
-    {filtered.length > limit && <Button variant="outline" size="sm" onClick={() => setLimit(limit + 50)}>显示更多信号</Button>}
+    {filtered.length > limit && <Button variant="outline" size="sm" onClick={() => setLimit(limit + 50)}>{translate("agent:showMoreSignals")}</Button>}
   </section>;
 }

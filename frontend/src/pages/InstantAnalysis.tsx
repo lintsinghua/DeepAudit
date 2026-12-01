@@ -3,6 +3,8 @@
  * Cyberpunk Terminal Aesthetic
  */
 
+import { uiLocale } from "@/i18n";
+import { useTranslation } from "react-i18next";
 import { useState, useRef, useEffect } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -52,6 +54,7 @@ function parseAIExplanation(aiExplanation: string) {
 }
 
 export default function InstantAnalysis() {
+  const { t: translate } = useTranslation();
   const [code, setCode] = useState("");
   const [language, setLanguage] = useState("");
   const [analyzing, setAnalyzing] = useState(false);
@@ -87,7 +90,7 @@ export default function InstantAnalysis() {
           setSelectedPromptTemplateId(res.items[0].id);
         }
       } catch (error) {
-        console.error("加载提示词模板失败:", error);
+        console.error("Could not load prompt templates:", error);
       }
     };
     loadPromptTemplates();
@@ -101,7 +104,7 @@ export default function InstantAnalysis() {
       setHistoryRecords(records);
     } catch (error) {
       console.error('Failed to load history:', error);
-      toast.error('加载历史记录失败');
+      toast.error(translate("audit:couldNotLoadHistory"));
     } finally {
       setLoadingHistory(false);
     }
@@ -117,17 +120,17 @@ export default function InstantAnalysis() {
       setSelectedHistoryId(record.id);
       setCurrentAnalysisId(record.id);
       setShowHistory(false);
-      toast.success('已加载历史分析结果');
+      toast.success(translate("audit:previousAnalysisLoaded"));
     } catch (error) {
       console.error('Failed to parse history record:', error);
-      toast.error('解析历史记录失败');
+      toast.error(translate("audit:couldNotReadAnalysisHistory"));
     }
   };
 
   // Format date
   const formatDate = (dateStr: string) => {
     const date = new Date(dateStr);
-    return date.toLocaleString('zh-CN', {
+    return date.toLocaleString(uiLocale(), {
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
@@ -146,24 +149,24 @@ export default function InstantAnalysis() {
         setSelectedHistoryId(null);
         setResult(null);
       }
-      toast.success('删除成功');
+      toast.success(translate("common:deleted"));
     } catch (error) {
       console.error('Failed to delete history:', error);
-      toast.error('删除失败');
+      toast.error(translate("common:couldNotDelete"));
     }
   };
 
   // Clear all history
   const clearAllHistory = async () => {
-    if (!confirm('确定要清空所有历史记录吗？此操作不可恢复。')) return;
+    if (!confirm(translate("audit:permanentlyClearAllAnalysisHistory"))) return;
     try {
       await api.deleteAllInstantAnalyses();
       setHistoryRecords([]);
       setSelectedHistoryId(null);
-      toast.success('已清空所有历史记录');
+      toast.success(translate("audit:analysisHistoryCleared"));
     } catch (error) {
       console.error('Failed to clear history:', error);
-      toast.error('清空失败');
+      toast.error(translate("audit:couldNotClearHistory"));
     }
   };
 
@@ -193,19 +196,19 @@ export default function InstantAnalysis() {
 
   // Example codes
   const exampleCodes = {
-    javascript: `// 示例JavaScript代码 - 包含多种问题
+    javascript: `// Sample JavaScript with multiple issues
 var userName = "admin";
-var password = "123456"; // 硬编码密码
+var password = "123456"; // Hardcoded password
 
 function validateUser(input) {
-    if (input == userName) { // 使用 == 比较
-        console.log("User validated"); // 生产代码中的console.log
+    if (input == userName) { // Loose equality comparison
+        console.log("User validated"); // Console output in production
         return true;
     }
     return false;
 }
 
-// 性能问题：循环中重复计算长度
+// Performance: repeated length checks
 function processItems(items) {
     for (var i = 0; i < items.length; i++) {
         for (var j = 0; j < items.length; j++) {
@@ -214,35 +217,35 @@ function processItems(items) {
     }
 }
 
-// 安全问题：使用eval
+// Security: dynamic evaluation
 function executeCode(userInput) {
-    eval(userInput); // 危险的eval使用
+    eval(userInput); // Unsafe eval
 }`,
-    python: `# 示例Python代码 - 包含多种问题
-import *  # 通配符导入
+    python: `# Sample Python with multiple issues
+import *  # Wildcard import
 
-password = "secret123"  # 硬编码密码
+password = "secret123"  # Hardcoded password
 
 def process_data(data):
     try:
         result = []
         for item in data:
-            print(item)  # 使用print而非logging
+            print(item)  # Print instead of logging
             result.append(item * 2)
         return result
-    except:  # 裸露的except语句
+    except:  # Bare except clause
         pass`,
-    java: `// 示例Java代码 - 包含多种问题
+    java: `// Sample Java with multiple issues
 public class Example {
-    private String password = "admin123"; // 硬编码密码
+    private String password = "admin123"; // Hardcoded password
 
     public void processData() {
-        System.out.println("Processing..."); // 使用System.out.print
+        System.out.println("Processing..."); // Console output
 
         try {
             String data = getData();
         } catch (Exception e) {
-            // 空的异常处理
+            // Empty exception handler
         }
     }
 }`
@@ -250,11 +253,11 @@ public class Example {
 
   const handleAnalyze = async () => {
     if (!code.trim()) {
-      toast.error("请输入要分析的代码");
+      toast.error(translate("audit:enterTheCodeToAnalyze"));
       return;
     }
     if (!language) {
-      toast.error("请选择编程语言");
+      toast.error(translate("audit:selectAProgrammingLanguage"));
       return;
     }
 
@@ -273,10 +276,10 @@ public class Example {
       setAnalysisTime(analysisResult.analysis_time || duration);
       setCurrentAnalysisId(analysisResult.analysis_id || null);
 
-      toast.success(`分析完成！发现 ${analysisResult.issues.length} 个问题`);
+      toast.success(translate("audit:analysisCompleteFoundIssues", { length: analysisResult.issues.length }));
     } catch (error: any) {
       console.error('Analysis failed:', error);
-      toast.error(error?.message || "分析失败，请稍后重试");
+      toast.error(error?.message || translate("audit:analysisFailedTryAgainLater"));
     } finally {
       setAnalyzing(false);
       setCode("");
@@ -312,7 +315,7 @@ public class Example {
     if (example) {
       setCode(example);
       setLanguage(lang);
-      toast.success(`已加载${lang}示例代码`);
+      toast.success(translate("audit:loadedSample", { lang }));
     }
   };
 
@@ -361,15 +364,15 @@ public class Example {
             <h4 className="font-bold text-base text-foreground mb-1 group-hover:text-primary transition-colors uppercase">{issue.title}</h4>
             <div className="flex items-center space-x-1 text-xs text-muted-foreground font-mono">
               <span className="text-primary">&gt;</span>
-              <span>LINE: {issue.line}</span>
-              {issue.column && <span>, COL: {issue.column}</span>}
+              <span>{translate("common:uiLine")} {issue.line}</span>
+              {issue.column && <span>{translate("common:uiCol")} {issue.column}</span>}
             </div>
           </div>
         </div>
         <Badge className={`${getSeverityClasses(issue.severity)} font-bold uppercase px-2 py-1 rounded text-xs`}>
-          {issue.severity === 'critical' ? '严重' :
-            issue.severity === 'high' ? '高' :
-            issue.severity === 'medium' ? '中等' : '低'}
+          {issue.severity === 'critical' ? translate("common:critical") :
+            issue.severity === 'high' ? translate("common:high") :
+            issue.severity === 'medium' ? translate("common:medium") : translate("common:low")}
         </Badge>
       </div>
 
@@ -377,7 +380,7 @@ public class Example {
         <div className="bg-muted border border-border p-3 mb-3 rounded font-mono">
           <div className="flex items-center mb-1 border-b border-border pb-1">
             <Info className="w-3 h-3 text-muted-foreground mr-1" />
-            <span className="font-bold text-muted-foreground text-xs uppercase">问题详情</span>
+            <span className="font-bold text-muted-foreground text-xs uppercase">{translate("audit:issueDetails")}</span>
           </div>
           <p className="text-foreground text-xs leading-relaxed mt-1">{issue.description}</p>
         </div>
@@ -392,7 +395,7 @@ public class Example {
               </div>
               <span className="text-emerald-600 dark:text-emerald-400 text-xs font-bold font-mono uppercase">CODE_SNIPPET</span>
             </div>
-            <span className="text-muted-foreground text-xs font-mono">LINE: {issue.line}</span>
+            <span className="text-muted-foreground text-xs font-mono">{translate("common:uiLine")} {issue.line}</span>
           </div>
           <div className="bg-slate-100 dark:bg-black/40 p-2 border border-border rounded">
             <pre className="text-xs text-emerald-700 dark:text-emerald-400 font-mono overflow-x-auto">
@@ -409,7 +412,7 @@ public class Example {
               <div className="w-5 h-5 bg-sky-500/20 border border-sky-500/40 rounded flex items-center justify-center mr-2">
                 <Lightbulb className="w-3 h-3 text-sky-600 dark:text-sky-400" />
               </div>
-              <span className="font-bold text-sky-700 dark:text-sky-300 text-sm uppercase">修复建议</span>
+              <span className="font-bold text-sky-700 dark:text-sky-300 text-sm uppercase">{translate("common:remediation")}</span>
             </div>
             <p className="text-sky-800 dark:text-sky-200/80 text-xs leading-relaxed font-mono">{issue.suggestion}</p>
           </div>
@@ -425,30 +428,30 @@ public class Example {
                   <div className="w-5 h-5 bg-violet-500/20 border border-violet-500/40 rounded flex items-center justify-center mr-2">
                     <Zap className="w-3 h-3 text-violet-600 dark:text-violet-400" />
                   </div>
-                  <span className="font-bold text-violet-700 dark:text-violet-300 text-sm uppercase">AI 解释</span>
+                  <span className="font-bold text-violet-700 dark:text-violet-300 text-sm uppercase">{translate("audit:aiExplanation")}</span>
                 </div>
                 <div className="space-y-2 text-xs font-mono">
                   {parsedExplanation.what && (
                     <div className="border-l-2 border-rose-500 pl-2">
-                      <span className="font-bold text-rose-600 dark:text-rose-400 uppercase">问题：</span>
+                      <span className="font-bold text-rose-600 dark:text-rose-400 uppercase">{translate("audit:issue")}</span>
                       <span className="text-foreground ml-1">{parsedExplanation.what}</span>
                     </div>
                   )}
                   {parsedExplanation.why && (
                     <div className="border-l-2 border-amber-500 pl-2">
-                      <span className="font-bold text-amber-600 dark:text-amber-400 uppercase">原因：</span>
+                      <span className="font-bold text-amber-600 dark:text-amber-400 uppercase">{translate("audit:cause")}</span>
                       <span className="text-foreground ml-1">{parsedExplanation.why}</span>
                     </div>
                   )}
                   {parsedExplanation.how && (
                     <div className="border-l-2 border-emerald-500 pl-2">
-                      <span className="font-bold text-emerald-600 dark:text-emerald-400 uppercase">方案：</span>
+                      <span className="font-bold text-emerald-600 dark:text-emerald-400 uppercase">{translate("audit:solution")}</span>
                       <span className="text-foreground ml-1">{parsedExplanation.how}</span>
                     </div>
                   )}
                   {parsedExplanation.learn_more && (
                     <div className="border-l-2 border-sky-500 pl-2">
-                      <span className="font-bold text-sky-600 dark:text-sky-400 uppercase">链接：</span>
+                      <span className="font-bold text-sky-600 dark:text-sky-400 uppercase">{translate("audit:link")}</span>
                       <a
                         href={parsedExplanation.learn_more}
                         target="_blank"
@@ -467,7 +470,7 @@ public class Example {
               <div className="bg-violet-500/10 border border-violet-500/30 p-3 rounded">
                 <div className="flex items-center mb-2 border-b border-violet-500/20 pb-1">
                   <Zap className="w-4 h-4 text-violet-600 dark:text-violet-400 mr-2" />
-                  <span className="font-bold text-violet-700 dark:text-violet-300 text-sm uppercase">AI 解释</span>
+                  <span className="font-bold text-violet-700 dark:text-violet-300 text-sm uppercase">{translate("audit:aiExplanation")}</span>
                 </div>
                 <p className="text-foreground text-xs leading-relaxed font-mono">{issue.ai_explanation}</p>
               </div>
@@ -488,7 +491,7 @@ public class Example {
         <div className="cyber-card p-0 relative z-10">
           <div className="cyber-card-header">
             <History className="w-5 h-5 text-primary" />
-            <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">分析历史记录</h3>
+            <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">{translate("audit:analysisHistory")}</h3>
             <div className="ml-auto flex items-center gap-2">
               {historyRecords.length > 0 && (
                 <Button
@@ -497,7 +500,7 @@ public class Example {
                   size="sm"
                   className="cyber-btn bg-rose-500/10 text-rose-400 border-rose-500/30 hover:bg-rose-500/20 h-8"
                 >
-                  清空全部
+                  {translate("audit:clearAll")}
                 </Button>
               )}
               <Button
@@ -514,13 +517,13 @@ public class Example {
             {loadingHistory ? (
               <div className="text-center py-8">
                 <div className="loading-spinner mx-auto mb-4"></div>
-                <p className="text-muted-foreground font-mono">加载中...</p>
+                <p className="text-muted-foreground font-mono">{translate("common:loading")}</p>
               </div>
             ) : historyRecords.length === 0 ? (
               <div className="empty-state">
                 <History className="empty-state-icon" />
-                <p className="empty-state-title">暂无历史记录</p>
-                <p className="empty-state-description">完成代码分析后，记录将显示在这里</p>
+                <p className="empty-state-title">{translate("audit:noHistoryYet")}</p>
+                <p className="empty-state-description">{translate("audit:completedAnalysesAppearHere")}</p>
               </div>
             ) : (
               <ScrollArea className="h-[400px]">
@@ -546,7 +549,7 @@ public class Example {
                             record.quality_score >= 60 ? 'cyber-badge-warning' :
                             'cyber-badge-danger'
                           }`}>
-                            评分: {(record.quality_score ?? 0).toFixed(1)}
+                            {translate("audit:score")} {(record.quality_score ?? 0).toFixed(1)}
                           </Badge>
                           <Button
                             variant="ghost"
@@ -562,7 +565,7 @@ public class Example {
                       <div className="flex items-center gap-4 text-xs font-mono text-muted-foreground">
                         <span className="flex items-center gap-1">
                           <AlertTriangle className="w-3 h-3" />
-                          {record.issues_count} 个问题
+                          {record.issues_count} {translate("audit:issues")}
                         </span>
                         <span className="flex items-center gap-1">
                           <Clock className="w-3 h-3" />
@@ -582,7 +585,7 @@ public class Example {
       <div className="cyber-card p-0 relative z-10">
         <div className="cyber-card-header">
           <Terminal className="w-5 h-5 text-primary" />
-          <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">代码分析</h3>
+          <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">{translate("audit:codeAnalysis")}</h3>
           <div className="ml-auto flex items-center gap-2">
             <Button
               variant="outline"
@@ -591,12 +594,12 @@ public class Example {
               className={`h-8 ${showHistory ? 'cyber-btn-primary' : 'cyber-btn-outline'}`}
             >
               <History className="w-4 h-4 mr-2" />
-              历史记录
+              {translate("audit:history")}
             </Button>
             {result && (
               <Button variant="outline" onClick={clearAnalysis} size="sm" className="cyber-btn-outline h-8">
                 <X className="w-4 h-4 mr-2" />
-                重新分析
+                {translate("audit:analyzeAgain")}
               </Button>
             )}
           </div>
@@ -606,10 +609,10 @@ public class Example {
           {/* Toolbar */}
           <div className="flex flex-col sm:flex-row gap-3">
             <div className="flex-1 space-y-1">
-              <label className="text-xs font-bold text-muted-foreground uppercase">编程语言</label>
+              <label className="text-xs font-bold text-muted-foreground uppercase">{translate("common:programmingLanguage")}</label>
               <Select value={language} onValueChange={setLanguage}>
                 <SelectTrigger className="cyber-input h-10">
-                  <SelectValue placeholder="选择编程语言" />
+                  <SelectValue placeholder={translate("audit:selectLanguage")} />
                 </SelectTrigger>
                 <SelectContent className="cyber-dialog border-border">
                   {supportedLanguages.map((lang) => (
@@ -621,18 +624,18 @@ public class Example {
               </Select>
             </div>
             <div className="flex-1 space-y-1">
-              <label className="text-xs font-bold text-muted-foreground uppercase">提示词模板</label>
+              <label className="text-xs font-bold text-muted-foreground uppercase">{translate("common:promptTemplate")}</label>
               <Select value={selectedPromptTemplateId} onValueChange={setSelectedPromptTemplateId}>
                 <SelectTrigger className="cyber-input h-10">
                   <div className="flex items-center gap-2">
                     <MessageSquare className="w-4 h-4 text-violet-400" />
-                    <SelectValue placeholder="选择提示词模板" />
+                    <SelectValue placeholder={translate("audit:selectPromptTemplate")} />
                   </div>
                 </SelectTrigger>
                 <SelectContent className="cyber-dialog border-border">
                   {promptTemplates.map((pt) => (
                     <SelectItem key={pt.id} value={pt.id}>
-                      {pt.name} {pt.is_default && '(默认)'}
+                      {pt.name} {pt.is_default && translate("audit:default")}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -646,7 +649,7 @@ public class Example {
                 className="cyber-btn-outline h-10"
               >
                 <Upload className="w-4 h-4 mr-2" />
-                上传文件
+                {translate("audit:uploadFile")}
               </Button>
             </div>
             <input
@@ -660,7 +663,7 @@ public class Example {
 
           {/* Quick Examples */}
           <div className="flex flex-wrap gap-2 items-center p-3 bg-muted border border-border rounded">
-            <span className="text-xs font-bold uppercase text-muted-foreground mr-2">示例：</span>
+            <span className="text-xs font-bold uppercase text-muted-foreground mr-2">{translate("audit:samples")}</span>
             {['javascript', 'python', 'java'].map((lang) => (
               <Button
                 key={lang}
@@ -678,17 +681,17 @@ public class Example {
           {/* Code Editor */}
           <div className="relative">
             <div className="absolute top-0 right-0 bg-muted text-muted-foreground px-2 py-1 text-xs font-mono uppercase z-10 rounded-bl border-l border-b border-border">
-              Editor
+              {translate("common:uiEditor")}
             </div>
             <Textarea
-              placeholder="// 粘贴代码或上传文件..."
+              placeholder={translate("audit:pasteCodeOrUploadAFile")}
               value={code}
               onChange={(e) => setCode(e.target.value)}
               className="min-h-[300px] font-mono text-sm cyber-bg-elevated text-emerald-400 border border-border p-4 focus:ring-0 focus:border-primary/50 placeholder:text-muted-foreground"
               disabled={analyzing}
             />
             <div className="text-xs text-muted-foreground mt-1 font-mono text-right">
-              {code.length} 字符，{code.split('\n').length} 行
+              {translate("audit:editorSize", { characters: code.length, lines: code.split('\n').length })}
             </div>
           </div>
 
@@ -701,12 +704,12 @@ public class Example {
             {analyzing ? (
               <>
                 <div className="loading-spinner w-5 h-5 mr-3"></div>
-                分析中...
+                {translate("common:analyzingProgress")}
               </>
             ) : (
               <>
                 <Zap className="w-5 h-5 mr-2" />
-                开始分析
+                {translate("audit:startAnalysis")}
               </>
             )}
           </Button>
@@ -720,7 +723,7 @@ public class Example {
           <div className="cyber-card p-0">
             <div className="cyber-card-header">
               <CheckCircle className="w-5 h-5 text-emerald-400" />
-              <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">分析结果</h3>
+              <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">{translate("common:analysisResults")}</h3>
               <div className="ml-auto flex items-center gap-2">
                 <Badge className="cyber-badge-muted">
                   <Clock className="w-3 h-3 mr-1" />
@@ -733,7 +736,7 @@ public class Example {
                   className="cyber-btn-primary h-8"
                 >
                   <Download className="w-4 h-4 mr-2" />
-                  导出报告
+                  {translate("common:exportReport")}
                 </Button>
               </div>
             </div>
@@ -747,7 +750,7 @@ public class Example {
                   <div className="stat-value text-primary mb-1">
                     {(result.quality_score ?? 0).toFixed(1)}
                   </div>
-                  <p className="stat-label mb-2">质量评分</p>
+                  <p className="stat-label mb-2">{translate("common:qualityScore")}</p>
                   <Progress value={result.quality_score ?? 0} className="h-2 bg-muted [&>div]:bg-primary" />
                 </div>
 
@@ -758,8 +761,8 @@ public class Example {
                   <div className="stat-value text-rose-400 mb-1">
                     {(result.summary?.critical_issues ?? 0) + (result.summary?.high_issues ?? 0)}
                   </div>
-                  <p className="stat-label mb-1">严重问题</p>
-                  <div className="text-xs text-rose-400 uppercase">需要立即处理</div>
+                  <p className="stat-label mb-1">{translate("audit:criticalIssueCount")}</p>
+                  <div className="text-xs text-rose-400 uppercase">{translate("audit:immediateAttentionRequired")}</div>
                 </div>
 
                 <div className="cyber-card p-4 text-center">
@@ -769,8 +772,8 @@ public class Example {
                   <div className="stat-value text-amber-400 mb-1">
                     {(result.summary?.medium_issues ?? 0) + (result.summary?.low_issues ?? 0)}
                   </div>
-                  <p className="stat-label mb-1">一般问题</p>
-                  <div className="text-xs text-amber-400 uppercase">建议优化</div>
+                  <p className="stat-label mb-1">{translate("audit:otherIssues")}</p>
+                  <div className="text-xs text-amber-400 uppercase">{translate("audit:improvementsSuggested")}</div>
                 </div>
 
                 <div className="cyber-card p-4 text-center">
@@ -780,8 +783,8 @@ public class Example {
                   <div className="stat-value text-emerald-400 mb-1">
                     {result.issues.length}
                   </div>
-                  <p className="stat-label mb-1">总问题数</p>
-                  <div className="text-xs text-emerald-400 uppercase">已全部识别</div>
+                  <p className="stat-label mb-1">{translate("audit:totalIssues")}</p>
+                  <div className="text-xs text-emerald-400 uppercase">{translate("audit:allIdentified")}</div>
                 </div>
               </div>
 
@@ -789,14 +792,14 @@ public class Example {
               <div className="bg-muted border border-border p-4 rounded-lg">
                 <h3 className="section-title text-sm mb-4 flex items-center gap-2">
                   <TrendingUp className="w-4 h-4" />
-                  详细指标
+                  {translate("audit:detailedMetrics")}
                 </h3>
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-6 font-mono">
                   {[
-                    { label: '复杂度', value: result.metrics?.complexity ?? 0 },
-                    { label: '可维护性', value: result.metrics?.maintainability ?? 0 },
-                    { label: '安全性', value: result.metrics?.security ?? 0 },
-                    { label: '性能', value: result.metrics?.performance ?? 0 },
+                    { label: translate("audit:complexity"), value: result.metrics?.complexity ?? 0 },
+                    { label: translate("common:maintainability"), value: result.metrics?.maintainability ?? 0 },
+                    { label: translate("audit:security"), value: result.metrics?.security ?? 0 },
+                    { label: translate("common:performance"), value: result.metrics?.performance ?? 0 },
                   ].map((metric) => (
                     <div key={metric.label} className="text-center">
                       <div className="text-xl font-bold text-foreground mb-1">{metric.value}</div>
@@ -813,23 +816,23 @@ public class Example {
           <div className="cyber-card p-0">
             <div className="cyber-card-header">
               <Shield className="w-5 h-5 text-amber-400" />
-              <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">发现的问题 ({result.issues.length})</h3>
+              <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">{translate("audit:issuesHeading")}{result.issues.length})</h3>
             </div>
             <div className="p-6">
               {result.issues.length > 0 ? (
                 <Tabs defaultValue="all" className="w-full">
                   <TabsList className="grid w-full grid-cols-4 bg-muted border border-border p-1 h-auto gap-1 rounded mb-6">
                     <TabsTrigger value="all" className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
-                      全部 ({result.issues.length})
+                      {translate("audit:allIssuesTab")}{result.issues.length})
                     </TabsTrigger>
                     <TabsTrigger value="critical" className="data-[state=active]:bg-rose-500 data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
-                      严重 ({result.issues.filter(i => i.severity === 'critical').length})
+                      {translate("audit:critical")}{result.issues.filter(i => i.severity === 'critical').length})
                     </TabsTrigger>
                     <TabsTrigger value="high" className="data-[state=active]:bg-orange-500 data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
-                      高 ({result.issues.filter(i => i.severity === 'high').length})
+                      {translate("audit:high")}{result.issues.filter(i => i.severity === 'high').length})
                     </TabsTrigger>
                     <TabsTrigger value="medium" className="data-[state=active]:bg-amber-500 data-[state=active]:text-background font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
-                      中等 ({result.issues.filter(i => i.severity === 'medium').length})
+                      {translate("audit:medium")}{result.issues.filter(i => i.severity === 'medium').length})
                     </TabsTrigger>
                   </TabsList>
 
@@ -845,9 +848,9 @@ public class Example {
                         <div className="cyber-card p-12 text-center border-dashed">
                           <CheckCircle className="w-16 h-16 text-emerald-400 mx-auto mb-4" />
                           <h3 className="text-lg font-bold text-foreground uppercase mb-2">
-                            没有发现{severity === 'critical' ? '严重' : severity === 'high' ? '高优先级' : '中等优先级'}问题
+                            {translate(severity === "critical" ? "audit:noCriticalFindings" : severity === "high" ? "audit:noHighPriorityFindings" : "audit:noMediumPriorityFindings")}
                           </h3>
-                          <p className="text-muted-foreground font-mono">代码在此级别的检查中表现良好</p>
+                          <p className="text-muted-foreground font-mono">{translate("audit:theCodePassedChecksAtThisLevel")}</p>
                         </div>
                       )}
                     </TabsContent>
@@ -856,11 +859,11 @@ public class Example {
               ) : (
                 <div className="cyber-card p-16 text-center border-dashed">
                   <CheckCircle className="w-16 h-16 text-emerald-600 dark:text-emerald-400 mx-auto mb-4" />
-                  <h3 className="text-xl font-bold text-emerald-700 dark:text-emerald-300 mb-2 uppercase">代码质量优秀！</h3>
-                  <p className="text-emerald-600 dark:text-emerald-400/80 mb-4 font-mono">恭喜！没有发现任何问题</p>
+                  <h3 className="text-xl font-bold text-emerald-700 dark:text-emerald-300 mb-2 uppercase">{translate("audit:excellentCodeQuality")}</h3>
+                  <p className="text-emerald-600 dark:text-emerald-400/80 mb-4 font-mono">{translate("audit:noIssuesFound")}</p>
                   <div className="bg-emerald-500/10 border border-emerald-500/30 p-4 max-w-md mx-auto rounded">
                     <p className="text-emerald-700 dark:text-emerald-300/80 text-sm font-mono">
-                      您的代码通过了所有质量检查，包括安全性、性能、可维护性等各个方面的评估。
+                      {translate("audit:theCodePassedAllQualityChecksIncludingSecurityPerformance")}
                     </p>
                   </div>
                 </div>
@@ -877,13 +880,13 @@ public class Example {
             <div className="w-20 h-20 bg-primary/20 border border-primary/40 rounded-lg flex items-center justify-center mx-auto mb-6">
               <div className="loading-spinner w-12 h-12"></div>
             </div>
-            <h3 className="text-2xl font-bold text-foreground uppercase mb-3">AI正在分析您的代码</h3>
-            <p className="text-muted-foreground mb-6 font-mono">请稍候，这通常需要至少30秒钟...</p>
-            <p className="text-muted-foreground text-sm mb-6 font-mono">分析时长取决于您的网络环境、代码长度以及使用的模型等因素</p>
+            <h3 className="text-2xl font-bold text-foreground uppercase mb-3">{translate("audit:aiIsAnalyzingYourCode")}</h3>
+            <p className="text-muted-foreground mb-6 font-mono">{translate("audit:thisUsuallyTakesAtLeast30Seconds")}</p>
+            <p className="text-muted-foreground text-sm mb-6 font-mono">{translate("audit:durationDependsOnTheNetworkCodeLengthAndModel")}</p>
             <div className="bg-primary/10 border border-primary/30 p-4 max-w-md mx-auto rounded">
               <p className="text-primary text-sm font-mono">
-                正在进行安全检测、性能分析、代码风格检查等多维度评估<br />
-                请勿离开页面！
+                {translate("audit:checkingSecurityPerformanceAndCodeStyle")}<br />
+                {translate("audit:keepThisPageOpen")}
               </p>
             </div>
           </div>

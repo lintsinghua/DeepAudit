@@ -3,6 +3,8 @@
  * 支持搜索功能的分支选择器，解决分支过多时无法选择的问题
  */
 
+import { useTranslation } from "react-i18next";
+import i18n from "@/i18n";
 import * as React from "react";
 import { Check, ChevronsUpDown, GitBranch, Search } from "lucide-react";
 import { cn } from "@/shared/utils/utils";
@@ -26,10 +28,11 @@ export function BranchSelector({
   value,
   onChange,
   branches,
-  placeholder = "选择分支",
+  placeholder = i18n.t("common:selectBranch"),
   disabled = false,
   className,
 }: BranchSelectorProps) {
+  const { t: translate } = useTranslation();
   const [open, setOpen] = React.useState(false);
   const [searchQuery, setSearchQuery] = React.useState("");
   const listRef = React.useRef<HTMLDivElement>(null);
@@ -81,7 +84,7 @@ export function BranchSelector({
         <div className="flex items-center border-b px-3">
           <Search className="mr-2 h-4 w-4 shrink-0 opacity-50" />
           <input
-            placeholder="搜索分支..."
+            placeholder={translate("projects:searchBranches")}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="flex h-10 w-full rounded-md bg-transparent py-3 text-sm outline-none ring-0 border-none focus:outline-none focus:ring-0 placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50 font-mono"
@@ -95,7 +98,7 @@ export function BranchSelector({
         >
           {filteredBranches.length === 0 ? (
             <div className="py-6 text-center text-sm font-mono text-muted-foreground">
-              未找到匹配的分支
+              {translate("projects:noMatchingBranches")}
             </div>
           ) : (
             <div className="p-1">
@@ -130,9 +133,9 @@ export function BranchSelector({
         {/* 底部统计 */}
         {branches.length > 0 && (
           <div className="border-t px-3 py-2 text-xs text-muted-foreground font-mono">
-            共 {branches.length} 个分支
+            {translate("common:total")} {branches.length} {translate("projects:branches")}
             {searchQuery && filteredBranches.length !== branches.length && (
-              <span>，匹配 {filteredBranches.length} 个</span>
+              <span>{translate("projects:matching")} {filteredBranches.length} {translate("common:items")}</span>
             )}
           </div>
         )}

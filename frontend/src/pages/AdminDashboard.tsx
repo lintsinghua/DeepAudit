@@ -3,12 +3,14 @@
  * Cyberpunk Terminal Aesthetic
  */
 
+import { useTranslation } from "react-i18next";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { DatabaseManager } from "@/components/database/DatabaseManager";
 import { SystemConfig } from "@/components/system/SystemConfig";
 import { Settings, Database, Terminal } from "lucide-react";
 
 export default function AdminDashboard() {
+  const { t: translate } = useTranslation();
   return (
     <div className="space-y-6 p-6 cyber-bg-elevated min-h-screen font-mono relative">
       {/* Grid background */}
@@ -19,7 +21,7 @@ export default function AdminDashboard() {
         <div className="cyber-card p-0">
           <div className="cyber-card-header">
             <Terminal className="w-5 h-5 text-primary" />
-            <h1 className="text-lg font-bold uppercase tracking-wider text-foreground">系统管理</h1>
+            <h1 className="text-lg font-bold uppercase tracking-wider text-foreground">{translate("common:systemSettings")}</h1>
           </div>
         </div>
       </div>
@@ -32,14 +34,14 @@ export default function AdminDashboard() {
             className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-3 text-muted-foreground transition-all rounded text-sm flex items-center gap-2"
           >
             <Settings className="w-4 h-4" />
-            系统配置
+            {translate("system:systemSettings")}
           </TabsTrigger>
           <TabsTrigger
             value="data"
             className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-3 text-muted-foreground transition-all rounded text-sm flex items-center gap-2"
           >
             <Database className="w-4 h-4" />
-            数据管理
+            {translate("system:dataManagementTab")}
           </TabsTrigger>
         </TabsList>
 

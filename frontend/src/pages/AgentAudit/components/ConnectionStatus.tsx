@@ -3,6 +3,7 @@
  * Shows real-time connection state with reconnection progress
  */
 
+import { useTranslation } from "react-i18next";
 import { Wifi, WifiOff, RefreshCw, AlertCircle } from 'lucide-react';
 import { cn } from '@/shared/utils/utils';
 import type { ConnectionState } from '../hooks';
@@ -16,40 +17,40 @@ interface ConnectionStatusProps {
 
 const STATUS_CONFIG: Record<ConnectionState, {
   icon: typeof Wifi;
-  label: string;
+  labelKey: string;
   color: string;
   bgColor: string;
   animate?: boolean;
 }> = {
   disconnected: {
     icon: WifiOff,
-    label: 'Disconnected',
+    labelKey: "common:uiDisconnected",
     color: 'text-muted-foreground',
     bgColor: 'bg-muted/30',
   },
   connecting: {
     icon: RefreshCw,
-    label: 'Connecting',
+    labelKey: "common:uiConnecting",
     color: 'text-yellow-400',
     bgColor: 'bg-yellow-400/10',
     animate: true,
   },
   connected: {
     icon: Wifi,
-    label: 'Live',
+    labelKey: "common:uiLive",
     color: 'text-green-400',
     bgColor: 'bg-green-400/10',
   },
   reconnecting: {
     icon: RefreshCw,
-    label: 'Reconnecting',
+    labelKey: "common:uiReconnecting",
     color: 'text-yellow-400',
     bgColor: 'bg-yellow-400/10',
     animate: true,
   },
   failed: {
     icon: AlertCircle,
-    label: 'Connection Failed',
+    labelKey: "common:uiConnectionFailed",
     color: 'text-red-400',
     bgColor: 'bg-red-400/10',
   },
@@ -61,6 +62,7 @@ export function ConnectionStatus({
   maxReconnectAttempts = 5,
   className,
 }: ConnectionStatusProps) {
+  const { t } = useTranslation();
   const config = STATUS_CONFIG[state];
   const Icon = config.icon;
 
@@ -75,7 +77,7 @@ export function ConnectionStatus({
           'w-3 h-3',
           config.animate && 'animate-spin'
         )} />
-        <span>{config.label}</span>
+        <span>{t(config.labelKey)}</span>
         {state === 'reconnecting' && reconnectAttempts > 0 && (
           <span className="opacity-70">
             ({reconnectAttempts}/{maxReconnectAttempts})

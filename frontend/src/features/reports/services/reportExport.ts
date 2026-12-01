@@ -1,3 +1,4 @@
+import i18n from "@/i18n";
 import type { AuditTask, AuditIssue, CodeAnalysisResult } from "@/shared/types";
 import { api } from "@/shared/config/database";
 
@@ -11,7 +12,7 @@ export async function exportToJSON(task: AuditTask, issues: AuditIssue[]) {
         },
         task: {
             id: task.id,
-            projectName: task.project?.name || "未知项目",
+            projectName: task.project?.name || i18n.t("common:unknownProject"),
             taskType: task.task_type,
             status: task.status,
             branchName: task.branch_name,
@@ -63,7 +64,7 @@ export async function exportToPDF(task: AuditTask, _issues: AuditIssue[]) {
         downloadBlob(blob, `audit-report-${task.id.slice(0, 8)}-${Date.now()}.pdf`);
     } catch (error) {
         console.error('Failed to export PDF:', error);
-        throw new Error('PDF 导出失败，请稍后重试');
+        throw new Error(i18n.t("audit:couldNotExportPdfTryAgainLater"));
     }
 }
 
@@ -74,7 +75,7 @@ export async function exportInstantToPDF(analysisId: string, language: string) {
         downloadBlob(blob, `instant-analysis-${language}-${Date.now()}.pdf`);
     } catch (error) {
         console.error('Failed to export instant PDF:', error);
-        throw new Error('PDF 导出失败，请稍后重试');
+        throw new Error(i18n.t("audit:couldNotExportPdfTryAgainLater"));
     }
 }
 

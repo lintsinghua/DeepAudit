@@ -1,3 +1,4 @@
+import i18n from "@/i18n";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   getAgentBlackboard, getAgentEvents, getAgentFindings, getAgentSignals, getAgentSlices,
@@ -33,7 +34,7 @@ function useResource<T>(load: (signal: AbortSignal) => Promise<T>, enabled: bool
           const data = await load(controller.signal);
           if (!controller.signal.aborted) setResult({ data, error: null });
         } catch (error) {
-          if (!controller.signal.aborted) setResult(last => ({ ...last, error: error instanceof Error ? error.message : "请求失败" }));
+          if (!controller.signal.aborted) setResult(last => ({ ...last, error: error instanceof Error ? error.message : i18n.t("agent:requestFailed") }));
         }
       } while (!controller.signal.aborted && queued);
       busy = false;
@@ -101,7 +102,7 @@ function useTrace(taskId: string, mode: TraceMode, onChanges: (types: Set<string
         received = cursor.current;
         if (collectChanges) for (const event of page) changes.add(event.event_type);
         if (page.length < 500) return;
-        if (cursor.current <= after) throw new Error("执行记录的分页游标未前进");
+        if (cursor.current <= after) throw new Error(i18n.t("agent:theExecutionTraceCursorDidNotAdvance"));
       }
     }
 
@@ -149,7 +150,7 @@ function useTrace(taskId: string, mode: TraceMode, onChanges: (types: Set<string
         }
       } catch (err) {
         if (controller.signal.aborted) return;
-        setError(err instanceof Error ? err.message : "执行记录加载失败");
+        setError(err instanceof Error ? err.message : i18n.t("agent:couldNotLoadExecutionTrace"));
       }
       if (controller.signal.aborted) return;
       clearTimeout(renderTimer);

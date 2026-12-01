@@ -5,6 +5,7 @@
 
 import base64
 import hashlib
+import json
 from typing import Optional
 from cryptography.fernet import Fernet
 from app.core.config import settings
@@ -115,3 +116,35 @@ def without_embedding_key(other_config: dict) -> dict:
     if not isinstance(embedding, dict) or "api_key" not in embedding:
         return other_config
     return {**other_config, "embedding_config": {k: v for k, v in embedding.items() if k != "api_key"}}
+
+
+# 需要加密的敏感字段列表
+SENSITIVE_LLM_FIELDS = [
+    'llmApiKey', 'geminiApiKey', 'openaiApiKey', 'claudeApiKey',
+    'qwenApiKey', 'deepseekApiKey', 'zhipuApiKey', 'moonshotApiKey',
+    'baiduApiKey', 'minimaxApiKey', 'doubaoApiKey', 'openrouterApiKey',
+    'siliconflowApiKey', 'xaiApiKey', 'mistralApiKey', 'groqApiKey',
+    'togetherApiKey', 'fireworksApiKey', 'azureApiKey', 'llmCustomHeaders'
+]
+SENSITIVE_OTHER_FIELDS = ['githubToken', 'gitlabToken', 'giteaToken']
+
+
+def encrypt_config(config: dict, sensitive_fields: list) -> dict:
+    """加密配置中的敏感字段"""
+    encrypted = config.copy()
+    for field in sensitive_fields:
+        if field in encrypted and encrypted[field]:
+            value = encrypted[field]
+            if field == "llmCustomHeaders" and isinstance(value, dict):
+                value = json.dumps(value, ensure_ascii=False)
+            encrypted[field] = encrypt_sensitive_data(value)
+    return encrypted
+
+
+def decrypt_config(config: dict, sensitive_fields: list) -> dict:
+    """解密配置中的敏感字段"""
+    decrypted = config.copy()
+    for field in sensitive_fields:
+        if field in decrypted and decrypted[field]:
+            decrypted[field] = decrypt_sensitive_data(decrypted[field])
+    return decrypted

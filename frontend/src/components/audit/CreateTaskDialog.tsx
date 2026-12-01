@@ -3,6 +3,8 @@
  * Cyberpunk Terminal Aesthetic
  */
 
+import { uiLocale } from "@/i18n";
+import { useTranslation } from "react-i18next";
 import { useState, useEffect, useMemo, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import {
@@ -40,19 +42,20 @@ import {
   Globe,
   Shield,
   Loader2,
-  Zap,
+  FileCode2,
   Bot,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/shared/config/database";
 import { getRuleSets, type AuditRuleSet } from "@/shared/api/rules";
 import { getPromptTemplates, type PromptTemplate } from "@/shared/api/prompts";
-import { createAgentTask } from "@/shared/api/agentTasks";
+import { createAgentTask, type EngineMode } from "@/shared/api/agentTasks";
 
 import { useProjects } from "./hooks/useTaskForm";
 import { useZipFile, formatFileSize } from "./hooks/useZipFile";
 import FileSelectionDialog from "./FileSelectionDialog";
 import AgentModeSelector, { type AuditMode } from "@/components/agent/AgentModeSelector";
+import { AgentEngineOptions, AgentMetadataFields } from "@/components/agent/AgentEngineOptions";
 
 import { runRepositoryAudit } from "@/features/projects/services/repoScan";
 import {
@@ -86,6 +89,7 @@ export default function CreateTaskDialog({
   onFastScanStarted,
   preselectedProjectId,
 }: CreateTaskDialogProps) {
+  const { t: translate } = useTranslation();
   const navigate = useNavigate();
   const [selectedProjectId, setSelectedProjectId] = useState<string>("");
   const [searchTerm, setSearchTerm] = useState("");
@@ -100,6 +104,13 @@ export default function CreateTaskDialog({
   const [uploading, setUploading] = useState(false);
 
   const [auditMode, setAuditMode] = useState<AuditMode>("agent");
+  const [engineMode, setEngineMode] = useState<EngineMode>("standard");
+  const [maxConcurrency, setMaxConcurrency] = useState("6");
+  const [tokenBudget, setTokenBudget] = useState("0");
+  const [timeoutSeconds, setTimeoutSeconds] = useState("0");
+  const [taskName, setTaskName] = useState("");
+  const [taskDescription, setTaskDescription] = useState("");
+  const [targetVulnerabilities, setTargetVulnerabilities] = useState("");
 
   const [ruleSets, setRuleSets] = useState<AuditRuleSet[]>([]);
   const [promptTemplates, setPromptTemplates] = useState<PromptTemplate[]>([]);
@@ -122,15 +133,15 @@ export default function CreateTaskDialog({
       try {
         const result = await api.getProjectBranches(project.id);
         if (result.error) {
-          toast.error(`加载分支失败: ${result.error}`);
+          toast.error(translate("audit:couldNotLoadBranches", { error: result.error }));
         }
         setBranches(result.branches);
         if (result.default_branch) {
           setBranch(result.default_branch);
         }
       } catch (error) {
-        const msg = error instanceof Error ? error.message : "未知错误";
-        toast.error(`加载分支失败: ${msg}`);
+        const msg = error instanceof Error ? error.message : translate("common:unknownError");
+        toast.error(translate("audit:branchLoadError", { msg }));
         setBranches([project.default_branch || "main"]);
       } finally {
         setLoadingBranches(false);
@@ -172,7 +183,7 @@ export default function CreateTaskDialog({
           setSelectedPromptTemplateId(promptsRes.items[0].id);
         }
       } catch (error) {
-        console.error("加载规则集和提示词失败:", error);
+        console.error("Could not load rule sets and prompts:", error);
       }
     };
     loadRulesAndPrompts();
@@ -186,6 +197,13 @@ export default function CreateTaskDialog({
       }
       setSearchTerm("");
       setShowAdvanced(false);
+      setEngineMode("standard");
+      setMaxConcurrency("6");
+      setTokenBudget("0");
+      setTimeoutSeconds("0");
+      setTaskName("");
+      setTaskDescription("");
+      setTargetVulnerabilities("");
       const defaultRuleSet = ruleSets.find(r => r.is_default);
       setSelectedRuleSetId(defaultRuleSet?.id || ruleSets[0]?.id || "");
       const defaultPrompt = promptTemplates.find(p => p.is_default);
@@ -198,14 +216,14 @@ export default function CreateTaskDialog({
   useEffect(() => {
     if (excludePatternsRef.current !== excludePatterns && selectedFiles) {
       setSelectedFiles(undefined);
-      toast.info("排除模式已更改，请重新选择文件");
+      toast.info(translate("audit:exclusionPatternsChangedSelectTheFilesAgain"));
     }
     excludePatternsRef.current = excludePatterns;
   }, [excludePatterns]);
 
   const handleStartScan = async () => {
     if (!selectedProject) {
-      toast.error("请选择项目");
+      toast.error(translate("audit:selectAProject"));
       return;
     }
 
@@ -214,18 +232,38 @@ export default function CreateTaskDialog({
       let taskId: string;
 
       if (auditMode === "agent") {
+        if (isZipProject(selectedProject) && !zipState.useStoredZip && zipState.zipFile) {
+          await api.uploadProjectZip(selectedProject.id, zipState.zipFile);
+          zipState.switchToStored();
+        }
+        const vulnerabilities = [
+          ...new Set(
+            targetVulnerabilities
+              .split(/\r?\n/)
+              .map((item) => item.trim())
+              .filter(Boolean)
+          ),
+        ];
+        const parsedConcurrency = Math.min(16, Math.max(1, Number(maxConcurrency) || 6));
+        const parsedBudget = Math.max(0, Number(tokenBudget) || 0);
+        const parsedTimeout = Math.min(86400, Math.max(0, Number(timeoutSeconds) || 0));
         const agentTask = await createAgentTask({
           project_id: selectedProject.id,
-          name: `Agent审计-${selectedProject.name}`,
+          name: taskName.trim() || translate("agent:whiteBoxAudit", { name: selectedProject.name }),
+          description: taskDescription.trim() || undefined,
+          engine_mode: engineMode,
+          max_concurrency: parsedConcurrency,
+          token_budget: parsedBudget,
+          timeout_seconds: parsedTimeout,
           branch_name: isRepositoryProject(selectedProject) ? branch : undefined,
           exclude_patterns: excludePatterns,
           target_files: selectedFiles,
-          verification_level: "sandbox",
+          target_vulnerabilities: vulnerabilities.length ? vulnerabilities : undefined,
         });
 
         onOpenChange(false);
         onTaskCreated();
-        toast.success("Agent 审计任务已创建");
+        toast.success(translate("audit:agentAuditTaskCreated"));
         navigate(`/agent-audit/${agentTask.id}`);
 
         setSelectedProjectId("");
@@ -254,12 +292,12 @@ export default function CreateTaskDialog({
             promptTemplateId: selectedPromptTemplateId || undefined,
           });
         } else {
-          toast.error("请上传 ZIP 文件");
+          toast.error(translate("audit:uploadAZipFile"));
           return;
         }
       } else {
         if (!selectedProject.repository_url) {
-          toast.error("仓库地址为空");
+          toast.error(translate("audit:repositoryUrlIsEmpty"));
           return;
         }
         taskId = await runRepositoryAudit({
@@ -279,14 +317,14 @@ export default function CreateTaskDialog({
       if (onFastScanStarted) {
         onFastScanStarted(taskId);
       }
-      toast.success("扫描任务已启动");
+      toast.success(translate("audit:scanStarted"));
 
       setSelectedProjectId("");
       setSelectedFiles(undefined);
       setExcludePatterns(DEFAULT_EXCLUDES);
     } catch (error) {
-      const msg = error instanceof Error ? error.message : "未知错误";
-      toast.error(`启动失败: ${msg}`);
+      const msg = error instanceof Error ? error.message : translate("common:unknownError");
+      toast.error(translate("audit:couldNotStart", { msg }));
     } finally {
       setCreating(false);
     }
@@ -306,7 +344,7 @@ export default function CreateTaskDialog({
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="!w-[min(90vw,520px)] !max-w-none max-h-[85vh] flex flex-col p-0 gap-0 cyber-dialog border border-border rounded-lg">
+        <DialogContent className="!w-[min(94vw,38rem)] !max-w-none max-h-[88dvh] flex flex-col p-0 gap-0 cyber-dialog border border-border rounded-lg">
           {/* Header */}
           <DialogHeader className="px-5 py-4 border-b border-border flex-shrink-0 bg-muted">
             <DialogTitle className="flex items-center gap-3 font-mono text-foreground">
@@ -314,9 +352,9 @@ export default function CreateTaskDialog({
                 <Shield className="w-5 h-5 text-primary" />
               </div>
               <div>
-                <span className="text-base font-bold uppercase tracking-wider">开始代码审计</span>
+                <span className="text-base font-bold uppercase tracking-wider">{translate("audit:startCodeAudit")}</span>
                 <p className="text-xs text-muted-foreground font-normal mt-0.5">
-                  Code Security Analysis
+                  {translate("common:uiCodeSecurityAnalysis")}
                 </p>
               </div>
             </DialogTitle>
@@ -327,10 +365,10 @@ export default function CreateTaskDialog({
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-sm font-mono font-bold uppercase text-muted-foreground">
-                  选择项目
+                  {translate("common:selectProject")}
                 </span>
                 <Badge className="cyber-badge-muted font-mono text-xs">
-                  {filteredProjects.length} 个
+                  {filteredProjects.length} {translate("common:items")}
                 </Badge>
               </div>
 
@@ -338,7 +376,7 @@ export default function CreateTaskDialog({
               <div className="relative">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
                 <Input
-                  placeholder="搜索项目..."
+                  placeholder={translate("common:searchProjects")}
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
                   className="!pl-9 h-10 cyber-input"
@@ -355,7 +393,7 @@ export default function CreateTaskDialog({
                   <div className="flex flex-col items-center justify-center h-full text-muted-foreground font-mono">
                     <Package className="w-8 h-8 mb-2 opacity-50" />
                     <span className="text-sm">
-                      {searchTerm ? "未找到" : "暂无项目"}
+                      {searchTerm ? translate("audit:noMatches") : translate("common:noProjectsYet")}
                     </span>
                   </div>
                 ) : (
@@ -386,26 +424,26 @@ export default function CreateTaskDialog({
             {selectedProject && (
               <div className="space-y-4">
                 <span className="text-sm font-mono font-bold uppercase text-muted-foreground">
-                  配置
+                  {translate("audit:configuration")}
                 </span>
 
                 {isRepositoryProject(selectedProject) ? (
                   <div className="flex items-center gap-3 p-3 border border-border rounded bg-blue-50 dark:bg-blue-950/20">
                     <GitBranch className="w-5 h-5 text-blue-600 dark:text-blue-400" />
                     <span className="font-mono text-base text-muted-foreground w-12">
-                      分支
+                      {translate("common:branch")}
                     </span>
                     {loadingBranches ? (
                       <div className="flex items-center gap-2 flex-1">
                         <Loader2 className="w-4 h-4 animate-spin text-blue-600 dark:text-blue-400" />
-                        <span className="text-sm text-blue-600 dark:text-blue-400 font-mono">加载中...</span>
+                        <span className="text-sm text-blue-600 dark:text-blue-400 font-mono">{translate("common:loading")}</span>
                       </div>
                     ) : (
                       <BranchSelector
                         value={branch}
                         onChange={setBranch}
                         branches={branches}
-                        placeholder="选择分支"
+                        placeholder={translate("common:selectBranch")}
                         className="flex-1"
                       />
                     )}
@@ -418,11 +456,11 @@ export default function CreateTaskDialog({
                       setUploading(true);
                       try {
                         await api.uploadProjectZip(selectedProject.id, zipState.zipFile);
-                        toast.success("文件上传成功");
+                        toast.success(translate("audit:fileUploaded"));
                         zipState.switchToStored();
                         loadProjects();
                       } catch (error) {
-                        const msg = error instanceof Error ? error.message : "上传失败";
+                        const msg = error instanceof Error ? error.message : translate("common:uploadFailed");
                         toast.error(msg);
                       } finally {
                         setUploading(false);
@@ -432,39 +470,54 @@ export default function CreateTaskDialog({
                   />
                 )}
 
+                {/* Agent 引擎与预算配置 - 与 Agent 审计页新建弹窗保持一致 */}
+                {auditMode === "agent" && (
+                  <AgentEngineOptions
+                    engine={engineMode}
+                    onEngineChange={setEngineMode}
+                    concurrency={maxConcurrency}
+                    onConcurrencyChange={setMaxConcurrency}
+                    budget={tokenBudget}
+                    onBudgetChange={setTokenBudget}
+                    timeout={timeoutSeconds}
+                    onTimeoutChange={setTimeoutSeconds}
+                    disabled={creating}
+                  />
+                )}
+
                 {/* 规则集和提示词选择 - 仅快速扫描模式显示 */}
                 {auditMode !== "agent" && (
                   <div className="p-3 border border-border rounded bg-violet-50 dark:bg-violet-950/20 space-y-3">
                     <div className="flex items-center gap-2 mb-2">
-                      <Zap className="w-4 h-4 text-violet-600 dark:text-violet-400" />
-                      <span className="font-mono text-sm font-bold text-violet-700 dark:text-violet-300 uppercase">审计配置</span>
+                      <FileCode2 className="w-4 h-4 text-violet-600 dark:text-violet-400" />
+                      <span className="font-mono text-sm font-bold text-violet-700 dark:text-violet-300 uppercase">{translate("audit:auditSettings")}</span>
                     </div>
                     <div className="grid grid-cols-2 gap-3">
                       <div>
-                        <label className="block text-xs font-mono font-bold text-muted-foreground mb-1 uppercase">规则集</label>
+                        <label className="block text-xs font-mono font-bold text-muted-foreground mb-1 uppercase">{translate("audit:ruleSet")}</label>
                         <Select value={selectedRuleSetId} onValueChange={setSelectedRuleSetId}>
                           <SelectTrigger className="h-9 cyber-input text-xs">
-                            <SelectValue placeholder="选择规则集" />
+                            <SelectValue placeholder={translate("audit:selectRuleSet")} />
                           </SelectTrigger>
                           <SelectContent className="cyber-dialog border-border">
                             {ruleSets.map((rs) => (
                               <SelectItem key={rs.id} value={rs.id} className="font-mono text-xs">
-                                {rs.name} {rs.is_default && '(默认)'} ({rs.enabled_rules_count})
+                                {rs.name} {rs.is_default && translate("audit:default")} ({rs.enabled_rules_count})
                               </SelectItem>
                             ))}
                           </SelectContent>
                         </Select>
                       </div>
                       <div>
-                        <label className="block text-xs font-mono font-bold text-muted-foreground mb-1 uppercase">提示词模板</label>
+                        <label className="block text-xs font-mono font-bold text-muted-foreground mb-1 uppercase">{translate("common:promptTemplate")}</label>
                         <Select value={selectedPromptTemplateId} onValueChange={setSelectedPromptTemplateId}>
                           <SelectTrigger className="h-9 cyber-input text-xs">
-                            <SelectValue placeholder="选择提示词模板" />
+                            <SelectValue placeholder={translate("audit:selectPromptTemplate")} />
                           </SelectTrigger>
                           <SelectContent className="cyber-dialog border-border">
                             {promptTemplates.map((pt) => (
                               <SelectItem key={pt.id} value={pt.id} className="font-mono text-xs">
-                                {pt.name} {pt.is_default && '(默认)'}
+                                {pt.name} {pt.is_default && translate("audit:default")}
                               </SelectItem>
                             ))}
                           </SelectContent>
@@ -481,21 +534,35 @@ export default function CreateTaskDialog({
                       className={`w-4 h-4 transition-transform ${showAdvanced ? "rotate-90" : ""}`}
                     />
                     <Settings2 className="w-4 h-4" />
-                    <span className="uppercase font-bold">高级选项</span>
+                    <span className="uppercase font-bold">{translate("audit:advancedOptions")}</span>
                   </CollapsibleTrigger>
                   <CollapsibleContent className="mt-3 space-y-3">
+                    {auditMode === "agent" && (
+                      <div className="p-3 border border-dashed border-border rounded bg-muted/50">
+                        <AgentMetadataFields
+                          name={taskName}
+                          onNameChange={setTaskName}
+                          defaultNamePlaceholder={selectedProject ? translate("agent:whiteBoxAudit", { name: selectedProject.name }) : ""}
+                          description={taskDescription}
+                          onDescriptionChange={setTaskDescription}
+                          targets={targetVulnerabilities}
+                          onTargetsChange={setTargetVulnerabilities}
+                          disabled={creating}
+                        />
+                      </div>
+                    )}
                     {/* 排除模式 */}
                     <div className="p-3 border border-dashed border-border rounded bg-muted/50 space-y-3">
                       <div className="flex items-center justify-between">
                         <span className="font-mono text-xs uppercase font-bold text-muted-foreground">
-                          排除模式
+                          {translate("audit:exclusionPatterns")}
                         </span>
                         <button
                           type="button"
                           onClick={() => setExcludePatterns(DEFAULT_EXCLUDES)}
                           className="text-xs font-mono text-primary hover:text-primary/80"
                         >
-                          重置为默认
+                          {translate("audit:restoreDefaults")}
                         </button>
                       </div>
 
@@ -514,12 +581,12 @@ export default function CreateTaskDialog({
                           </Badge>
                         ))}
                         {excludePatterns.length === 0 && (
-                          <span className="text-xs text-muted-foreground font-mono">无排除模式</span>
+                          <span className="text-xs text-muted-foreground font-mono">{translate("audit:noExclusionPatterns")}</span>
                         )}
                       </div>
 
                       <div className="flex flex-wrap gap-1">
-                        <span className="text-xs text-muted-foreground font-mono mr-1">快捷添加:</span>
+                        <span className="text-xs text-muted-foreground font-mono mr-1">{translate("audit:quickAdd")}</span>
                         {[".test.", ".spec.", ".min.", "coverage/", "docs/", ".md"].map((pattern) => (
                           <button
                             key={pattern}
@@ -538,7 +605,7 @@ export default function CreateTaskDialog({
                       </div>
 
                       <Input
-                        placeholder="添加自定义排除模式，回车确认"
+                        placeholder={translate("audit:enterACustomExclusionPatternAndPressEnter")}
                         className="h-8 cyber-input text-sm"
                         onKeyDown={(e) => {
                           if (e.key === "Enter" && e.currentTarget.value) {
@@ -564,12 +631,12 @@ export default function CreateTaskDialog({
                         <div className="flex items-center justify-between p-3 border border-dashed border-border rounded bg-muted/50">
                           <div>
                             <p className="font-mono text-xs uppercase font-bold text-muted-foreground">
-                              扫描范围
+                              {translate("audit:scanScope")}
                             </p>
                             <p className="text-sm font-bold text-foreground mt-1">
                               {selectedFiles
-                                ? `已选 ${selectedFiles.length} 个文件`
-                                : "全部文件"}
+                                ? translate("audit:filesSelected", { length: selectedFiles.length })
+                                : translate("audit:allFiles")}
                             </p>
                           </div>
                           <div className="flex gap-2">
@@ -580,7 +647,7 @@ export default function CreateTaskDialog({
                                 onClick={() => setSelectedFiles(undefined)}
                                 className="h-8 text-xs text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-900/30 hover:text-rose-700 dark:hover:text-rose-300"
                               >
-                                重置
+                                {translate("common:reset")}
                               </Button>
                             )}
                             <Button
@@ -591,7 +658,7 @@ export default function CreateTaskDialog({
                               className="h-8 text-xs cyber-btn-outline font-mono font-bold disabled:opacity-50"
                             >
                               <FolderOpen className="w-3 h-3 mr-1" />
-                              选择文件
+                              {translate("common:selectFiles")}
                             </Button>
                           </div>
                         </div>
@@ -611,7 +678,7 @@ export default function CreateTaskDialog({
               disabled={creating}
               className="px-4 h-10 font-mono text-muted-foreground hover:text-foreground hover:bg-muted"
             >
-              取消
+              {translate("common:cancel")}
             </Button>
             <Button
               onClick={handleStartScan}
@@ -621,17 +688,17 @@ export default function CreateTaskDialog({
               {creating ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin mr-2" />
-                  启动中...
+                  {translate("audit:starting")}
                 </>
               ) : auditMode === "agent" ? (
                 <>
                   <Bot className="w-4 h-4 mr-2" />
-                  启动 Agent 审计
+                  {translate("audit:startAgentAudit")}
                 </>
               ) : (
                 <>
-                  <Zap className="w-4 h-4 mr-2" />
-                  开始快速扫描
+                  <FileCode2 className="w-4 h-4 mr-2" />
+                  {translate("audit:startQuickScan")}
                 </>
               )}
             </Button>
@@ -716,12 +783,13 @@ function ZipUploadCard({
   onUpload: () => void;
   uploading: boolean;
 }) {
+  const { t: translate } = useTranslation();
   if (zipState.loading) {
     return (
       <div className="flex items-center gap-3 p-3 border border-border rounded bg-blue-50 dark:bg-blue-950/20">
         <Loader2 className="w-5 h-5 animate-spin text-blue-600 dark:text-blue-400" />
         <span className="text-sm font-mono text-blue-600 dark:text-blue-400">
-          检查文件中...
+          {translate("audit:checkingFile")}
         </span>
       </div>
     );
@@ -742,7 +810,7 @@ function ZipUploadCard({
               {zipState.storedZipInfo.file_size &&
                 formatFileSize(zipState.storedZipInfo.file_size)}
               {zipState.storedZipInfo.uploaded_at &&
-                ` · ${new Date(zipState.storedZipInfo.uploaded_at).toLocaleDateString("zh-CN")}`}
+                ` / ${new Date(zipState.storedZipInfo.uploaded_at).toLocaleDateString(uiLocale())}`}
             </p>
           </div>
         </div>
@@ -755,7 +823,7 @@ function ZipUploadCard({
               onChange={() => zipState.switchToStored()}
               className="w-4 h-4 accent-emerald-500"
             />
-            <span className="text-emerald-700 dark:text-emerald-300">使用此文件</span>
+            <span className="text-emerald-700 dark:text-emerald-300">{translate("audit:useThisFile")}</span>
           </label>
           <label className="flex items-center gap-2 cursor-pointer font-mono text-sm">
             <input
@@ -764,7 +832,7 @@ function ZipUploadCard({
               onChange={() => zipState.switchToUpload()}
               className="w-4 h-4 accent-emerald-500"
             />
-            <span className="text-emerald-700 dark:text-emerald-300">上传新文件</span>
+            <span className="text-emerald-700 dark:text-emerald-300">{translate("common:uploadNewFile")}</span>
           </label>
         </div>
 
@@ -778,7 +846,7 @@ function ZipUploadCard({
                 if (file) {
                   const v = validateZipFile(file);
                   if (!v.valid) {
-                    toast.error(v.error || "文件无效");
+                    toast.error(v.error || translate("common:invalidFile"));
                     e.target.value = "";
                     return;
                   }
@@ -815,7 +883,7 @@ function ZipUploadCard({
         </div>
         <div className="flex-1">
           <p className="text-sm font-bold text-amber-700 dark:text-amber-300 font-mono uppercase">
-            上传 ZIP 文件
+            {translate("audit:uploadZipFile")}
           </p>
           <div className="flex gap-2 items-center mt-2">
             <Input
@@ -826,7 +894,7 @@ function ZipUploadCard({
                 if (file) {
                   const v = validateZipFile(file);
                   if (!v.valid) {
-                    toast.error(v.error || "文件无效");
+                    toast.error(v.error || translate("common:invalidFile"));
                     e.target.value = "";
                     return;
                   }
@@ -852,7 +920,7 @@ function ZipUploadCard({
           </div>
           {zipState.zipFile && (
             <p className="text-xs text-amber-600 dark:text-amber-400 mt-2 font-mono">
-              已选: {zipState.zipFile.name} (
+              {translate("audit:selected")} {zipState.zipFile.name} (
               {formatFileSize(zipState.zipFile.size)})
             </p>
           )}

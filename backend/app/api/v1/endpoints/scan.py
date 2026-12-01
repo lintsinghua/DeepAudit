@@ -14,6 +14,7 @@ import asyncio
 import tempfile
 from app.services.archive import ArchiveError, MAX_ARCHIVE_BYTES, extract_zip
 
+from app.core.encryption import SENSITIVE_LLM_FIELDS, SENSITIVE_OTHER_FIELDS, decrypt_config
 from app.api import deps
 from app.db.session import get_db, AsyncSessionLocal
 from app.utils.async_utils import prepare_in_thread
@@ -409,24 +410,6 @@ class InstantAnalysisResponse(BaseModel):
 
 async def get_user_config_dict(db: AsyncSession, user_id: str) -> dict:
     """获取用户配置字典（包含解密敏感字段）"""
-    from app.core.encryption import decrypt_sensitive_data
-    
-    # 需要解密的敏感字段列表（与 config.py 保持一致）
-    SENSITIVE_LLM_FIELDS = [
-        'llmApiKey', 'geminiApiKey', 'openaiApiKey', 'claudeApiKey',
-        'qwenApiKey', 'deepseekApiKey', 'zhipuApiKey', 'moonshotApiKey',
-        'baiduApiKey', 'minimaxApiKey', 'doubaoApiKey'
-    ]
-    SENSITIVE_OTHER_FIELDS = ['githubToken', 'gitlabToken']
-    
-    def decrypt_config(config: dict, sensitive_fields: list) -> dict:
-        """解密配置中的敏感字段"""
-        decrypted = config.copy()
-        for field in sensitive_fields:
-            if field in decrypted and decrypted[field]:
-                decrypted[field] = decrypt_sensitive_data(decrypted[field])
-        return decrypted
-    
     result = await db.execute(
         select(UserConfig).where(UserConfig.user_id == user_id)
     )

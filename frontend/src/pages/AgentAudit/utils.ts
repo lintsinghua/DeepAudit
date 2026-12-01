@@ -3,6 +3,7 @@
  * Helper functions for the Agent Audit page
  */
 
+import { uiLocale } from "@/i18n";
 import type { AgentTreeNode, LogItem } from "./types";
 
 /** Normalize display labels only. Evidence, arguments and tool output retain their original text. */
@@ -74,7 +75,7 @@ export function resetLogIdCounter(): void {
  * Get current time string for logs
  */
 export function getTimeString(): string {
-  return new Date().toLocaleTimeString('en-US', {
+  return new Date().toLocaleTimeString(uiLocale(), {
     hour12: false,
     hour: '2-digit',
     minute: '2-digit',

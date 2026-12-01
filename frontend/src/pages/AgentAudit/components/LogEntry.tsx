@@ -1,3 +1,5 @@
+import { uiLocale } from "@/i18n";
+import { useTranslation } from "react-i18next";
 import { memo, useId, useState } from "react";
 import { ArrowDownRight, ArrowRight, Bot, CheckCircle2, ChevronDown, Loader2, ShieldCheck, XCircle, Zap } from "lucide-react";
 import { cn } from "@/shared/utils/utils";
@@ -20,9 +22,14 @@ const toolStates = {
   failed: { label: "Failed", icon: XCircle, color: "border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300" },
 };
 
-const timeFormat = new Intl.DateTimeFormat("zh-CN", { hourCycle: "h23", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const timeOptions = { hourCycle: "h23", hour: "2-digit", minute: "2-digit", second: "2-digit" } as const;
+const timeFormats = {
+  "zh-CN": new Intl.DateTimeFormat("zh-CN", timeOptions),
+  "en-US": new Intl.DateTimeFormat("en-US", timeOptions),
+};
 
 export const LogEntry = memo(function LogEntry({ row, call, agentId, agentName, finding, onAgent, onFinding }: LogEntryProps) {
+  const { t: translate } = useTranslation();
   const [open, setOpen] = useState(false);
   const detailId = useId();
   const event = row.kind === "event" ? row : undefined;
@@ -31,7 +38,7 @@ export const LogEntry = memo(function LogEntry({ row, call, agentId, agentName, 
   const tag = call ? "TOOL" : thought ? (thought.channel === "thinking" ? "OUTPUT" : "THINK") : eventTags[eventType] ?? "INFO";
   const { icon: Icon, card } = LOG_TYPE_CONFIG[tag];
   const label = traceLabels[eventType] ?? traceLabels[row.eventType] ?? formatTitle(eventType);
-  const title = call ? formatTitle(call.name) || "工具调用" : thought ? (tag === "THINK" ? "推理记录" : "Agent 输出")
+  const title = call ? formatTitle(call.name) || translate("common:toolCalls") : thought ? (tag === "THINK" ? translate("agent:reasoningTrace") : translate("agent:agentOutput"))
     : formatTitle(event?.text === "submit_artifact" ? "" : event?.text ?? "") || (tag === "VULN" && formatTitle(finding?.title ?? "")) || label;
   const timestamp = call?.started ?? row.timestamp;
   const time = timestamp ? Date.parse(timestamp) : NaN;
@@ -47,7 +54,7 @@ export const LogEntry = memo(function LogEntry({ row, call, agentId, agentName, 
       <div className="audit-log-header relative flex items-center gap-2 px-3 py-2.5 font-mono text-[11px]">
         <Icon aria-hidden="true" className="size-4 shrink-0" />
         <span className="audit-log-tag shrink-0 rounded border px-1.5 py-0.5 font-bold tracking-wider">{tag}</span>
-        <time dateTime={timestamp} className="shrink-0 tabular-nums text-muted-foreground">{Number.isFinite(time) ? timeFormat.format(time) : "—"}</time>
+        <time dateTime={timestamp} className="shrink-0 tabular-nums text-muted-foreground">{Number.isFinite(time) ? timeFormats[uiLocale()].format(time) : "—"}</time>
         <Zap aria-hidden="true" className="size-3 shrink-0 text-muted-foreground/50" />
         <span className="audit-log-title min-w-0 flex-1 truncate text-xs font-medium text-foreground" title={title}>
           {title}{call?.input && <span className="ml-2 font-normal text-muted-foreground">{formatTitle(call.input.replace(/\s+/g, " ")).slice(0, 120)}</span>}
@@ -58,17 +65,17 @@ export const LogEntry = memo(function LogEntry({ row, call, agentId, agentName, 
         {status && <span title={status} className="audit-log-status audit-log-tag max-w-32 shrink-0 truncate rounded border px-1.5 py-0.5 uppercase">
           <StatusIcon className="audit-status-icon hidden size-3" /><span className="audit-status-text">{formatTitle(status)}</span>
         </span>}
-        {agentId && <button type="button" onClick={() => onAgent(agentId)} title={agentName} aria-label={`筛选 Agent ${agentName}`}
+        {agentId && <button type="button" onClick={() => onAgent(agentId)} title={agentName} aria-label={translate("agent:filterByNamedAgent", { agentName })}
           className="audit-agent-badge relative z-10 max-w-[8rem] shrink-0 truncate rounded border border-primary/35 bg-primary/10 px-1.5 py-0.5 font-semibold text-primary hover:bg-primary/20">
           <Bot className="audit-agent-icon hidden size-3" /><span className="audit-agent-name">{agentName}</span>
         </button>}
         {call?.duration != null && <span className="shrink-0 rounded border border-border bg-card px-1.5 py-0.5 tabular-nums text-muted-foreground">{call.duration} ms</span>}
         {severity && <span className={cn("shrink-0 rounded px-1.5 py-0.5 font-semibold uppercase", SEVERITY_COLORS[severity] ?? SEVERITY_COLORS.info)}>{formatTitle(severity)}</span>}
-        {findingId && <button type="button" aria-label="查看证据链" title="查看证据链" onClick={() => onFinding(findingId)}
+        {findingId && <button type="button" aria-label={translate("agent:viewEvidenceChain")} title={translate("agent:viewEvidenceChain")} onClick={() => onFinding(findingId)}
           className="relative z-10 inline-flex shrink-0 items-center gap-1 rounded border border-border bg-card px-1.5 py-0.5 text-primary hover:border-primary">
-          <span className="audit-evidence-label">查看证据链</span><ArrowRight className="size-3" />
+          <span className="audit-evidence-label">{translate("agent:viewEvidenceChain")}</span><ArrowRight className="size-3" />
         </button>}
-        {expandable && <button type="button" aria-label={`${open ? "收起" : "展开"} ${title}`} aria-expanded={open} aria-controls={detailId}
+        {expandable && <button type="button" aria-label={`${open ? translate("agent:collapse") : translate("common:expand")} ${title}`} aria-expanded={open} aria-controls={detailId}
           onClick={() => setOpen(!open)} className="grid size-6 shrink-0 place-items-center rounded border border-border bg-card text-muted-foreground after:absolute after:inset-0 hover:text-primary">
           <ChevronDown className={cn("size-3.5 transition-transform", open && "rotate-180")} />
         </button>}
@@ -77,7 +84,7 @@ export const LogEntry = memo(function LogEntry({ row, call, agentId, agentName, 
     {thought && <div className="relative mx-3 mb-3">
       <span aria-hidden="true" className="absolute inset-y-0 left-0 w-0.5 rounded-full bg-violet-500/60" />
       <p className="whitespace-pre-wrap break-words pl-3.5 text-sm leading-relaxed text-foreground">{thought.text}
-        {thought.streaming && <span aria-label="正在输出" className="audit-cursor ml-1 inline-block h-4 w-1.5 rounded-sm bg-violet-500 align-middle" />}
+        {thought.streaming && <span aria-label={translate("agent:streaming")} className="audit-cursor ml-1 inline-block h-4 w-1.5 rounded-sm bg-violet-500 align-middle" />}
       </p>
     </div>}
     {open && expandable && <div id={detailId} className="mx-3 mb-3 overflow-hidden rounded-md border border-border bg-card text-foreground motion-safe:animate-in motion-safe:fade-in-0">
@@ -87,7 +94,7 @@ export const LogEntry = memo(function LogEntry({ row, call, agentId, agentName, 
         <dt className="text-muted-foreground">Output</dt><dd><pre className="audit-terminal">{call.output || "—"}</pre></dd>
       </dl> : event?.reasoning ? <div className="space-y-2 p-3">
         <p className="whitespace-pre-wrap break-words text-sm">{event.reasoning}</p>
-        <details><summary className="w-fit cursor-pointer rounded font-mono text-[11px] text-muted-foreground">事件数据</summary>
+        <details><summary className="w-fit cursor-pointer rounded font-mono text-[11px] text-muted-foreground">{translate("agent:eventData")}</summary>
           <pre className="audit-terminal mt-1 text-xs">{event.detail}</pre></details>
       </div> : <pre className="audit-terminal p-3 text-xs">{event?.detail || title}</pre>}
     </div>}

@@ -1,3 +1,4 @@
+import i18n from "@/i18n";
 import { useState, useEffect, useCallback } from "react";
 import type { Project, CreateAuditTaskForm } from "@/shared/types";
 import { api } from "@/shared/config/database";
@@ -117,7 +118,7 @@ export function useProjects() {
       setProjects(data.filter((p) => p.is_active));
     } catch (error) {
       console.error("Failed to load projects:", error);
-      toast.error("加载项目失败");
+      toast.error(i18n.t("common:couldNotLoadProjects"));
     } finally {
       setLoading(false);
     }

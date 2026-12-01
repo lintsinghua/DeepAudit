@@ -2,6 +2,7 @@
  * Fetch包装器 - 只记录失败的API调用
  */
 
+import i18n from "@/i18n";
 import { logger, LogCategory } from './logger';
 
 const originalFetch = window.fetch;
@@ -44,7 +45,7 @@ window.fetch = async function (...args: Parameters<typeof fetch>): Promise<Respo
     if (!response.ok) {
       logger.error(
         LogCategory.API_CALL,
-        `API请求失败: ${method} ${urlString} (${response.status})`,
+        i18n.t("common:apiRequestFailed", { method, url: urlString, status: response.status }),
         { method, url: urlString, status: response.status, statusText: response.statusText, duration }
       );
     }
@@ -56,7 +57,7 @@ window.fetch = async function (...args: Parameters<typeof fetch>): Promise<Respo
     // 记录网络错误
     logger.error(
       LogCategory.API_CALL,
-      `API请求异常: ${method} ${urlString}`,
+      i18n.t("common:apiRequestError", { method, url: urlString }),
       {
         method,
         url: urlString,

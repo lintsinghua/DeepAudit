@@ -1,3 +1,5 @@
+import { useTranslation } from "react-i18next";
+import { statusLabels } from "../workbench";
 /**
  * Status Badge Component
  * Elegant status indicator with cassette futurism aesthetic
@@ -70,11 +72,15 @@ const STATUS_CONFIG: Record<string, {
 };
 
 export const StatusBadge = memo(function StatusBadge({ status, size = "default" }: StatusBadgeProps) {
+  const { t } = useTranslation();
+  const label = statusLabels[status] ?? (status === "error" ? t("common:error") : status);
   const config = STATUS_CONFIG[status] || { ...STATUS_CONFIG.pending, label: status.toUpperCase() };
   const isSmall = size === "sm";
 
   return (
     <div
+      title={label}
+      aria-label={label}
       className={`
         inline-flex items-center gap-1.5 rounded border font-mono uppercase tracking-wider
         transition-all duration-300

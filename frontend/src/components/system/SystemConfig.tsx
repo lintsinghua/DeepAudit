@@ -3,11 +3,12 @@
  * Cyberpunk Terminal Aesthetic
  */
 
-import { useState, useEffect } from "react";
+import { useTranslation } from "react-i18next";
+import { useState, useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup, SelectLabel } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
@@ -19,42 +20,59 @@ import { toast } from "sonner";
 import { api } from "@/shared/api/database";
 import { generateSSHKey, getSSHKey, deleteSSHKey, testSSHKey, clearKnownHosts } from "@/shared/api/sshKeys";
 
-// LLM Providers - 2025
-const LLM_PROVIDERS = [
-  { value: 'openai', label: 'OpenAI GPT', icon: '🟢', category: 'litellm', hint: 'gpt-5, gpt-5-mini, o3 等' },
-  { value: 'claude', label: 'Anthropic Claude', icon: '🟣', category: 'litellm', hint: 'claude-sonnet-4.5, claude-opus-4 等' },
-  { value: 'gemini', label: 'Google Gemini', icon: '🔵', category: 'litellm', hint: 'gemini-3-pro, gemini-3-flash 等' },
-  { value: 'deepseek', label: 'DeepSeek', icon: '🔷', category: 'litellm', hint: 'deepseek-v3.1-terminus, deepseek-v3 等' },
-  { value: 'qwen', label: '通义千问', icon: '🟠', category: 'litellm', hint: 'qwen3-max-instruct, qwen3-plus 等' },
-  { value: 'zhipu', label: '智谱AI (GLM)', icon: '🔴', category: 'litellm', hint: 'glm-4.6, glm-4.5-flash 等' },
-  { value: 'moonshot', label: 'Moonshot (Kimi)', icon: '🌙', category: 'litellm', hint: 'kimi-k2, kimi-k1.5 等' },
-  { value: 'ollama', label: 'Ollama 本地', icon: '🖥️', category: 'litellm', hint: 'llama3.3-70b, qwen3-8b 等' },
-  { value: 'baidu', label: '百度文心', icon: '📘', category: 'native', hint: 'ernie-4.5 (需要 API_KEY:SECRET_KEY)' },
-  { value: 'minimax', label: 'MiniMax', icon: '⚡', category: 'native', hint: 'minimax-m2, minimax-m1 等' },
-  { value: 'doubao', label: '字节豆包', icon: '🎯', category: 'native', hint: 'doubao-1.6-pro, doubao-1.5-pro 等' },
-];
+import { fallbackProviders } from "./providerCatalog";
+import type { LLMSettings, OtherSettings, UserConfigResponse } from "@/shared/api/llmConfig";
 
-const DEFAULT_MODELS: Record<string, string> = {
-  openai: 'gpt-5', claude: 'claude-sonnet-4.5', gemini: 'gemini-3-pro',
-  deepseek: 'deepseek-v3.1-terminus', qwen: 'qwen3-max-instruct', zhipu: 'glm-4.6', moonshot: 'kimi-k2',
-  ollama: 'llama3.3-70b', baidu: 'ernie-4.5', minimax: 'minimax-m2', doubao: 'doubao-1.6-pro',
+const defaultLlm: LLMSettings = {
+  llmProvider: "openai", llmApiKey: "", llmModel: "", llmBaseUrl: "", ollamaBaseUrl: "",
+  llmReasoningEffort: "", llmCustomHeaders: "", llmTimeout: 150000, llmTemperature: 0.1,
+  llmMaxTokens: 4096, llmFirstTokenTimeout: 30, llmStreamTimeout: 60,
+  subAgentTimeout: 600, toolTimeout: 60, agentTimeout: 1800,
+};
+const defaultOther: OtherSettings = {
+  githubToken: "", gitlabToken: "", giteaToken: "", maxAnalyzeFiles: 0,
+  llmConcurrency: 3, llmGapMs: 2000, outputLanguage: "zh-CN",
 };
 
-interface SystemConfigData {
-  llmProvider: string; llmApiKey: string; llmModel: string; llmBaseUrl: string;
-  llmTimeout: number; llmTemperature: number; llmMaxTokens: number;
-  // Agent超时配置
-  llmFirstTokenTimeout: number; llmStreamTimeout: number;
-  agentTimeout: number; subAgentTimeout: number; toolTimeout: number;
-  githubToken: string; gitlabToken: string; giteaToken: string;
-  maxAnalyzeFiles: number; llmConcurrency: number; llmGapMs: number; outputLanguage: string;
+function readSection<T extends object>(defaults: T, data?: Partial<T>): T {
+  const section = { ...defaults };
+  for (const key of Object.keys(defaults) as (keyof T)[]) {
+    section[key] = data?.[key] ?? defaults[key];
+  }
+  return section;
 }
 
+function headersValid(value: string) {
+  if (!value.trim()) return true;
+  try {
+    const headers = JSON.parse(value);
+    return headers !== null && typeof headers === "object" && !Array.isArray(headers)
+      && Object.values(headers).every(header => typeof header === "string");
+  } catch {
+    return false;
+  }
+}
+
+const endpoint = (url?: string) => (url ?? "").trim().replace(/\/+$/, "");
+const categories = ["international", "aggregator", "china", "local", "custom"] as const;
+const providerFields = { llmModel: "", llmBaseUrl: "", llmApiKey: "", llmCustomHeaders: "", llmReasoningEffort: "" as LLMSettings["llmReasoningEffort"] };
+
 export function SystemConfig() {
-  const [config, setConfig] = useState<SystemConfigData | null>(null);
+  const { t: translate } = useTranslation();
+  const [saved, setSaved] = useState({ llm: defaultLlm, other: defaultOther });
+  const [llm, setLlm] = useState(defaultLlm);
+  const [other, setOther] = useState(defaultOther);
+  const config = { ...llm, ...other };
+  const dirtyLlm = (Object.keys(llm) as (keyof LLMSettings)[]).some(key => llm[key] !== saved.llm[key]);
+  const dirtyOther = (Object.keys(other) as (keyof OtherSettings)[]).some(key => other[key] !== saved.other[key]);
+  const hasChanges = dirtyLlm || dirtyOther;
+  const [providers, setProviders] = useState(fallbackProviders);
+  const drafts = useRef(new Map<string, typeof providerFields>());
+  const [metadata, setMetadata] = useState<Pick<UserConfigResponse, "hasEnvApiKey" | "envProvider" | "allowCustomEndpoints">>({});
+  const [envEndpoint, setEnvEndpoint] = useState("");
   const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
-  const [hasChanges, setHasChanges] = useState(false);
   const [testingLLM, setTestingLLM] = useState(false);
   const [llmTestResult, setLlmTestResult] = useState<{ success: boolean; message: string; debug?: Record<string, unknown> } | null>(null);
   const [showDebugInfo, setShowDebugInfo] = useState(true);
@@ -68,77 +86,30 @@ export function SystemConfig() {
   const [testRepoUrl, setTestRepoUrl] = useState("");
   const [showDeleteKeyDialog, setShowDeleteKeyDialog] = useState(false);
 
-  useEffect(() => { loadConfig(); loadSSHKey(); }, []);
+  function displayConfig(data: UserConfigResponse | null) {
+    const llm = readSection(defaultLlm, data?.llmConfig);
+    const other = readSection(defaultOther, data?.otherConfig);
+    setSaved({ llm, other });
+    setLlm(llm);
+    setOther(other);
+    setMetadata({ hasEnvApiKey: data?.hasEnvApiKey, envProvider: data?.envProvider, allowCustomEndpoints: data?.allowCustomEndpoints });
+    setLlmTestResult(null);
+  }
 
-  const loadConfig = async () => {
-    try {
-      setLoading(true);
-      console.log('[SystemConfig] 开始加载配置...');
-
-      const backendConfig = await api.getUserConfig();
-
-      console.log('[SystemConfig] 后端返回的原始数据:', JSON.stringify(backendConfig, null, 2));
-
-      if (backendConfig) {
-        const llmConfig = backendConfig.llmConfig || {};
-        const otherConfig = backendConfig.otherConfig || {};
-
-        const newConfig = {
-          llmProvider: llmConfig.llmProvider || 'openai',
-          llmApiKey: llmConfig.llmApiKey || '',
-          llmModel: llmConfig.llmModel || '',
-          llmBaseUrl: llmConfig.llmBaseUrl || '',
-          llmTimeout: llmConfig.llmTimeout || 150000,
-          llmTemperature: llmConfig.llmTemperature ?? 0.1,
-          llmMaxTokens: llmConfig.llmMaxTokens || 4096,
-          // Agent超时配置
-          llmFirstTokenTimeout: llmConfig.llmFirstTokenTimeout || 30,
-          llmStreamTimeout: llmConfig.llmStreamTimeout || 60,
-          agentTimeout: llmConfig.agentTimeout || 1800,
-          subAgentTimeout: llmConfig.subAgentTimeout || 600,
-          toolTimeout: llmConfig.toolTimeout || 60,
-          githubToken: otherConfig.githubToken || '',
-          gitlabToken: otherConfig.gitlabToken || '',
-          giteaToken: otherConfig.giteaToken || '',
-          maxAnalyzeFiles: otherConfig.maxAnalyzeFiles ?? 0,
-          llmConcurrency: otherConfig.llmConcurrency || 3,
-          llmGapMs: otherConfig.llmGapMs ?? 2000,
-          outputLanguage: otherConfig.outputLanguage || 'zh-CN',
-        };
-
-        console.log('[SystemConfig] 解析后的配置:', newConfig);
-        setConfig(newConfig);
-
-        console.log('✓ 配置已加载:', {
-          provider: llmConfig.llmProvider,
-          hasApiKey: !!llmConfig.llmApiKey,
-          model: llmConfig.llmModel,
-        });
-      } else {
-        console.warn('[SystemConfig] 后端返回空数据，使用默认配置');
-        setConfig({
-          llmProvider: 'openai', llmApiKey: '', llmModel: '', llmBaseUrl: '',
-          llmTimeout: 150000, llmTemperature: 0.1, llmMaxTokens: 4096,
-          llmFirstTokenTimeout: 30, llmStreamTimeout: 60,
-          agentTimeout: 1800, subAgentTimeout: 600, toolTimeout: 60,
-          githubToken: '', gitlabToken: '', giteaToken: '',
-          maxAnalyzeFiles: 0, llmConcurrency: 3, llmGapMs: 2000, outputLanguage: 'zh-CN',
-        });
-      }
-    } catch (error) {
-      console.error('Failed to load config:', error);
-      setConfig({
-        llmProvider: 'openai', llmApiKey: '', llmModel: '', llmBaseUrl: '',
-        llmTimeout: 150000, llmTemperature: 0.1, llmMaxTokens: 4096,
-        llmFirstTokenTimeout: 30, llmStreamTimeout: 60,
-        agentTimeout: 1800, subAgentTimeout: 600, toolTimeout: 60,
-        githubToken: '', gitlabToken: '', giteaToken: '',
-        maxAnalyzeFiles: 0, llmConcurrency: 3, llmGapMs: 2000, outputLanguage: 'zh-CN',
-      });
-    } finally {
-      setLoading(false);
-    }
-  };
+  useEffect(() => {
+    let active = true;
+    api.getLLMProviders().then(({ providers }) => {
+      if (active && providers.length) setProviders(providers);
+    }).catch(() => { /* Keep the offline catalog. */ });
+    api.getUserConfig().then(data => {
+      if (active) displayConfig(data);
+    }).catch(() => { /* Keep local defaults when offline. */ }).finally(() => { if (active) setLoading(false); });
+    api.getDefaultConfig().then(data => {
+      if (active) setEnvEndpoint(endpoint(data?.llmConfig?.llmBaseUrl));
+    }).catch(() => { /* Only known provider endpoints can use the server key. */ });
+    loadSSHKey();
+    return () => { active = false; };
+  }, []);
 
   // SSH Key functions
   const loadSSHKey = async () => {
@@ -158,7 +129,7 @@ export function SystemConfig() {
       toast.success(data.message);
     } catch (error: any) {
       console.error('Failed to generate SSH key:', error);
-      toast.error(error.response?.data?.detail || "生成SSH密钥失败");
+      toast.error(error.response?.data?.detail || translate("system:couldNotGenerateSshKey"));
     } finally {
       setGeneratingKey(false);
     }
@@ -169,11 +140,11 @@ export function SystemConfig() {
       setDeletingKey(true);
       await deleteSSHKey();
       setSSHKey({ has_key: false });
-      toast.success("SSH密钥已删除");
+      toast.success(translate("system:sshKeyDeleted"));
       setShowDeleteKeyDialog(false);
     } catch (error: any) {
       console.error('Failed to delete SSH key:', error);
-      toast.error(error.response?.data?.detail || "删除SSH密钥失败");
+      toast.error(error.response?.data?.detail || translate("system:couldNotDeleteSshKey"));
     } finally {
       setDeletingKey(false);
     }
@@ -181,29 +152,29 @@ export function SystemConfig() {
 
   const handleTestSSHKey = async () => {
     if (!testRepoUrl) {
-      toast.error("请输入仓库URL");
+      toast.error(translate("system:enterARepositoryUrl"));
       return;
     }
     try {
       setTestingKey(true);
       const result = await testSSHKey(testRepoUrl);
       if (result.success) {
-        toast.success("SSH连接测试成功");
+        toast.success(translate("system:sshConnectionSuccessful"));
         if (result.output) {
           console.log("SSH测试输出:", result.output);
         }
       } else {
-        toast.error(result.message || "SSH连接测试失败", {
-          description: result.output ? `详情: ${result.output.substring(0, 100)}...` : undefined,
+        toast.error(result.message || translate("system:sshConnectionFailed"), {
+          description: result.output ? translate("system:details", { value1: result.output.substring(0, 100) }) : undefined,
           duration: 5000,
         });
         if (result.output) {
-          console.error("SSH测试失败:", result.output);
+          console.error("SSH test failed:", result.output);
         }
       }
     } catch (error: any) {
       console.error('Failed to test SSH key:', error);
-      toast.error(error.response?.data?.detail || "测试SSH密钥失败");
+      toast.error(error.response?.data?.detail || translate("system:couldNotTestSshKey"));
     } finally {
       setTestingKey(false);
     }
@@ -214,13 +185,13 @@ export function SystemConfig() {
       setClearingKnownHosts(true);
       const result = await clearKnownHosts();
       if (result.success) {
-        toast.success(result.message || "known_hosts已清理");
+        toast.success(result.message || translate("system:knownHostsCleared"));
       } else {
-        toast.error("清理known_hosts失败");
+        toast.error(translate("system:couldNotClearKnownHosts"));
       }
     } catch (error: any) {
       console.error('Failed to clear known_hosts:', error);
-      toast.error(error.response?.data?.detail || "清理known_hosts失败");
+      toast.error(error.response?.data?.detail || translate("system:couldNotClearKnownHosts"));
     } finally {
       setClearingKnownHosts(false);
     }
@@ -229,128 +200,99 @@ export function SystemConfig() {
   const handleCopyPublicKey = () => {
     if (sshKey.public_key) {
       navigator.clipboard.writeText(sshKey.public_key);
-      toast.success("公钥已复制到剪贴板");
+      toast.success(translate("system:publicKeyCopiedToClipboard"));
     }
   };
 
+  const currentProvider = providers.find(provider => provider.id === llm.llmProvider);
+  const isOllama = llm.llmProvider === "ollama";
+  const baseUrl = isOllama ? llm.llmBaseUrl || llm.ollamaBaseUrl : llm.llmBaseUrl;
+  const url = endpoint(baseUrl);
+  const officialUrl = endpoint(currentProvider?.defaultBaseUrl);
+  const serverKey = !llm.llmApiKey && metadata.hasEnvApiKey && !isOllama
+    && llm.llmProvider === saved.llm.llmProvider
+    && (!url || url === officialUrl || (llm.llmProvider === metadata.envProvider && url === envEndpoint));
+  const requiresUrl = currentProvider?.requiresBaseUrl && !url;
+  const isConfigured = !!currentProvider && !requiresUrl && (!currentProvider.requiresApiKey || !!llm.llmApiKey.trim() || serverKey);
+  const invalidHeaders = !headersValid(llm.llmCustomHeaders);
+
   const saveConfig = async () => {
-    if (!config) return;
+    if (dirtyLlm && (invalidHeaders || requiresUrl)) {
+      toast.error(translate(invalidHeaders ? "system:invalidHeaders" : "system:baseUrlRequired"));
+      return;
+    }
+    setSaving(true);
     try {
-      const savedConfig = await api.updateUserConfig({
-        llmConfig: {
-          llmProvider: config.llmProvider, llmApiKey: config.llmApiKey,
-          llmModel: config.llmModel, llmBaseUrl: config.llmBaseUrl,
-          llmTimeout: config.llmTimeout, llmTemperature: config.llmTemperature,
-          llmMaxTokens: config.llmMaxTokens,
-          // Agent超时配置
-          llmFirstTokenTimeout: config.llmFirstTokenTimeout,
-          llmStreamTimeout: config.llmStreamTimeout,
-          agentTimeout: config.agentTimeout,
-          subAgentTimeout: config.subAgentTimeout,
-          toolTimeout: config.toolTimeout,
-        },
-        otherConfig: {
-          githubToken: config.githubToken, gitlabToken: config.gitlabToken, giteaToken: config.giteaToken,
-          maxAnalyzeFiles: config.maxAnalyzeFiles, llmConcurrency: config.llmConcurrency,
-          llmGapMs: config.llmGapMs, outputLanguage: config.outputLanguage,
-        },
+      const data = await api.updateUserConfig({
+        ...(dirtyLlm && { llmConfig: llm }),
+        ...(dirtyOther && { otherConfig: other }),
       });
-
-      if (savedConfig) {
-        const llmConfig = savedConfig.llmConfig || {};
-        const otherConfig = savedConfig.otherConfig || {};
-        setConfig({
-          llmProvider: llmConfig.llmProvider || config.llmProvider,
-          llmApiKey: llmConfig.llmApiKey || '',
-          llmModel: llmConfig.llmModel || '',
-          llmBaseUrl: llmConfig.llmBaseUrl || '',
-          llmTimeout: llmConfig.llmTimeout || 150000,
-          llmTemperature: llmConfig.llmTemperature ?? 0.1,
-          llmMaxTokens: llmConfig.llmMaxTokens || 4096,
-          // Agent超时配置
-          llmFirstTokenTimeout: llmConfig.llmFirstTokenTimeout || 30,
-          llmStreamTimeout: llmConfig.llmStreamTimeout || 60,
-          agentTimeout: llmConfig.agentTimeout || 1800,
-          subAgentTimeout: llmConfig.subAgentTimeout || 600,
-          toolTimeout: llmConfig.toolTimeout || 60,
-          githubToken: otherConfig.githubToken || '',
-          gitlabToken: otherConfig.gitlabToken || '',
-          giteaToken: otherConfig.giteaToken || '',
-          maxAnalyzeFiles: otherConfig.maxAnalyzeFiles ?? 0,
-          llmConcurrency: otherConfig.llmConcurrency || 3,
-          llmGapMs: otherConfig.llmGapMs ?? 2000,
-          outputLanguage: otherConfig.outputLanguage || 'zh-CN',
-        });
-      }
-
-      setHasChanges(false);
-      toast.success("配置已保存！");
+      displayConfig(data);
+      toast.success(translate("system:settingsSaved"));
     } catch (error) {
-      toast.error(`保存失败: ${error instanceof Error ? error.message : '未知错误'}`);
+      toast.error(translate("system:saveFailed", { value1: error instanceof Error ? error.message : translate("common:unknownError") }));
+    } finally {
+      setSaving(false);
     }
   };
 
   const resetConfig = async () => {
-    if (!window.confirm("确定要重置为默认配置吗？")) return;
+    if (!window.confirm(translate("system:restoreDefaultSettings"))) return;
+    setSaving(true);
     try {
       await api.deleteUserConfig();
-      await loadConfig();
-      setHasChanges(false);
-      toast.success("已重置为默认配置");
+      drafts.current.clear();
+      displayConfig(await api.getUserConfig());
+      toast.success(translate("system:defaultSettingsRestored"));
     } catch (error) {
-      toast.error(`重置失败: ${error instanceof Error ? error.message : '未知错误'}`);
+      toast.error(translate("system:resetFailed", { value1: error instanceof Error ? error.message : translate("common:unknownError") }));
+    } finally {
+      setSaving(false);
     }
   };
 
-  const updateConfig = (key: keyof SystemConfigData, value: string | number) => {
-    if (!config) return;
-    setConfig(prev => prev ? { ...prev, [key]: value } : null);
-    setHasChanges(true);
-  };
+  function updateConfig<K extends keyof typeof config>(key: K, value: (typeof config)[K]) {
+    if (key in defaultOther) setOther(previous => ({ ...previous, [key]: value }));
+    else {
+      setLlmTestResult(null);
+      setLlm(previous => ({ ...previous, [key]: value }));
+    }
+  }
+
+  function selectProvider(id: string) {
+    drafts.current.set(llm.llmProvider, readSection(providerFields, llm));
+    setLlm({ ...llm, ...(drafts.current.get(id) ?? providerFields), llmProvider: id });
+    setShowApiKey(false);
+    setLlmTestResult(null);
+  }
 
   const testLLMConnection = async () => {
-    if (!config) return;
-    if (!config.llmApiKey && config.llmProvider !== 'ollama') {
-      toast.error('请先配置 API Key');
-      return;
-    }
+    if (!isConfigured || invalidHeaders) return;
     setTestingLLM(true);
     setLlmTestResult(null);
     try {
       const result = await api.testLLMConnection({
         provider: config.llmProvider,
         apiKey: config.llmApiKey,
-        model: config.llmModel || undefined,
-        baseUrl: config.llmBaseUrl || undefined,
+        model: config.llmModel,
+        baseUrl,
+        reasoningEffort: config.llmReasoningEffort,
+        customHeaders: config.llmCustomHeaders,
       });
       setLlmTestResult(result);
-      if (result.success) toast.success(`连接成功！模型: ${result.model}`);
-      else toast.error(`连接失败: ${result.message}`);
+      if (result.success) toast.success(translate("system:connectedToModel", { model: result.model }));
+      else toast.error(translate("system:connectionFailed", { message: result.message }));
     } catch (error) {
-      const msg = error instanceof Error ? error.message : '未知错误';
+      const msg = error instanceof Error ? error.message : translate("common:unknownError");
       setLlmTestResult({ success: false, message: msg });
-      toast.error(`测试失败: ${msg}`);
+      toast.error(translate("system:connectionTestFailed", { msg }));
     } finally {
       setTestingLLM(false);
     }
   };
 
-  if (loading || !config) {
-    return (
-      <div className="flex items-center justify-center min-h-[400px]">
-        <div className="text-center space-y-4">
-          <div className="loading-spinner mx-auto" />
-          <p className="text-muted-foreground font-mono text-sm uppercase tracking-wider">加载配置中...</p>
-        </div>
-      </div>
-    );
-  }
-
-  const currentProvider = LLM_PROVIDERS.find(p => p.value === config.llmProvider);
-  const isConfigured = config.llmApiKey !== '' || config.llmProvider === 'ollama';
-
   return (
-    <div className="space-y-6">
+    <fieldset disabled={loading || saving || testingLLM} aria-busy={loading || saving} className="space-y-6 min-w-0">
       {/* Status Bar */}
       <div className={`cyber-card p-4 ${isConfigured ? 'border-emerald-500/30' : 'border-amber-500/30'}`}>
         <div className="flex items-center justify-between flex-wrap gap-4">
@@ -359,11 +301,11 @@ export function SystemConfig() {
             <span className="font-mono text-sm">
               {isConfigured ? (
                 <span className="text-emerald-400 flex items-center gap-2">
-                  <CheckCircle2 className="h-4 w-4" /> LLM 已配置 ({currentProvider?.label})
+                  <CheckCircle2 className="h-4 w-4" /> {serverKey ? translate("system:envConfigured") : translate("system:providerConfigured", { provider: translate(`system:provider_${llm.llmProvider}`, { defaultValue: currentProvider?.name ?? llm.llmProvider }) })}
                 </span>
               ) : (
                 <span className="text-amber-400 flex items-center gap-2">
-                  <AlertCircle className="h-4 w-4" /> 请配置 LLM API Key
+                  <AlertCircle className="h-4 w-4" /> {translate(requiresUrl ? "system:baseUrlRequired" : "system:configureAnLlmApiKey")}
                 </span>
               )}
             </span>
@@ -371,11 +313,11 @@ export function SystemConfig() {
           <div className="flex gap-2">
             {hasChanges && (
               <Button onClick={saveConfig} size="sm" className="cyber-btn-primary h-8">
-                <Save className="w-3 h-3 mr-2" /> 保存
+                <Save className="w-3 h-3 mr-2" /> {translate("common:save")}
               </Button>
             )}
             <Button onClick={resetConfig} variant="outline" size="sm" className="cyber-btn-ghost h-8">
-              <RotateCcw className="w-3 h-3 mr-2" /> 重置
+              <RotateCcw className="w-3 h-3 mr-2" /> {translate("common:reset")}
             </Button>
           </div>
         </div>
@@ -384,13 +326,13 @@ export function SystemConfig() {
       <Tabs defaultValue="llm" className="w-full">
         <TabsList className="grid w-full grid-cols-3 bg-muted border border-border p-1 h-auto gap-1 rounded-lg mb-6">
           <TabsTrigger value="llm" className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2.5 text-muted-foreground transition-all rounded text-xs flex items-center gap-2">
-            <Zap className="w-3 h-3" /> LLM 配置
+            <Zap className="w-3 h-3" /> {translate("system:llmSettings")}
           </TabsTrigger>
           <TabsTrigger value="analysis" className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2.5 text-muted-foreground transition-all rounded text-xs flex items-center gap-2">
-            <Settings className="w-3 h-3" /> 分析参数
+            <Settings className="w-3 h-3" /> {translate("system:analysisParameters")}
           </TabsTrigger>
           <TabsTrigger value="git" className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2.5 text-muted-foreground transition-all rounded text-xs flex items-center gap-2">
-            <Globe className="w-3 h-3" /> Git 集成
+            <Globe className="w-3 h-3" /> {translate("system:gitIntegration")}
           </TabsTrigger>
         </TabsList>
 
@@ -399,53 +341,47 @@ export function SystemConfig() {
           <div className="cyber-card p-6 space-y-6">
             {/* Provider Selection */}
             <div className="space-y-2">
-              <Label className="text-xs font-bold text-muted-foreground uppercase">选择 LLM 提供商</Label>
-              <Select value={config.llmProvider} onValueChange={(v) => updateConfig('llmProvider', v)}>
-                <SelectTrigger className="h-12 cyber-input">
+              <Label className="text-xs font-bold text-muted-foreground uppercase">{translate("system:selectLlmProvider")}</Label>
+              <Select value={config.llmProvider} onValueChange={selectProvider}>
+                <SelectTrigger aria-label={translate("system:selectLlmProvider")} className="h-10 cyber-input font-mono text-sm">
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent className="cyber-dialog border-border">
-                  <div className="px-2 py-1.5 text-xs font-bold text-muted-foreground uppercase">LiteLLM 统一适配 (推荐)</div>
-                  {LLM_PROVIDERS.filter(p => p.category === 'litellm').map(p => (
-                    <SelectItem key={p.value} value={p.value} className="font-mono">
-                      <span className="flex items-center gap-2">
-                        <span>{p.icon}</span>
-                        <span>{p.label}</span>
-                        <span className="text-xs text-muted-foreground">- {p.hint}</span>
-                      </span>
-                    </SelectItem>
-                  ))}
-                  <div className="px-2 py-1.5 text-xs font-bold text-muted-foreground uppercase mt-2">原生适配器</div>
-                  {LLM_PROVIDERS.filter(p => p.category === 'native').map(p => (
-                    <SelectItem key={p.value} value={p.value} className="font-mono">
-                      <span className="flex items-center gap-2">
-                        <span>{p.icon}</span>
-                        <span>{p.label}</span>
-                        <span className="text-xs text-muted-foreground">- {p.hint}</span>
-                      </span>
-                    </SelectItem>
+                <SelectContent className="cyber-dialog border-border max-h-80">
+                  {categories.map(category => (
+                    <SelectGroup key={category}>
+                      <SelectLabel className="px-2 py-1.5 text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                        {translate(`system:category_${category}`)}
+                      </SelectLabel>
+                      {providers.filter(provider => provider.category === category).map(provider => (
+                        <SelectItem key={provider.id} value={provider.id} className="font-mono text-sm py-1.5">
+                          {translate(`system:provider_${provider.id}`, { defaultValue: provider.name })}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
                   ))}
                 </SelectContent>
               </Select>
             </div>
 
             {/* API Key */}
-            {config.llmProvider !== 'ollama' && (
+            {currentProvider?.requiresApiKey && (
               <div className="space-y-2">
                 <Label className="text-xs font-bold text-muted-foreground uppercase">API Key</Label>
                 <div className="flex gap-2">
                   <Input
                     type={showApiKey ? 'text' : 'password'}
+                    aria-label="API Key"
                     value={config.llmApiKey}
                     onChange={(e) => updateConfig('llmApiKey', e.target.value)}
-                    placeholder={config.llmProvider === 'baidu' ? 'API_KEY:SECRET_KEY 格式' : '输入你的 API Key'}
-                    className="h-12 cyber-input"
+                    placeholder={config.llmProvider === 'baidu' ? translate("system:apiKeySecretKeyFormat") : translate("system:enterYourApiKey")}
+                    className="h-10 cyber-input font-mono text-sm"
                   />
                   <Button
                     variant="outline"
                     size="icon"
+                    aria-label={translate(showApiKey ? "system:hideKey" : "system:showKey")}
                     onClick={() => setShowApiKey(!showApiKey)}
-                    className="h-12 w-12 cyber-btn-ghost"
+                    className="h-10 w-10 shrink-0 cyber-btn-ghost"
                   >
                     {showApiKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </Button>
@@ -456,45 +392,106 @@ export function SystemConfig() {
             {/* Model and Base URL */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label className="text-xs font-bold text-muted-foreground uppercase">模型名称 (可选)</Label>
+                <Label htmlFor="llm-model" className="text-xs font-bold text-muted-foreground uppercase">{translate("system:modelNameOptional")}</Label>
                 <Input
+                  id="llm-model"
                   value={config.llmModel}
                   onChange={(e) => updateConfig('llmModel', e.target.value)}
-                  placeholder={`默认: ${DEFAULT_MODELS[config.llmProvider] || 'auto'}`}
-                  className="h-10 cyber-input"
+                  placeholder={translate("system:default", { value1: currentProvider?.defaultModel || 'auto' })}
+                  className="h-10 cyber-input font-mono text-sm"
                 />
               </div>
               <div className="space-y-2">
-                <Label className="text-xs font-bold text-muted-foreground uppercase">API Base URL (可选)</Label>
+                <Label htmlFor="llm-base-url" className="text-xs font-bold text-muted-foreground uppercase">{isOllama ? translate("system:ollamaUrl") : currentProvider?.requiresBaseUrl ? "API Base URL *" : translate("system:apiBaseUrlOptional")}</Label>
                 <Input
-                  value={config.llmBaseUrl}
-                  onChange={(e) => updateConfig('llmBaseUrl', e.target.value)}
-                  placeholder="留空使用官方地址，或填入中转站地址"
-                  className="h-10 cyber-input"
+                  id="llm-base-url"
+                  value={baseUrl}
+                  required={currentProvider?.requiresBaseUrl}
+                  onChange={event => {
+                    const value = event.target.value;
+                    if (isOllama) {
+                      setLlm(previous => ({ ...previous, llmBaseUrl: "", ollamaBaseUrl: value }));
+                      setLlmTestResult(null);
+                    } else updateConfig("llmBaseUrl", value);
+                  }}
+                  placeholder={currentProvider?.defaultBaseUrl || "https://your-relay.com/v1"}
+                  className="h-10 cyber-input font-mono text-sm"
                 />
+              </div>
+            </div>
+
+            {currentProvider && currentProvider.models.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {currentProvider.models.slice(0, 6).map(model => {
+                  const selected = (config.llmModel || currentProvider.defaultModel) === model;
+                  return (
+                    <Button
+                      key={model}
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className={`h-7 px-2.5 py-0 font-mono text-xs transition-colors ${
+                        selected
+                          ? "border-primary/60 bg-primary/15 text-primary hover:bg-primary/20"
+                          : "border-border bg-muted/40 text-muted-foreground hover:border-primary/40 hover:text-foreground"
+                      }`}
+                      onClick={() => updateConfig("llmModel", model)}
+                    >
+                      {model}
+                    </Button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="space-y-1 text-xs text-muted-foreground">
+              <p>{translate("system:publicRelayHelp")}</p>
+              <p>{translate("system:privateRelayHelp")}</p>
+              {metadata.allowCustomEndpoints === false && <p role="note" className="font-semibold text-amber-500">{translate("system:restrictedEndpoints")}</p>}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <Label htmlFor="llm-effort" className="text-xs font-bold text-muted-foreground uppercase">{translate("system:reasoningEffort")}</Label>
+                <Select value={llm.llmReasoningEffort || "default"} disabled={!currentProvider?.supportsReasoningEffort}
+                  onValueChange={value => updateConfig("llmReasoningEffort", value === "default" ? "" : value as LLMSettings["llmReasoningEffort"])}>
+                  <SelectTrigger id="llm-effort" className="h-10 cyber-input font-mono text-sm"><SelectValue /></SelectTrigger>
+                  <SelectContent className="cyber-dialog border-border">
+                    {(["default", "none", "low", "medium", "high", "xhigh", "max"] as const).map(value =>
+                      <SelectItem key={value} value={value} className="font-mono text-sm py-1.5">{translate(`system:effort_${value}`)}</SelectItem>
+                    )}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="llm-headers" className="text-xs font-bold text-muted-foreground uppercase">{translate("system:customHeaders")}</Label>
+                <Textarea id="llm-headers" rows={1} className="min-h-10 cyber-input font-mono text-sm" value={llm.llmCustomHeaders}
+                  aria-invalid={invalidHeaders} aria-describedby={invalidHeaders ? "llm-headers-error" : undefined}
+                  placeholder='{"X-Gateway-ID": "example"}' onChange={event => updateConfig("llmCustomHeaders", event.target.value)} />
+                {invalidHeaders && <p role="alert" id="llm-headers-error" className="text-xs text-destructive">{translate("system:invalidHeaders")}</p>}
               </div>
             </div>
 
             {/* Test Connection */}
             <div className="pt-4 border-t border-border border-dashed flex items-center justify-between flex-wrap gap-4">
               <div className="text-sm">
-                <span className="font-bold text-foreground">测试连接</span>
-                <span className="text-muted-foreground ml-2">验证配置是否正确</span>
+                <span className="font-bold text-foreground">{translate("system:testConnection")}</span>
+                <span className="text-muted-foreground ml-2">{translate("system:verifyYourConfiguration")}</span>
               </div>
               <Button
                 onClick={testLLMConnection}
-                disabled={testingLLM || (!isConfigured && config.llmProvider !== 'ollama')}
+                disabled={testingLLM || !isConfigured || invalidHeaders}
                 className="cyber-btn-primary h-10"
               >
                 {testingLLM ? (
                   <>
                     <div className="loading-spinner w-4 h-4 mr-2" />
-                    测试中...
+                    {translate("system:testing")}
                   </>
                 ) : (
                   <>
                     <PlayCircle className="w-4 h-4 mr-2" />
-                    测试
+                    {translate("system:testConnection")}
                   </>
                 )}
               </Button>
@@ -517,33 +514,35 @@ export function SystemConfig() {
                       onClick={() => setShowDebugInfo(!showDebugInfo)}
                       className="text-xs text-muted-foreground hover:text-foreground underline"
                     >
-                      {showDebugInfo ? '隐藏调试信息' : '显示调试信息'}
+                      {showDebugInfo ? translate("system:hideDebugInformation") : translate("system:showDebugInformation")}
                     </button>
                   )}
                 </div>
                 {showDebugInfo && llmTestResult.debug && (
                   <div className="mt-3 pt-3 border-t border-border/50">
                     <div className="text-xs font-mono space-y-1 text-muted-foreground">
-                      <div className="font-bold text-foreground mb-2">连接信息:</div>
-                      <div>Provider: <span className="text-foreground">{String(llmTestResult.debug.provider)}</span></div>
-                      <div>Model: <span className="text-foreground">{String(llmTestResult.debug.model_used || llmTestResult.debug.model_requested || 'N/A')}</span></div>
+                      <div className="font-bold text-foreground mb-2">{translate("system:connectionDetails")}</div>
+                      <div>{translate("common:uiProvider")} <span className="text-foreground">{String(llmTestResult.debug.provider)}</span></div>
+                      <div>{translate("common:uiModel")} <span className="text-foreground">{String(llmTestResult.debug.model_used || llmTestResult.debug.model_requested || 'N/A')}</span></div>
                       <div>Base URL: <span className="text-foreground">{String(llmTestResult.debug.base_url_used || llmTestResult.debug.base_url_requested || '(default)')}</span></div>
-                      <div>Adapter: <span className="text-foreground">{String(llmTestResult.debug.adapter_type || 'N/A')}</span></div>
-                      <div>API Key: <span className="text-foreground">{String(llmTestResult.debug.api_key_prefix)} (长度: {String(llmTestResult.debug.api_key_length)})</span></div>
-                      <div>耗时: <span className="text-foreground">{String(llmTestResult.debug.elapsed_time_ms || 'N/A')} ms</span></div>
+                      <div>{translate("common:uiAdapter")} <span className="text-foreground">{String(llmTestResult.debug.adapter_type || 'N/A')}</span></div>
+                      {typeof llmTestResult.debug.api_key_length === "number" && (
+                        <div>{translate("system:explicitKeyLength", { length: llmTestResult.debug.api_key_length })}</div>
+                      )}
+                      <div>{translate("system:elapsed")} <span className="text-foreground">{String(llmTestResult.debug.elapsed_time_ms ?? 'N/A')} ms</span></div>
 
                       {/* 用户保存的配置参数 */}
                       {llmTestResult.debug.saved_config && (
                         <div className="mt-3 pt-2 border-t border-border/30">
-                          <div className="font-bold text-cyan-400 mb-2">已保存的配置参数:</div>
+                          <div className="font-bold text-cyan-400 mb-2">{translate("system:savedSettings")}</div>
                           <div className="grid grid-cols-2 gap-x-4 gap-y-1">
-                            <div>温度: <span className="text-foreground">{String((llmTestResult.debug.saved_config as Record<string, unknown>).temperature ?? 'N/A')}</span></div>
-                            <div>最大Tokens: <span className="text-foreground">{String((llmTestResult.debug.saved_config as Record<string, unknown>).max_tokens ?? 'N/A')}</span></div>
-                            <div>超时: <span className="text-foreground">{String((llmTestResult.debug.saved_config as Record<string, unknown>).timeout_ms ?? 'N/A')} ms</span></div>
-                            <div>请求间隔: <span className="text-foreground">{String((llmTestResult.debug.saved_config as Record<string, unknown>).gap_ms ?? 'N/A')} ms</span></div>
-                            <div>并发数: <span className="text-foreground">{String((llmTestResult.debug.saved_config as Record<string, unknown>).concurrency ?? 'N/A')}</span></div>
-                            <div>最大文件数: <span className="text-foreground">{String((llmTestResult.debug.saved_config as Record<string, unknown>).max_analyze_files ?? 'N/A')}</span></div>
-                            <div>输出语言: <span className="text-foreground">{String((llmTestResult.debug.saved_config as Record<string, unknown>).output_language ?? 'N/A')}</span></div>
+                            <div>{translate("system:temperature")} <span className="text-foreground">{String((llmTestResult.debug.saved_config as Record<string, unknown>).temperature ?? 'N/A')}</span></div>
+                            <div>{translate("system:maximumTokens")} <span className="text-foreground">{String((llmTestResult.debug.saved_config as Record<string, unknown>).max_tokens ?? 'N/A')}</span></div>
+                            <div>{translate("system:timeout")} <span className="text-foreground">{String((llmTestResult.debug.saved_config as Record<string, unknown>).timeout_ms ?? 'N/A')} ms</span></div>
+                            <div>{translate("system:requestInterval")} <span className="text-foreground">{String((llmTestResult.debug.saved_config as Record<string, unknown>).gap_ms ?? 'N/A')} ms</span></div>
+                            <div>{translate("system:concurrency")} <span className="text-foreground">{String((llmTestResult.debug.saved_config as Record<string, unknown>).concurrency ?? 'N/A')}</span></div>
+                            <div>{translate("system:maximumFiles")} <span className="text-foreground">{String((llmTestResult.debug.saved_config as Record<string, unknown>).max_analyze_files ?? 'N/A')}</span></div>
+                            <div>{translate("system:outputLanguage")} <span className="text-foreground">{String((llmTestResult.debug.saved_config as Record<string, unknown>).output_language ?? 'N/A')}</span></div>
                           </div>
                         </div>
                       )}
@@ -551,27 +550,27 @@ export function SystemConfig() {
                       {/* 测试时实际使用的参数 */}
                       {llmTestResult.debug.test_params && (
                         <div className="mt-2 pt-2 border-t border-border/30">
-                          <div className="font-bold text-emerald-400 mb-2">测试时使用的参数:</div>
+                          <div className="font-bold text-emerald-400 mb-2">{translate("system:testParameters")}</div>
                           <div className="grid grid-cols-3 gap-x-4">
-                            <div>温度: <span className="text-foreground">{String((llmTestResult.debug.test_params as Record<string, unknown>).temperature ?? 'N/A')}</span></div>
-                            <div>超时: <span className="text-foreground">{String((llmTestResult.debug.test_params as Record<string, unknown>).timeout ?? 'N/A')}s</span></div>
-                            <div>MaxTokens: <span className="text-foreground">{String((llmTestResult.debug.test_params as Record<string, unknown>).max_tokens ?? 'N/A')}</span></div>
+                            <div>{translate("system:temperature")} <span className="text-foreground">{String((llmTestResult.debug.test_params as Record<string, unknown>).temperature ?? 'N/A')}</span></div>
+                            <div>{translate("system:timeout")} <span className="text-foreground">{String((llmTestResult.debug.test_params as Record<string, unknown>).timeout ?? 'N/A')}s</span></div>
+                            <div>{translate("common:uiMaxtokens")} <span className="text-foreground">{String((llmTestResult.debug.test_params as Record<string, unknown>).max_tokens ?? 'N/A')}</span></div>
                           </div>
                         </div>
                       )}
 
                       {llmTestResult.debug.error_category && (
-                        <div className="mt-2">错误类型: <span className="text-rose-400">{String(llmTestResult.debug.error_category)}</span></div>
+                        <div className="mt-2">{translate("system:errorCategory")} <span className="text-rose-400">{String(llmTestResult.debug.error_category)}</span></div>
                       )}
                       {llmTestResult.debug.error_type && (
-                        <div>异常类型: <span className="text-rose-400">{String(llmTestResult.debug.error_type)}</span></div>
+                        <div>{translate("system:exceptionType")} <span className="text-rose-400">{String(llmTestResult.debug.error_type)}</span></div>
                       )}
                       {llmTestResult.debug.status_code && (
-                        <div>HTTP 状态码: <span className="text-rose-400">{String(llmTestResult.debug.status_code)}</span></div>
+                        <div>{translate("system:httpStatus")} <span className="text-rose-400">{String(llmTestResult.debug.status_code)}</span></div>
                       )}
                       {llmTestResult.debug.api_response && (
                         <div className="mt-2">
-                          <div className="font-bold text-amber-400">API 服务器返回:</div>
+                          <div className="font-bold text-amber-400">{translate("system:apiResponse")}</div>
                           <pre className="mt-1 p-2 bg-amber-500/10 border border-amber-500/30 rounded text-xs overflow-x-auto">
                             {String(llmTestResult.debug.api_response)}
                           </pre>
@@ -579,7 +578,7 @@ export function SystemConfig() {
                       )}
                       {llmTestResult.debug.error_message && (
                         <div className="mt-2">
-                          <div className="font-bold text-foreground">完整错误信息:</div>
+                          <div className="font-bold text-foreground">{translate("system:fullErrorMessage")}</div>
                           <pre className="mt-1 p-2 bg-background/50 rounded text-xs overflow-x-auto max-h-32 overflow-y-auto">
                             {String(llmTestResult.debug.error_message)}
                           </pre>
@@ -587,7 +586,7 @@ export function SystemConfig() {
                       )}
                       {llmTestResult.debug.traceback && (
                         <details className="mt-2">
-                          <summary className="cursor-pointer text-muted-foreground hover:text-foreground">完整堆栈跟踪</summary>
+                          <summary className="cursor-pointer text-muted-foreground hover:text-foreground">{translate("system:fullStackTrace")}</summary>
                           <pre className="mt-1 p-2 bg-background/50 rounded text-xs overflow-x-auto max-h-48 overflow-y-auto whitespace-pre-wrap">
                             {String(llmTestResult.debug.traceback)}
                           </pre>
@@ -601,26 +600,26 @@ export function SystemConfig() {
 
             {/* Advanced Parameters */}
             <details open className="pt-4 border-t border-border border-dashed">
-              <summary className="font-bold uppercase cursor-pointer hover:text-primary text-muted-foreground text-sm">高级参数</summary>
+              <summary className="font-bold uppercase cursor-pointer hover:text-primary text-muted-foreground text-sm">{translate("system:advancedParameters")}</summary>
 
               {/* LLM基础参数 */}
               <div className="mt-4 mb-2">
-                <span className="text-xs text-muted-foreground uppercase font-semibold">LLM 基础参数</span>
+                <span className="text-xs text-muted-foreground uppercase font-semibold">{translate("system:llmParameters")}</span>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="space-y-2">
-                  <Label className="text-xs text-muted-foreground uppercase">请求超时 (毫秒)</Label>
-                  <Input
+                  <Label htmlFor="llmTimeout" className="text-xs text-muted-foreground uppercase">{translate("system:requestTimeoutMs")}</Label>
+                  <Input id="llmTimeout"
                     type="number"
                     value={config.llmTimeout}
                     onChange={(e) => updateConfig('llmTimeout', Number(e.target.value))}
                     className="h-10 cyber-input"
                   />
-                  <p className="text-xs text-muted-foreground">单次LLM请求的超时时间</p>
+                  <p className="text-xs text-muted-foreground">{translate("system:timeLimitForASingleLlmRequest")}</p>
                 </div>
                 <div className="space-y-2">
-                  <Label className="text-xs text-muted-foreground uppercase">温度 (0-2)</Label>
-                  <Input
+                  <Label htmlFor="llmTemperature" className="text-xs text-muted-foreground uppercase">{translate("system:temperature02")}</Label>
+                  <Input id="llmTemperature"
                     type="number"
                     step="0.1"
                     min="0"
@@ -629,89 +628,80 @@ export function SystemConfig() {
                     onChange={(e) => updateConfig('llmTemperature', Number(e.target.value))}
                     className="h-10 cyber-input"
                   />
-                  <p className="text-xs text-muted-foreground">控制输出随机性，越低越确定</p>
+                  <p className="text-xs text-muted-foreground">{translate("system:lowerValuesMakeOutputMoreDeterministic")}</p>
                 </div>
                 <div className="space-y-2">
-                  <Label className="text-xs text-muted-foreground uppercase">最大 Tokens</Label>
-                  <Input
+                  <Label htmlFor="llmMaxTokens" className="text-xs text-muted-foreground uppercase">{translate("system:maxOutputTokens")}</Label>
+                  <Input id="llmMaxTokens"
                     type="number"
                     value={config.llmMaxTokens}
                     onChange={(e) => updateConfig('llmMaxTokens', Number(e.target.value))}
                     className="h-10 cyber-input"
                   />
-                  <p className="text-xs text-muted-foreground">单次请求最大输出Token数</p>
+                  <p className="text-xs text-muted-foreground">{translate("system:maximumOutputTokensPerRequest")}</p>
                 </div>
               </div>
 
               {/* Agent超时配置 */}
               <div className="mt-6 mb-2">
-                <span className="text-xs text-muted-foreground uppercase font-semibold">Agent 超时配置</span>
+                <span className="text-xs text-muted-foreground uppercase font-semibold">{translate("system:agentTimeouts")}</span>
+                <p className="mt-1 text-xs text-muted-foreground">{translate("system:engineTimeouts")}</p>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="space-y-2">
-                  <Label className="text-xs text-muted-foreground uppercase">首Token超时 (秒)</Label>
-                  <Input
+                  <Label htmlFor="llmFirstTokenTimeout" className="text-xs text-muted-foreground uppercase">{translate("system:firstTokenTimeoutSeconds")}</Label>
+                  <Input id="llmFirstTokenTimeout"
                     type="number"
                     value={config.llmFirstTokenTimeout}
                     onChange={(e) => updateConfig('llmFirstTokenTimeout', Number(e.target.value))}
                     className="h-10 cyber-input"
                   />
-                  <p className="text-xs text-muted-foreground">等待LLM首个Token的超时时间</p>
+                  <p className="text-xs text-muted-foreground">{translate("system:timeToWaitForTheFirstToken")}</p>
                 </div>
                 <div className="space-y-2">
-                  <Label className="text-xs text-muted-foreground uppercase">流式超时 (秒)</Label>
-                  <Input
+                  <Label htmlFor="llmStreamTimeout" className="text-xs text-muted-foreground uppercase">{translate("system:streamTimeoutSeconds")}</Label>
+                  <Input id="llmStreamTimeout"
                     type="number"
                     value={config.llmStreamTimeout}
                     onChange={(e) => updateConfig('llmStreamTimeout', Number(e.target.value))}
                     className="h-10 cyber-input"
                   />
-                  <p className="text-xs text-muted-foreground">流式输出中两个Token间的超时</p>
+                  <p className="text-xs text-muted-foreground">{translate("system:maximumTimeBetweenStreamedTokens")}</p>
                 </div>
                 <div className="space-y-2">
-                  <Label className="text-xs text-muted-foreground uppercase">工具超时 (秒)</Label>
-                  <Input
+                  <Label htmlFor="toolTimeout" className="text-xs text-muted-foreground uppercase">{translate("system:toolTimeoutSeconds")}</Label>
+                  <Input id="toolTimeout"
                     type="number"
                     value={config.toolTimeout}
                     onChange={(e) => updateConfig('toolTimeout', Number(e.target.value))}
                     className="h-10 cyber-input"
                   />
-                  <p className="text-xs text-muted-foreground">单个工具执行的默认超时时间</p>
+                  <p className="text-xs text-muted-foreground">{translate("system:defaultTimeLimitForOneToolInvocation")}</p>
                 </div>
                 <div className="space-y-2">
-                  <Label className="text-xs text-muted-foreground uppercase">子Agent超时 (秒)</Label>
-                  <Input
+                  <Label htmlFor="subAgentTimeout" className="text-xs text-muted-foreground uppercase">{translate("system:subAgentTimeoutArchitectHunterCriticVerifier")}</Label>
+                  <Input id="subAgentTimeout"
                     type="number"
                     value={config.subAgentTimeout}
                     onChange={(e) => updateConfig('subAgentTimeout', Number(e.target.value))}
                     className="h-10 cyber-input"
                   />
-                  <p className="text-xs text-muted-foreground">子Agent (Recon/Analysis/Verification) 超时</p>
+                  <p className="text-xs text-muted-foreground">{translate("system:subAgentSeconds")}</p>
                 </div>
                 <div className="space-y-2">
-                  <Label className="text-xs text-muted-foreground uppercase">总超时 (秒)</Label>
-                  <Input
+                  <Label htmlFor="agentTimeout" className="text-xs text-muted-foreground uppercase">{translate("system:totalTimeoutSeconds")}</Label>
+                  <Input id="agentTimeout"
                     type="number"
                     value={config.agentTimeout}
                     onChange={(e) => updateConfig('agentTimeout', Number(e.target.value))}
                     className="h-10 cyber-input"
                   />
-                  <p className="text-xs text-muted-foreground">整个Agent审计任务的最大时间</p>
+                  <p className="text-xs text-muted-foreground">{translate("system:maximumDurationOfTheAuditTask")}</p>
                 </div>
               </div>
             </details>
           </div>
 
-          {/* Usage Notes */}
-          <div className="bg-muted border border-border p-4 rounded-lg text-xs space-y-2">
-            <p className="font-bold uppercase text-muted-foreground flex items-center gap-2">
-              <Info className="w-4 h-4 text-sky-400" />
-              配置说明
-            </p>
-            <p className="text-muted-foreground">• <strong className="text-muted-foreground">LiteLLM 统一适配</strong>: 大多数提供商通过 LiteLLM 统一处理，支持自动重试和负载均衡</p>
-            <p className="text-muted-foreground">• <strong className="text-muted-foreground">原生适配器</strong>: 百度、MiniMax、豆包因 API 格式特殊，使用专用适配器</p>
-            <p className="text-muted-foreground">• <strong className="text-muted-foreground">API 中转站</strong>: 在 Base URL 填入中转站地址即可，API Key 填中转站提供的 Key</p>
-          </div>
         </TabsContent>
 
         {/* Analysis Parameters */}
@@ -719,47 +709,47 @@ export function SystemConfig() {
           <div className="cyber-card p-6 space-y-6">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               <div className="space-y-2">
-                <Label className="text-xs font-bold text-muted-foreground uppercase">最大分析文件数</Label>
-                <Input
+                <Label htmlFor="maxAnalyzeFiles" className="text-xs font-bold text-muted-foreground uppercase">{translate("system:maximumFilesToAnalyze")}</Label>
+                <Input id="maxAnalyzeFiles"
                   type="number"
                   value={config.maxAnalyzeFiles}
                   onChange={(e) => updateConfig('maxAnalyzeFiles', Number(e.target.value))}
                   className="h-10 cyber-input"
                 />
-                <p className="text-xs text-muted-foreground">单次任务最多处理的文件数量，0 表示不限制</p>
+                <p className="text-xs text-muted-foreground">{translate("system:maximumFilesPerTaskSetTo0ForUnlimited")}</p>
               </div>
               <div className="space-y-2">
-                <Label className="text-xs font-bold text-muted-foreground uppercase">LLM 并发数</Label>
-                <Input
+                <Label htmlFor="llmConcurrency" className="text-xs font-bold text-muted-foreground uppercase">{translate("system:llmConcurrency")}</Label>
+                <Input id="llmConcurrency"
                   type="number"
                   value={config.llmConcurrency}
                   onChange={(e) => updateConfig('llmConcurrency', Number(e.target.value))}
                   className="h-10 cyber-input"
                 />
-                <p className="text-xs text-muted-foreground">同时发送的 LLM 请求数量</p>
+                <p className="text-xs text-muted-foreground">{translate("system:numberOfSimultaneousLlmRequests")}</p>
               </div>
               <div className="space-y-2">
-                <Label className="text-xs font-bold text-muted-foreground uppercase">请求间隔 (毫秒)</Label>
-                <Input
+                <Label htmlFor="llmGapMs" className="text-xs font-bold text-muted-foreground uppercase">{translate("system:requestIntervalMs")}</Label>
+                <Input id="llmGapMs"
                   type="number"
                   value={config.llmGapMs}
                   onChange={(e) => updateConfig('llmGapMs', Number(e.target.value))}
                   className="h-10 cyber-input"
                 />
-                <p className="text-xs text-muted-foreground">每个请求之间的延迟时间</p>
+                <p className="text-xs text-muted-foreground">{translate("system:delayBetweenRequests")}</p>
               </div>
               <div className="space-y-2">
-                <Label className="text-xs font-bold text-muted-foreground uppercase">输出语言</Label>
+                <Label htmlFor="output-language" className="text-xs font-bold text-muted-foreground uppercase">{translate("system:outputLanguageLabel")}</Label>
                 <Select value={config.outputLanguage} onValueChange={(v) => updateConfig('outputLanguage', v)}>
-                  <SelectTrigger className="h-10 cyber-input">
+                  <SelectTrigger id="output-language" className="h-10 cyber-input">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent className="cyber-dialog border-border">
-                    <SelectItem value="zh-CN" className="font-mono">🇨🇳 中文</SelectItem>
+                    <SelectItem value="zh-CN" className="font-mono">{translate("system:chinese")}</SelectItem>
                     <SelectItem value="en-US" className="font-mono">🇺🇸 English</SelectItem>
                   </SelectContent>
                 </Select>
-                <p className="text-xs text-muted-foreground">代码审查结果的输出语言</p>
+                <p className="text-xs text-muted-foreground">{translate("system:languageForCodeReviewResults")}</p>
               </div>
             </div>
           </div>
@@ -769,8 +759,8 @@ export function SystemConfig() {
         <TabsContent value="git" className="space-y-6">
           <div className="cyber-card p-6 space-y-6">
             <div className="space-y-2">
-              <Label className="text-xs font-bold text-muted-foreground uppercase">GitHub Token (可选)</Label>
-              <Input
+              <Label htmlFor="githubToken" className="text-xs font-bold text-muted-foreground uppercase">{translate("system:githubTokenOptional")}</Label>
+              <Input id="githubToken"
                 type="password"
                 value={config.githubToken}
                 onChange={(e) => updateConfig('githubToken', e.target.value)}
@@ -778,15 +768,15 @@ export function SystemConfig() {
                 className="h-10 cyber-input"
               />
               <p className="text-xs text-muted-foreground">
-                用于访问私有仓库。获取:{' '}
+                {translate("system:forPrivateRepositoriesGetATokenFrom")}{' '}
                 <a href="https://github.com/settings/tokens" target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
                   github.com/settings/tokens
                 </a>
               </p>
             </div>
             <div className="space-y-2">
-              <Label className="text-xs font-bold text-muted-foreground uppercase">GitLab Token (可选)</Label>
-              <Input
+              <Label htmlFor="gitlabToken" className="text-xs font-bold text-muted-foreground uppercase">{translate("system:gitlabTokenOptional")}</Label>
+              <Input id="gitlabToken"
                 type="password"
                 value={config.gitlabToken}
                 onChange={(e) => updateConfig('gitlabToken', e.target.value)}
@@ -794,15 +784,15 @@ export function SystemConfig() {
                 className="h-10 cyber-input"
               />
               <p className="text-xs text-muted-foreground">
-                用于访问私有仓库。获取:{' '}
+                {translate("system:forPrivateRepositoriesGetATokenFrom")}{' '}
                 <a href="https://gitlab.com/-/profile/personal_access_tokens" target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
                   gitlab.com/-/profile/personal_access_tokens
                 </a>
               </p>
             </div>
             <div className="space-y-2">
-              <Label className="text-xs font-bold text-muted-foreground uppercase">Gitea Token (可选)</Label>
-              <Input
+              <Label htmlFor="giteaToken" className="text-xs font-bold text-muted-foreground uppercase">{translate("system:giteaTokenOptional")}</Label>
+              <Input id="giteaToken"
                 type="password"
                 value={config.giteaToken}
                 onChange={(e) => updateConfig('giteaToken', e.target.value)}
@@ -810,7 +800,7 @@ export function SystemConfig() {
                 className="h-10 cyber-input"
               />
               <p className="text-xs text-muted-foreground">
-                用于访问 Gitea 私有仓库。获取:{' '}
+                {translate("system:forPrivateGiteaRepositoriesGetATokenFrom")}{' '}
                 <span className="text-primary">
                   [your-gitea-instance]/user/settings/applications
                 </span>
@@ -819,10 +809,10 @@ export function SystemConfig() {
             <div className="bg-muted border border-border p-4 rounded-lg text-xs">
               <p className="font-bold text-muted-foreground flex items-center gap-2 mb-2">
                 <Info className="w-4 h-4 text-sky-400" />
-                提示
+                {translate("common:tip")}
               </p>
-              <p className="text-muted-foreground">• 公开仓库无需配置 Token</p>
-              <p className="text-muted-foreground">• 私有仓库需要配置对应平台的 Token</p>
+              <p className="text-muted-foreground">{translate("system:publicRepositoriesDoNotRequireAToken")}</p>
+              <p className="text-muted-foreground">{translate("system:privateRepositoriesRequireATokenForTheirHostingPlatform")}</p>
             </div>
           </div>
 
@@ -830,7 +820,7 @@ export function SystemConfig() {
           <div className="cyber-card p-6 space-y-4">
             <div className="flex items-center gap-3 mb-2">
               <Key className="w-5 h-5 text-emerald-400" />
-              <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">SSH 密钥管理</h3>
+              <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">{translate("system:sshKeys")}</h3>
             </div>
 
             <div className="flex items-start gap-3 p-4 bg-emerald-500/10 border border-emerald-500/20 rounded-lg">
@@ -841,10 +831,10 @@ export function SystemConfig() {
               </div>
               <div className="flex-1 min-w-0">
                 <p className="text-sm text-foreground font-medium mb-1">
-                  使用 SSH 密钥访问 Git 仓库
+                  {translate("system:accessGitRepositoriesOverSsh")}
                 </p>
                 <p className="text-xs text-muted-foreground leading-relaxed">
-                  生成 SSH 密钥对后，将公钥添加到 GitHub/GitLab，即可使用 SSH URL 访问私有仓库。私钥将被加密存储。
+                  {translate("system:generateAnSshKeyPairAndAddThePublic")}
                 </p>
               </div>
             </div>
@@ -854,7 +844,7 @@ export function SystemConfig() {
                 <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-muted/50 mb-4">
                   <Key className="w-8 h-8 text-muted-foreground" />
                 </div>
-                <p className="text-sm text-muted-foreground mb-4">尚未生成 SSH 密钥</p>
+                <p className="text-sm text-muted-foreground mb-4">{translate("system:noSshKeyYet")}</p>
                 <Button
                   onClick={handleGenerateSSHKey}
                   disabled={generatingKey}
@@ -863,12 +853,12 @@ export function SystemConfig() {
                   {generatingKey ? (
                     <>
                       <div className="loading-spinner w-4 h-4 mr-2" />
-                      生成中...
+                      {translate("system:generating")}
                     </>
                   ) : (
                     <>
                       <Key className="w-4 h-4 mr-2" />
-                      生成 SSH 密钥
+                      {translate("system:generateSshKey")}
                     </>
                   )}
                 </Button>
@@ -880,7 +870,7 @@ export function SystemConfig() {
                   <div className="flex items-center justify-between">
                     <Label className="text-xs font-bold text-muted-foreground uppercase flex items-center gap-2">
                       <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-                      SSH 公钥
+                      {translate("system:sshPublicKey")}
                     </Label>
                     <Button
                       size="sm"
@@ -889,7 +879,7 @@ export function SystemConfig() {
                       className="h-8 text-xs"
                     >
                       <Copy className="w-3 h-3 mr-1" />
-                      复制
+                      {translate("common:copy")}
                     </Button>
                   </div>
                   <Textarea
@@ -902,7 +892,7 @@ export function SystemConfig() {
                   {sshKey.fingerprint && (
                     <div className="p-3 bg-muted/50 rounded border border-border">
                       <Label className="text-xs font-bold text-muted-foreground uppercase mb-1 block">
-                        公钥指纹 (SHA256)
+                        {translate("system:publicKeyFingerprintSha256")}
                       </Label>
                       <code className="text-xs text-emerald-400 font-mono break-all">
                         {sshKey.fingerprint}
@@ -911,14 +901,14 @@ export function SystemConfig() {
                   )}
 
                   <p className="text-xs text-muted-foreground">
-                    请将此公钥添加到 <a href="https://github.com/settings/keys" target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">GitHub</a> 或 <a href="https://gitlab.com/-/profile/keys" target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">GitLab</a> 账户
+                    {translate("system:addThisPublicKeyToYour")} <a href="https://github.com/settings/keys" target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">GitHub</a> {translate("system:or")} <a href="https://gitlab.com/-/profile/keys" target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">GitLab</a> {translate("system:account")}
                   </p>
                 </div>
 
                 {/* Test SSH Connection */}
                 <div className="space-y-2 pt-4 border-t border-border">
                   <Label className="text-xs font-bold text-muted-foreground uppercase">
-                    测试 SSH 连接
+                    {translate("system:testSshConnection")}
                   </Label>
                   <div className="flex gap-2">
                     <Input
@@ -935,12 +925,12 @@ export function SystemConfig() {
                       {testingKey ? (
                         <>
                           <div className="loading-spinner w-4 h-4 mr-2" />
-                          测试中...
+                          {translate("system:testing")}
                         </>
                       ) : (
                         <>
                           <Terminal className="w-4 h-4 mr-2" />
-                          测试连接
+                          {translate("system:testConnection")}
                         </>
                       )}
                     </Button>
@@ -958,12 +948,12 @@ export function SystemConfig() {
                     {clearingKnownHosts ? (
                       <>
                         <div className="loading-spinner w-4 h-4 mr-2" />
-                        清理中...
+                        {translate("system:clearing")}
                       </>
                     ) : (
                       <>
                         <ServerCrash className="w-4 h-4 mr-2" />
-                        清理 known_hosts
+                        {translate("system:clearKnownHosts")}
                       </>
                     )}
                   </Button>
@@ -973,7 +963,7 @@ export function SystemConfig() {
                     className="bg-rose-500/20 hover:bg-rose-500/30 text-rose-400 border border-rose-500/30 h-10"
                   >
                     <Trash2 className="w-4 h-4 mr-2" />
-                    删除密钥
+                    {translate("system:deleteKey")}
                   </Button>
                 </div>
               </div>
@@ -986,7 +976,7 @@ export function SystemConfig() {
       {hasChanges && (
         <div className="fixed bottom-6 right-6 cyber-card p-4 z-50">
           <Button onClick={saveConfig} className="cyber-btn-primary h-12">
-            <Save className="w-4 h-4 mr-2" /> 保存所有更改
+            <Save className="w-4 h-4 mr-2" /> {translate("system:saveAllChanges")}
           </Button>
         </div>
       )}
@@ -997,15 +987,15 @@ export function SystemConfig() {
           <AlertDialogHeader>
             <AlertDialogTitle className="text-lg font-bold uppercase text-foreground flex items-center gap-2">
               <Trash2 className="w-5 h-5 text-rose-400" />
-              确认删除 SSH 密钥？
+              {translate("system:deleteSshKey")}
             </AlertDialogTitle>
             <AlertDialogDescription className="text-muted-foreground">
-              删除后将无法使用 SSH 方式访问 Git 仓库，需要重新生成密钥。此操作不可恢复。
+              {translate("system:deletingTheKeyRemovesSshAccessToGitRepositories")}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel className="cyber-btn-outline" disabled={deletingKey}>
-              取消
+              {translate("common:cancel")}
             </AlertDialogCancel>
             <AlertDialogAction
               onClick={handleDeleteSSHKey}
@@ -1015,15 +1005,15 @@ export function SystemConfig() {
               {deletingKey ? (
                 <>
                   <div className="loading-spinner w-4 h-4 mr-2" />
-                  删除中...
+                  {translate("system:deleting")}
                 </>
               ) : (
-                "确认删除"
+                translate("common:confirmDeletion")
               )}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </div>
+    </fieldset>
   );
 }

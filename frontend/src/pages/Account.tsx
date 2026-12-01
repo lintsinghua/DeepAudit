@@ -3,6 +3,8 @@
  * Cyberpunk Terminal Aesthetic
  */
 
+import { uiLocale } from "@/i18n";
+import { useTranslation } from "react-i18next";
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { Button } from "@/components/ui/button";
@@ -29,6 +31,7 @@ import { toast } from "sonner";
 import type { Profile } from "@/shared/types";
 
 export default function Account() {
+  const { t: translate } = useTranslation();
   const navigate = useNavigate();
   const { logout } = useAuth();
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -65,7 +68,7 @@ export default function Account() {
       });
     } catch (error) {
       console.error('Failed to load profile:', error);
-      toast.error("加载账号信息失败");
+      toast.error(translate("auth:couldNotLoadAccount"));
     } finally {
       setLoading(false);
     }
@@ -76,10 +79,10 @@ export default function Account() {
       setSaving(true);
       const res = await apiClient.put('/users/me', form);
       setProfile(res.data);
-      toast.success("账号信息已更新");
+      toast.success(translate("auth:accountUpdated"));
     } catch (error) {
       console.error('Failed to update profile:', error);
-      toast.error("更新失败");
+      toast.error(translate("common:updateFailed"));
     } finally {
       setSaving(false);
     }
@@ -87,26 +90,26 @@ export default function Account() {
 
   const handleChangePassword = async () => {
     if (!passwordForm.new_password || !passwordForm.confirm_password) {
-      toast.error("请填写新密码");
+      toast.error(translate("auth:enterANewPassword"));
       return;
     }
     if (passwordForm.new_password !== passwordForm.confirm_password) {
-      toast.error("两次输入的密码不一致");
+      toast.error(translate("auth:passwordsDoNotMatch"));
       return;
     }
     if (passwordForm.new_password.length < 6) {
-      toast.error("密码长度至少6位");
+      toast.error(translate("auth:useAtLeast6Characters"));
       return;
     }
 
     try {
       setChangingPassword(true);
       await apiClient.put('/users/me', { password: passwordForm.new_password });
-      toast.success("密码已更新");
+      toast.success(translate("auth:passwordUpdated"));
       setPasswordForm({ current_password: "", new_password: "", confirm_password: "" });
     } catch (error) {
       console.error('Failed to change password:', error);
-      toast.error("密码更新失败");
+      toast.error(translate("auth:couldNotUpdatePassword"));
     } finally {
       setChangingPassword(false);
     }
@@ -114,7 +117,7 @@ export default function Account() {
 
   const formatDate = (dateString?: string) => {
     if (!dateString) return "-";
-    return new Date(dateString).toLocaleDateString('zh-CN', {
+    return new Date(dateString).toLocaleDateString(uiLocale(), {
       year: 'numeric',
       month: 'long',
       day: 'numeric'
@@ -129,7 +132,7 @@ export default function Account() {
 
   const handleLogout = () => {
     logout();
-    toast.success("已退出登录");
+    toast.success(translate("auth:signedOut"));
     navigate('/login');
   };
 
@@ -143,7 +146,7 @@ export default function Account() {
       <div className="flex items-center justify-center min-h-screen cyber-bg-elevated">
         <div className="text-center space-y-4">
           <div className="loading-spinner mx-auto" />
-          <p className="text-muted-foreground font-mono text-sm uppercase tracking-wider">加载中...</p>
+          <p className="text-muted-foreground font-mono text-sm uppercase tracking-wider">{translate("common:loading")}</p>
         </div>
       </div>
     );
@@ -159,7 +162,7 @@ export default function Account() {
         <div className="cyber-card p-0">
           <div className="cyber-card-header">
             <User className="w-5 h-5 text-primary" />
-            <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">用户信息</h3>
+            <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">{translate("auth:profile")}</h3>
           </div>
           <div className="p-6 text-center">
             <div className="relative inline-block mb-4">
@@ -174,21 +177,21 @@ export default function Account() {
               </div>
             </div>
             <h4 className="text-lg font-bold text-foreground uppercase mb-1">
-              {profile?.full_name || "未设置姓名"}
+              {profile?.full_name || translate("auth:nameNotSet")}
             </h4>
             <p className="text-muted-foreground text-sm">{profile?.email}</p>
 
             <div className="mt-6 pt-6 border-t border-border space-y-3 text-left">
               <div className="flex items-center gap-3 text-sm">
                 <Shield className="w-4 h-4 text-violet-400" />
-                <span className="text-muted-foreground">角色:</span>
+                <span className="text-muted-foreground">{translate("auth:role")}</span>
                 <span className="text-violet-400 font-bold uppercase">
-                  {profile?.role === 'admin' ? '管理员' : '成员'}
+                  {profile?.role === 'admin' ? translate("auth:administrator") : translate("auth:member")}
                 </span>
               </div>
               <div className="flex items-center gap-3 text-sm">
                 <Calendar className="w-4 h-4 text-sky-400" />
-                <span className="text-muted-foreground">注册时间:</span>
+                <span className="text-muted-foreground">{translate("auth:registered")}</span>
                 <span className="text-foreground font-mono">{formatDate(profile?.created_at)}</span>
               </div>
             </div>
@@ -200,7 +203,7 @@ export default function Account() {
                 className="w-full cyber-btn-outline h-10"
               >
                 <UserPlus className="w-4 h-4 mr-2" />
-                切换账号
+                {translate("auth:switchAccount")}
               </Button>
               <Button
                 variant="destructive"
@@ -208,7 +211,7 @@ export default function Account() {
                 className="w-full bg-rose-500/20 hover:bg-rose-500/30 text-rose-400 border border-rose-500/30 h-10"
               >
                 <LogOut className="w-4 h-4 mr-2" />
-                退出登录
+                {translate("auth:signOut")}
               </Button>
             </div>
           </div>
@@ -218,13 +221,13 @@ export default function Account() {
         <div className="lg:col-span-2 cyber-card p-0">
           <div className="cyber-card-header">
             <Terminal className="w-5 h-5 text-primary" />
-            <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">基本信息</h3>
+            <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">{translate("common:profileDetails")}</h3>
           </div>
           <div className="p-6 space-y-6">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-2">
                 <Label htmlFor="email" className="text-xs font-bold text-muted-foreground uppercase flex items-center gap-2">
-                  <Mail className="w-3 h-3" /> 邮箱
+                  <Mail className="w-3 h-3" /> {translate("auth:email")}
                 </Label>
                 <Input
                   id="email"
@@ -232,29 +235,29 @@ export default function Account() {
                   disabled
                   className="cyber-input bg-muted text-muted-foreground cursor-not-allowed"
                 />
-                <p className="text-xs text-muted-foreground">邮箱不可修改</p>
+                <p className="text-xs text-muted-foreground">{translate("auth:emailAddressCannotBeChanged")}</p>
               </div>
               <div className="space-y-2">
                 <Label htmlFor="full_name" className="text-xs font-bold text-muted-foreground uppercase flex items-center gap-2">
-                  <User className="w-3 h-3" /> 姓名
+                  <User className="w-3 h-3" /> {translate("auth:name")}
                 </Label>
                 <Input
                   id="full_name"
                   value={form.full_name}
                   onChange={(e) => setForm({ ...form, full_name: e.target.value })}
-                  placeholder="请输入姓名"
+                  placeholder={translate("auth:enterName")}
                   className="cyber-input"
                 />
               </div>
               <div className="space-y-2">
                 <Label htmlFor="phone" className="text-xs font-bold text-muted-foreground uppercase flex items-center gap-2">
-                  <Phone className="w-3 h-3" /> 手机号
+                  <Phone className="w-3 h-3" /> {translate("auth:phoneNumber")}
                 </Label>
                 <Input
                   id="phone"
                   value={form.phone}
                   onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                  placeholder="请输入手机号"
+                  placeholder={translate("auth:enterPhoneNumber")}
                   className="cyber-input"
                 />
               </div>
@@ -263,12 +266,12 @@ export default function Account() {
             <div className="pt-6 border-t border-border">
               <h3 className="section-title text-sm mb-4 flex items-center gap-2">
                 <GitBranch className="w-4 h-4" />
-                代码托管账号
+                {translate("auth:codeHostingAccounts")}
               </h3>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-2">
                   <Label htmlFor="github" className="text-xs font-bold text-muted-foreground uppercase flex items-center gap-2">
-                    <GitBranch className="w-3 h-3" /> GitHub 用户名
+                    <GitBranch className="w-3 h-3" /> {translate("auth:githubUsername")}
                   </Label>
                   <Input
                     id="github"
@@ -280,7 +283,7 @@ export default function Account() {
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="gitlab" className="text-xs font-bold text-muted-foreground uppercase flex items-center gap-2">
-                    <GitBranch className="w-3 h-3" /> GitLab 用户名
+                    <GitBranch className="w-3 h-3" /> {translate("auth:gitlabUsername")}
                   </Label>
                   <Input
                     id="gitlab"
@@ -298,12 +301,12 @@ export default function Account() {
                 {saving ? (
                   <>
                     <div className="loading-spinner w-4 h-4 mr-2" />
-                    保存中...
+                    {translate("auth:saving")}
                   </>
                 ) : (
                   <>
                     <Save className="w-4 h-4 mr-2" />
-                    保存修改
+                    {translate("common:saveChanges")}
                   </>
                 )}
               </Button>
@@ -315,29 +318,29 @@ export default function Account() {
         <div className="lg:col-span-3 cyber-card p-0">
           <div className="cyber-card-header">
             <KeyRound className="w-5 h-5 text-amber-400" />
-            <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">修改密码</h3>
+            <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">{translate("auth:changePassword")}</h3>
           </div>
           <div className="p-6">
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div className="space-y-2">
-                <Label htmlFor="new_password" className="text-xs font-bold text-muted-foreground uppercase">新密码</Label>
+                <Label htmlFor="new_password" className="text-xs font-bold text-muted-foreground uppercase">{translate("auth:newPassword")}</Label>
                 <Input
                   id="new_password"
                   type="password"
                   value={passwordForm.new_password}
                   onChange={(e) => setPasswordForm({ ...passwordForm, new_password: e.target.value })}
-                  placeholder="输入新密码"
+                  placeholder={translate("auth:enterNewPassword")}
                   className="cyber-input"
                 />
               </div>
               <div className="space-y-2">
-                <Label htmlFor="confirm_password" className="text-xs font-bold text-muted-foreground uppercase">确认密码</Label>
+                <Label htmlFor="confirm_password" className="text-xs font-bold text-muted-foreground uppercase">{translate("auth:confirmPassword")}</Label>
                 <Input
                   id="confirm_password"
                   type="password"
                   value={passwordForm.confirm_password}
                   onChange={(e) => setPasswordForm({ ...passwordForm, confirm_password: e.target.value })}
-                  placeholder="再次输入新密码"
+                  placeholder={translate("auth:reEnterNewPassword")}
                   className="cyber-input"
                 />
               </div>
@@ -350,12 +353,12 @@ export default function Account() {
                   {changingPassword ? (
                     <>
                       <div className="loading-spinner w-4 h-4 mr-2" />
-                      更新中...
+                      {translate("auth:updating")}
                     </>
                   ) : (
                     <>
                       <KeyRound className="w-4 h-4 mr-2" />
-                      更新密码
+                      {translate("auth:updatePassword")}
                     </>
                   )}
                 </Button>
@@ -371,21 +374,21 @@ export default function Account() {
           <AlertDialogHeader>
             <AlertDialogTitle className="text-lg font-bold uppercase text-foreground flex items-center gap-2">
               <LogOut className="w-5 h-5 text-rose-400" />
-              确认退出登录？
+              {translate("auth:confirmSignOutTitle")}
             </AlertDialogTitle>
             <AlertDialogDescription className="text-muted-foreground">
-              退出后需要重新登录才能访问系统。
+              {translate("auth:signInAgainToAccessYourAccount")}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel className="cyber-btn-outline">
-              取消
+              {translate("common:cancel")}
             </AlertDialogCancel>
             <AlertDialogAction
               onClick={handleLogout}
               className="bg-rose-500/20 hover:bg-rose-500/30 text-rose-400 border border-rose-500/30"
             >
-              确认退出
+              {translate("auth:confirmSignOut")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

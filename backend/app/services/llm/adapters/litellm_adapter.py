@@ -8,13 +8,14 @@ LiteLLM 统一适配器
 - 流式输出: 支持逐 token 返回
 """
 
+import asyncio
 import json
 import logging
 from dataclasses import asdict
 from urllib.parse import urlsplit
 from typing import Dict, Any, Optional
 from ..tokenizer import TokenEstimator
-from ..base_adapter import BaseLLMAdapter
+from ..base_adapter import BaseLLMAdapter, model_http_client, _reject_redirect
 from ..types import (
     LLMConfig,
     LLMRequest,
@@ -23,6 +24,7 @@ from ..types import (
     LLMProvider,
     LLMError,
     DEFAULT_BASE_URLS,
+    is_allowlisted_endpoint, parse_custom_headers, validate_outbound_endpoint_ip,
 )
 from ..prompt_cache import prompt_cache_manager, estimate_tokens
 
@@ -72,11 +74,6 @@ def _tool_call(raw):
     }
 
 
-async def _reject_redirect(response):
-    if response.has_redirect_location:
-        response.raise_for_status()
-
-
 class LiteLLMAdapter(BaseLLMAdapter):
     """
     LiteLLM 统一适配器
@@ -96,6 +93,14 @@ class LiteLLMAdapter(BaseLLMAdapter):
     PROVIDER_PREFIX_MAP = {
         LLMProvider.OPENAI: "openai",
         LLMProvider.OPENROUTER: "openai",
+        LLMProvider.XAI: "openai",
+        LLMProvider.MISTRAL: "openai",
+        LLMProvider.SILICONFLOW: "openai",
+        LLMProvider.GROQ: "openai",
+        LLMProvider.TOGETHER: "openai",
+        LLMProvider.FIREWORKS: "openai",
+        LLMProvider.AZURE: "openai",
+        LLMProvider.OPENAI_COMPATIBLE: "openai",
         LLMProvider.CLAUDE: "anthropic",
         LLMProvider.GEMINI: "gemini",
         LLMProvider.DEEPSEEK: "deepseek",
@@ -107,6 +112,12 @@ class LiteLLMAdapter(BaseLLMAdapter):
 
     # 需要自定义 base_url 的提供商
     CUSTOM_BASE_URL_PROVIDERS = {
+        LLMProvider.XAI,
+        LLMProvider.MISTRAL,
+        LLMProvider.SILICONFLOW,
+        LLMProvider.GROQ,
+        LLMProvider.TOGETHER,
+        LLMProvider.FIREWORKS,
         LLMProvider.OPENROUTER,
         LLMProvider.QWEN,
         LLMProvider.ZHIPU,
@@ -133,8 +144,12 @@ class LiteLLMAdapter(BaseLLMAdapter):
         provider = self.config.provider
         model = self.config.model
 
-        if self._is_openrouter:
-            # LiteLLM consumes the outer prefix. OpenRouter needs the complete vendor/model slug.
+        if (self._is_openrouter or provider in {
+            LLMProvider.OPENAI_COMPATIBLE, LLMProvider.SILICONFLOW, LLMProvider.TOGETHER,
+            LLMProvider.FIREWORKS, LLMProvider.GROQ, LLMProvider.AZURE,
+        } or (provider == LLMProvider.OPENAI and self._api_base
+              and self._api_base != DEFAULT_BASE_URLS[LLMProvider.OPENAI])):
+            # LiteLLM consumes the outer prefix. The relay needs the complete vendor/model slug.
             return f"openai/{model}"
         prefix = self.PROVIDER_PREFIX_MAP[provider]
         if model.startswith(f"{prefix}/"):
@@ -164,13 +179,23 @@ class LiteLLMAdapter(BaseLLMAdapter):
                 self._provider_client = AsyncOpenAI(
                     api_key=self.config.api_key,
                     base_url=self._api_base or DEFAULT_BASE_URLS[LLMProvider.OPENAI],
+                    default_headers=self.config.custom_headers,
                     http_client=self.client,
                     timeout=self.config.timeout,
                 )
             else:
                 # LiteLLM passes the same event hooks to replacement connections on retry.
-                handler = AsyncHTTPHandler(timeout=self.config.timeout,
-                                           event_hooks={"response": [_reject_redirect]})
+                handler_type = AsyncHTTPHandler
+                if self._api_base and not is_allowlisted_endpoint(self._api_base):
+                    base_url = self._api_base
+
+                    class RelayHTTPHandler(AsyncHTTPHandler):
+                        def create_client(self, timeout, **kwargs):
+                            return model_http_client(base_url, timeout)
+
+                    handler_type = RelayHTTPHandler
+                handler = handler_type(timeout=self.config.timeout,
+                                       event_hooks={"response": [_reject_redirect]})
                 handler.client.follow_redirects = False
                 self._client = handler.client
                 self._provider_client = handler
@@ -260,7 +285,10 @@ class LiteLLMAdapter(BaseLLMAdapter):
             kwargs["top_p"] = request.top_p if request.top_p is not None else self.config.top_p
         if self.config.provider == LLMProvider.OPENAI:
             kwargs.update(frequency_penalty=self.config.frequency_penalty, presence_penalty=self.config.presence_penalty)
-        if self.config.api_key and self.config.api_key != "ollama":
+        headers = {**self.config.custom_headers, **parse_custom_headers(request.custom_headers)}
+        if headers:
+            kwargs["extra_headers"] = headers
+        if self.config.api_key:
             kwargs["api_key"] = self.config.api_key
         if self._api_base:
             kwargs["api_base"] = self._api_base
@@ -377,11 +405,26 @@ class LiteLLMAdapter(BaseLLMAdapter):
                 yield chunk
 
         try:
-            response = await litellm.acompletion(client=self._request_client(), **kwargs)
+            first_timeout = self.config.llm_first_token_timeout
+            deadline = asyncio.get_running_loop().time() + first_timeout if first_timeout is not None else None
+            client = self._request_client()
+            async with asyncio.timeout_at(deadline):
+                response = await litellm.acompletion(client=client, **kwargs)
+                # Deferred native streams otherwise switch to LiteLLM's shared HTTP client.
+                if (self._api_base and not is_allowlisted_endpoint(self._api_base)
+                        and getattr(response, "completion_stream", None) is None and getattr(response, "make_call", None)):
+                    response.completion_stream = await response.make_call(client=client)
+                    response._stream_iter = aiter(response.completion_stream)
             sdk_stream = getattr(response, "completion_stream", None)
             if isinstance(sdk_stream, AsyncStream):
                 response.completion_stream = provider_chunks(sdk_stream)
-            async for chunk in response:
+            chunks = aiter(response)
+            while True:
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        chunk = await anext(chunks)
+                except StopAsyncIteration:
+                    break
                 usage = _usage(_field(chunk, "usage"))
                 if usage is not None:
                     final_usage = usage
@@ -392,10 +435,13 @@ class LiteLLMAdapter(BaseLLMAdapter):
                 finish_reason = _field(choice, "finish_reason") or finish_reason
                 delta = _field(choice, "delta")
                 reasoning = _reasoning(delta)
+                content = _field(delta, "content")
+                if reasoning or content or _field(delta, "tool_calls"):
+                    interval = self.config.llm_stream_timeout
+                    deadline = asyncio.get_running_loop().time() + interval if interval is not None else None
                 if reasoning:
                     accumulated_reasoning += reasoning
                     yield {"type": "reasoning", "content": reasoning, "accumulated": accumulated_reasoning}
-                content = _field(delta, "content")
                 if content:
                     accumulated_content += content
                     yield {"type": "token", "content": content, "accumulated": accumulated_content}
@@ -427,6 +473,10 @@ class LiteLLMAdapter(BaseLLMAdapter):
                 "type": "done", "content": accumulated_content, "reasoning_content": accumulated_reasoning,
                 "tool_calls": tool_calls, "usage": asdict(final_usage), "finish_reason": finish_reason or "complete",
             }
+
+        except TimeoutError:
+            yield {"type": "error", "error_type": "timeout", "error": "Model stream timed out",
+                   "user_message": "等待模型输出超时", "accumulated": accumulated_content, "usage": None}
 
         except litellm.exceptions.RateLimitError as e:
             # 速率限制错误 - 需要特殊处理
@@ -536,6 +586,13 @@ class LiteLLMAdapter(BaseLLMAdapter):
 
     async def validate_config(self) -> bool:
         """验证配置"""
+        if self.config.provider in {LLMProvider.OPENAI_COMPATIBLE, LLMProvider.AZURE} and not self._api_base:
+            raise LLMError("该提供商需要配置 Base URL", self.config.provider)
+        if self._api_base and not is_allowlisted_endpoint(self._api_base):
+            await asyncio.to_thread(validate_outbound_endpoint_ip, self._api_base)
+        # LiteLLM treats this prefix as a reference to a process secret.
+        if self.config.api_key and self.config.api_key.startswith("os.environ/"):
+            raise LLMError("API Key 必须是密钥值", self.config.provider)
         # Ollama 不需要 API Key
         if self.config.provider == LLMProvider.OLLAMA:
             if not self.config.model:
@@ -550,9 +607,10 @@ class LiteLLMAdapter(BaseLLMAdapter):
             )
 
         # check for placeholder keys
-        if "sk-your-" in self.config.api_key or "***" in self.config.api_key:
+        if (self.config.api_key.lower().startswith("sk-your-") or "***" in self.config.api_key
+                or self.config.api_key.lower() == "your-api-key-here"):
              raise LLMError(
-                f"无效的 API Key (使用了占位符): {self.config.api_key[:10]}...",
+                "无效的 API Key (使用了占位符)",
                 self.config.provider,
                 401
             )

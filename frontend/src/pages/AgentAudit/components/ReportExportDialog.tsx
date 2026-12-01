@@ -5,6 +5,8 @@
  * Cassette futurism aesthetic with glassmorphism accents
  */
 
+import { useTranslation } from "react-i18next";
+import { uiLocale } from "@/i18n";
 import { useState, useEffect, useCallback, memo, useMemo, useRef } from "react";
 import { Marked } from "marked";
 import {
@@ -75,7 +77,7 @@ interface ExportOptions {
 
 const FORMAT_CONFIG: Record<ReportFormat, {
   label: string;
-  description: string;
+  descriptionKey: string;
   icon: React.ReactNode;
   extension: string;
   mime: string;
@@ -84,7 +86,7 @@ const FORMAT_CONFIG: Record<ReportFormat, {
 }> = {
   markdown: {
     label: "Markdown",
-    description: "可编辑文档格式",
+    descriptionKey: "agent:editableDocument",
     icon: <FileText className="w-5 h-5" />,
     extension: ".md",
     mime: "text/markdown",
@@ -93,7 +95,7 @@ const FORMAT_CONFIG: Record<ReportFormat, {
   },
   json: {
     label: "JSON",
-    description: "结构化数据格式",
+    descriptionKey: "agent:structuredData",
     icon: <FileJson className="w-5 h-5" />,
     extension: ".json",
     mime: "application/json",
@@ -102,7 +104,7 @@ const FORMAT_CONFIG: Record<ReportFormat, {
   },
   html: {
     label: "HTML",
-    description: "网页展示格式",
+    descriptionKey: "agent:webPage",
     icon: <FileCode className="w-5 h-5" />,
     extension: ".html",
     mime: "text/html",
@@ -151,6 +153,7 @@ const CircularProgress = memo(function CircularProgress({
   strokeWidth?: number;
   className?: string;
 }) {
+  const { t: translate } = useTranslation();
   const radius = (size - strokeWidth) / 2;
   const circumference = radius * 2 * Math.PI;
   const offset = circumference - (value / 100) * circumference;
@@ -186,7 +189,7 @@ const CircularProgress = memo(function CircularProgress({
         <span className={`text-xl font-bold font-mono ${colors.text}`}>
           {value.toFixed(0)}
         </span>
-        <span className="text-[8px] text-muted-foreground uppercase tracking-wider">分</span>
+        <span className="text-[8px] text-muted-foreground uppercase tracking-wider">{translate("agent:points")}</span>
       </div>
     </div>
   );
@@ -199,6 +202,7 @@ const EnhancedStatsPanel = memo(function EnhancedStatsPanel({
   task: AgentTask;
   findings: AgentFinding[];
 }) {
+  const { t: translate } = useTranslation();
   const totalFindings = task.findings_count || 0;
   const criticalAndHigh = (task.critical_count || 0) + (task.high_count || 0);
   const verified = task.verified_count || 0;
@@ -207,7 +211,7 @@ const EnhancedStatsPanel = memo(function EnhancedStatsPanel({
   const stats = [
     {
       icon: <Bug className="w-4 h-4" />,
-      label: "漏洞总数",
+      label: translate("agent:totalVulnerabilities"),
       value: totalFindings,
       color: "text-foreground",
       iconColor: "text-rose-600 dark:text-rose-400",
@@ -215,7 +219,7 @@ const EnhancedStatsPanel = memo(function EnhancedStatsPanel({
     },
     {
       icon: <AlertTriangle className="w-4 h-4" />,
-      label: "高危问题",
+      label: translate("agent:highSeverityIssues"),
       value: criticalAndHigh,
       color: criticalAndHigh > 0 ? "text-rose-600 dark:text-rose-400" : "text-muted-foreground",
       iconColor: "text-orange-600 dark:text-orange-400",
@@ -223,7 +227,7 @@ const EnhancedStatsPanel = memo(function EnhancedStatsPanel({
     },
     {
       icon: <CheckCircle2 className="w-4 h-4" />,
-      label: "已验证",
+      label: translate("common:verified"),
       value: verified,
       color: "text-emerald-600 dark:text-emerald-400",
       iconColor: "text-emerald-600 dark:text-emerald-400",
@@ -235,7 +239,7 @@ const EnhancedStatsPanel = memo(function EnhancedStatsPanel({
     <div className="flex items-stretch gap-4">
       {/* 环形安全评分 */}
       <div className="flex items-center justify-center p-3 rounded-xl bg-gradient-to-br from-muted to-background border border-border backdrop-blur-sm">
-        {score == null ? "未评分" : <CircularProgress value={score} size={72} strokeWidth={5} />}
+        {score == null ? translate("agent:unscored") : <CircularProgress value={score} size={72} strokeWidth={5} />}
       </div>
 
       {/* 统计数字网格 */}
@@ -279,6 +283,7 @@ const FormatSelector = memo(function FormatSelector({
   activeFormat: ReportFormat;
   onFormatChange: (format: ReportFormat) => void;
 }) {
+  const { t: translate } = useTranslation();
   return (
     <div className="space-y-2">
       {(Object.keys(FORMAT_CONFIG) as ReportFormat[]).map((format) => {
@@ -305,7 +310,7 @@ const FormatSelector = memo(function FormatSelector({
                 {config.label}
               </div>
               <div className="text-xs text-muted-foreground truncate mt-0.5">
-                {config.description}
+                {translate(config.descriptionKey)}
               </div>
             </div>
             {isActive && (
@@ -332,11 +337,12 @@ const ExportOptionsPanel = memo(function ExportOptionsPanel({
   expanded: boolean;
   onToggle: () => void;
 }) {
+  const { t: translate } = useTranslation();
   const optionItems = [
-    { key: "includeCodeSnippets", label: "包含代码片段", description: "导出相关的代码示例" },
-    { key: "includeRemediation", label: "包含修复建议", description: "导出漏洞修复方案" },
-    { key: "includeMetadata", label: "包含元数据", description: "导出任务和文件信息" },
-    { key: "compactMode", label: "紧凑模式", description: "减少空白和间距" },
+    { key: "includeCodeSnippets", label: translate("agent:includeCodeSnippets"), description: translate("agent:exportRelevantCodeExamples") },
+    { key: "includeRemediation", label: translate("agent:includeRemediation"), description: translate("agent:exportRecommendedFixes") },
+    { key: "includeMetadata", label: translate("agent:includeMetadata"), description: translate("agent:exportTaskAndFileInformation") },
+    { key: "compactMode", label: translate("agent:compactLayout"), description: translate("agent:reduceWhitespaceAndSpacing") },
   ];
 
   return (
@@ -347,7 +353,7 @@ const ExportOptionsPanel = memo(function ExportOptionsPanel({
       >
         <div className="flex items-center gap-2">
           <Settings2 className="w-4 h-4 text-muted-foreground" />
-          <span className="text-sm font-medium text-foreground">导出选项</span>
+          <span className="text-sm font-medium text-foreground">{translate("agent:exportOptions")}</span>
         </div>
         {expanded ? (
           <ChevronUp className="w-4 h-4 text-muted-foreground" />
@@ -682,6 +688,7 @@ const HtmlPreview = memo(function HtmlPreview({
   content: string;
   searchQuery?: string;
 }) {
+  const { t: translate } = useTranslation();
   const truncatedContent = content.slice(0, 5000);
   const isTruncated = content.length > 5000;
 
@@ -726,7 +733,7 @@ const HtmlPreview = memo(function HtmlPreview({
       {isTruncated && (
         <div className="mt-4 pt-4 border-t border-border text-center">
           <span className="text-xs text-muted-foreground bg-muted px-3 py-1.5 rounded-full">
-            已截断显示，完整内容请下载查看
+            {translate("agent:previewTruncatedDownloadTheReportToSeeTheFull")}
           </span>
         </div>
       )}
@@ -742,6 +749,7 @@ export const ReportExportDialog = memo(function ReportExportDialog({
   task,
   findings,
 }: ReportExportDialogProps) {
+  const { t: translate } = useTranslation();
   // 基础状态
   const [activeFormat, setActiveFormat] = useState<ReportFormat>("markdown");
   const [preview, setPreview] = useState<ReportPreview>({
@@ -760,7 +768,8 @@ export const ReportExportDialog = memo(function ReportExportDialog({
   const [optionsExpanded, setOptionsExpanded] = useState(false);
 
   // 预览缓存
-  const previewCache = useRef<Map<ReportFormat, string>>(new Map());
+  const previewCache = useRef<Map<string, string>>(new Map());
+  const previewRequest = useRef(0);
 
   // 计算搜索匹配数
   const searchMatchCount = useMemo(() => {
@@ -774,9 +783,11 @@ export const ReportExportDialog = memo(function ReportExportDialog({
     if (!task) return;
 
     // 检查缓存
-    if (!forceRefresh && previewCache.current.has(format)) {
+    const request = ++previewRequest.current;
+    const cacheKey = `${task.id}/${format}/${uiLocale()}`;
+    if (!forceRefresh && previewCache.current.has(cacheKey)) {
       setPreview({
-        content: previewCache.current.get(format)!,
+        content: previewCache.current.get(cacheKey)!,
         format,
         loading: false,
         error: null,
@@ -809,7 +820,8 @@ export const ReportExportDialog = memo(function ReportExportDialog({
       }
 
       // 缓存结果
-      previewCache.current.set(format, content);
+      if (request !== previewRequest.current) return;
+      previewCache.current.set(cacheKey, content);
 
       setPreview({
         content,
@@ -818,14 +830,15 @@ export const ReportExportDialog = memo(function ReportExportDialog({
         error: null,
       });
     } catch (err) {
+      if (request !== previewRequest.current) return;
       console.error("Failed to fetch report preview:", err);
       setPreview(prev => ({
         ...prev,
         loading: false,
-        error: "加载预览失败，请重试",
+        error: translate("agent:couldNotLoadPreviewTryAgain"),
       }));
     }
-  }, [task]);
+  }, [task, translate]);
 
   // Generate HTML report from markdown (XSS-safe: escape raw HTML and disallow unsafe URL schemes)
   const escapeHtml = (value: string): string =>
@@ -881,7 +894,7 @@ export const ReportExportDialog = memo(function ReportExportDialog({
     const lowCount = task.low_count || 0;
     const verifiedCount = task.verified_count || 0;
     const taskName = escapeHtml(formatTitle(task.name || "") || `Task ${task.id.slice(0, 8)}`);
-    const generateDate = new Date().toLocaleString('zh-CN', {
+    const generateDate = new Date().toLocaleString(uiLocale(), {
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
@@ -897,18 +910,18 @@ export const ReportExportDialog = memo(function ReportExportDialog({
       if (s >= 60) return { grade: 'D', color: '#f97316', bg: 'rgba(249, 115, 22, 0.1)' };
       return { grade: 'F', color: '#ef4444', bg: 'rgba(239, 68, 68, 0.1)' };
     };
-    const scoreInfo = score == null ? { grade: "未评分", color: "#64748b", bg: "transparent" } : getScoreGrade(score);
+    const scoreInfo = score == null ? { grade: translate("agent:unscored"), color: "#64748b", bg: "transparent" } : getScoreGrade(score);
 
     // SVG 圆环进度条
     const circumference = 2 * Math.PI * 40; // r=40 (smaller)
     const strokeDashoffset = circumference - ((score ?? 0) / 100) * circumference;
 
     return `<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="${uiLocale()}">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>安全审计报告 - ${taskName}</title>
+  <title>${translate("agent:securityAuditReport")} - ${taskName}</title>
   <style>
     :root {
       --bg-body: #06060a;
@@ -1448,34 +1461,34 @@ export const ReportExportDialog = memo(function ReportExportDialog({
               <span class="score-grade">${scoreInfo.grade}</span>
             </div>
           </div>
-          <span class="score-label">安全评分</span>
+          <span class="score-label">${translate("common:securityScore")}</span>
         </div>
         <div class="stats-cards">
           <div class="stat-card">
             <div class="stat-card-header">
               <div class="stat-card-icon total">∑</div>
-              <span class="stat-card-label">总数</span>
+              <span class="stat-card-label">${translate("agent:total")}</span>
             </div>
             <div class="stat-card-value">${totalFindings}</div>
           </div>
           <div class="stat-card">
             <div class="stat-card-header">
               <div class="stat-card-icon critical">!</div>
-              <span class="stat-card-label">严重</span>
+              <span class="stat-card-label">${translate("common:critical")}</span>
             </div>
             <div class="stat-card-value critical">${criticalCount}</div>
           </div>
           <div class="stat-card">
             <div class="stat-card-header">
               <div class="stat-card-icon high">▲</div>
-              <span class="stat-card-label">高危</span>
+              <span class="stat-card-label">${translate("agent:highSeverity")}</span>
             </div>
             <div class="stat-card-value high">${highCount}</div>
           </div>
           <div class="stat-card">
             <div class="stat-card-header">
               <div class="stat-card-icon verified">✓</div>
-              <span class="stat-card-label">验证</span>
+              <span class="stat-card-label">${translate("agent:verification")}</span>
             </div>
             <div class="stat-card-value" style="color:var(--success)">${verifiedCount}</div>
           </div>
@@ -1487,7 +1500,7 @@ export const ReportExportDialog = memo(function ReportExportDialog({
   <section class="severity-section">
     <div class="container">
       <div class="severity-bar-wrap">
-        <span class="severity-bar-title">分布</span>
+        <span class="severity-bar-title">${translate("agent:distribution")}</span>
         <div class="severity-bar">
           ${totalFindings > 0 ? `
             <div class="severity-segment critical" style="width:${(criticalCount/totalFindings)*100}%"></div>
@@ -1539,6 +1552,7 @@ export const ReportExportDialog = memo(function ReportExportDialog({
   // 清除缓存当对话框关闭时
   useEffect(() => {
     if (!open) {
+      previewRequest.current++;
       previewCache.current.clear();
       setSearchQuery("");
       setDownloadSuccess(false);
@@ -1581,11 +1595,11 @@ export const ReportExportDialog = memo(function ReportExportDialog({
     try {
       await navigator.clipboard.writeText(preview.content);
       setCopied(true);
-      toast.success("已复制到剪贴板");
+      toast.success(translate("common:copiedToClipboard"));
       setTimeout(() => setCopied(false), 2000);
     } catch (err) {
       console.error("Failed to copy:", err);
-      toast.error("复制失败");
+      toast.error(translate("agent:copyFailed"));
     }
   };
 
@@ -1596,7 +1610,7 @@ export const ReportExportDialog = memo(function ReportExportDialog({
     setDownloading(true);
     try {
       // A late preview response can belong to a previously selected format.
-      let content = previewCache.current.get(activeFormat) ?? "";
+      let content = previewCache.current.get(`${task.id}/${activeFormat}/${uiLocale()}`) ?? "";
       let filename = `audit_report_${task.name || task.id.substring(0, 8)}_${new Date().toISOString().slice(0, 10)}`;
       const config = FORMAT_CONFIG[activeFormat];
 
@@ -1637,7 +1651,7 @@ export const ReportExportDialog = memo(function ReportExportDialog({
 
       // 显示成功状态
       setDownloadSuccess(true);
-      toast.success(`报告已导出为 ${config.label} 格式`);
+      toast.success(translate("agent:reportExportedAs", { label: config.label }));
 
       // 延迟关闭
       setTimeout(() => {
@@ -1645,7 +1659,7 @@ export const ReportExportDialog = memo(function ReportExportDialog({
       }, 1000);
     } catch (err) {
       console.error("Download failed:", err);
-      toast.error("导出报告失败，请重试");
+      toast.error(translate("common:couldNotExportReportTryAgain"));
     } finally {
       setDownloading(false);
     }
@@ -1666,7 +1680,7 @@ export const ReportExportDialog = memo(function ReportExportDialog({
                 </div>
                 <div>
                   <DialogTitle className="text-xl font-bold text-foreground flex items-center gap-2">
-                    导出审计报告
+                    {translate("common:exportAuditReport")}
                     <Sparkles className="w-4 h-4 text-primary/60" />
                   </DialogTitle>
                   <p className="text-xs text-muted-foreground mt-1 font-mono flex items-center gap-2">
@@ -1680,10 +1694,10 @@ export const ReportExportDialog = memo(function ReportExportDialog({
               <div className="hidden md:flex items-center gap-2 text-xs text-muted-foreground">
                 <div className="flex items-center gap-1 px-2 py-1 rounded bg-muted border border-border">
                   <Keyboard className="w-3 h-3" />
-                  <span>⌘S 下载</span>
+                  <span>{translate("agent:sDownload")}</span>
                 </div>
                 <div className="flex items-center gap-1 px-2 py-1 rounded bg-muted border border-border">
-                  <span>1-3 切换</span>
+                  <span>{translate("agent:label13Switch")}</span>
                 </div>
               </div>
             </div>
@@ -1705,7 +1719,7 @@ export const ReportExportDialog = memo(function ReportExportDialog({
               <div>
                 <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3 flex items-center gap-2">
                   <FileText className="w-3.5 h-3.5" />
-                  选择格式
+                  {translate("agent:selectFormat")}
                 </h3>
                 <FormatSelector
                   activeFormat={activeFormat}
@@ -1732,9 +1746,9 @@ export const ReportExportDialog = memo(function ReportExportDialog({
                   </span>
                 </div>
                 <p className="text-xs text-muted-foreground leading-relaxed">
-                  {activeFormat === "markdown" && "Markdown格式便于编辑和版本控制，可用任何文本编辑器打开。"}
-                  {activeFormat === "json" && "JSON格式包含完整的结构化数据，适合程序处理和数据分析。"}
-                  {activeFormat === "html" && "HTML格式可直接在浏览器中查看，包含完整样式和布局。"}
+                  {activeFormat === "markdown" && translate("agent:openMarkdownInAnyTextEditorForEditingAnd")}
+                  {activeFormat === "json" && translate("agent:useTheCompleteStructuredJsonDataForProcessingAnd")}
+                  {activeFormat === "html" && translate("agent:openTheStyledHtmlReportDirectlyInABrowser")}
                 </p>
               </div>
             </div>
@@ -1746,7 +1760,7 @@ export const ReportExportDialog = memo(function ReportExportDialog({
                 <div className="flex items-center gap-3">
                   <div className="flex items-center gap-2">
                     <Eye className="w-4 h-4 text-muted-foreground" />
-                    <span className="text-xs text-muted-foreground font-medium">预览</span>
+                    <span className="text-xs text-muted-foreground font-medium">{translate("agent:preview")}</span>
                   </div>
                   <Badge className="text-xs bg-muted/50 text-muted-foreground border-0 font-mono">
                     {formatBytes(preview.content.length)}
@@ -1761,7 +1775,7 @@ export const ReportExportDialog = memo(function ReportExportDialog({
                       type="text"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="搜索..."
+                      placeholder={translate("agent:search")}
                       className="w-24 bg-transparent text-xs text-foreground placeholder:text-muted-foreground outline-none"
                     />
                     {searchQuery && (
@@ -1784,7 +1798,7 @@ export const ReportExportDialog = memo(function ReportExportDialog({
                     ) : (
                       <Copy className="w-3.5 h-3.5 mr-1.5" />
                     )}
-                    {copied ? "已复制" : "复制"}
+                    {copied ? translate("agent:copied") : translate("common:copy")}
                   </Button>
 
                   <Button
@@ -1795,7 +1809,7 @@ export const ReportExportDialog = memo(function ReportExportDialog({
                     className="h-8 px-2.5 text-xs text-muted-foreground hover:text-foreground hover:bg-muted/50"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${preview.loading ? 'animate-spin' : ''}`} />
-                    刷新
+                    {translate("common:refresh")}
                   </Button>
                 </div>
               </div>
@@ -1813,7 +1827,7 @@ export const ReportExportDialog = memo(function ReportExportDialog({
                           <AlertTriangle className="w-8 h-8 text-amber-400" />
                         </div>
                         <div>
-                          <p className="text-sm text-foreground font-medium mb-1">加载失败</p>
+                          <p className="text-sm text-foreground font-medium mb-1">{translate("agent:couldNotLoad")}</p>
                           <p className="text-xs text-muted-foreground">{preview.error}</p>
                         </div>
                         <Button
@@ -1823,7 +1837,7 @@ export const ReportExportDialog = memo(function ReportExportDialog({
                           className="mt-2"
                         >
                           <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
-                          重试
+                          {translate("common:retry")}
                         </Button>
                       </div>
                     </div>
@@ -1869,7 +1883,7 @@ export const ReportExportDialog = memo(function ReportExportDialog({
                 onClick={() => onOpenChange(false)}
                 className="h-10 px-5 text-sm text-muted-foreground hover:text-foreground"
               >
-                取消
+                {translate("common:cancel")}
               </Button>
 
               <Button
@@ -1886,17 +1900,17 @@ export const ReportExportDialog = memo(function ReportExportDialog({
                 {downloading ? (
                   <>
                     <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                    导出中...
+                    {translate("common:exporting")}
                   </>
                 ) : downloadSuccess ? (
                   <>
                     <Check className="w-4 h-4 mr-2" />
-                    导出成功
+                    {translate("common:exportComplete")}
                   </>
                 ) : (
                   <>
                     <Download className="w-4 h-4 mr-2" />
-                    下载 {FORMAT_CONFIG[activeFormat].label}
+                    {translate("agent:download")} {FORMAT_CONFIG[activeFormat].label}
                   </>
                 )}
               </Button>

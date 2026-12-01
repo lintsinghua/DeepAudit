@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import type { ReactNode, SelectHTMLAttributes } from "react";
 import { Loader2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -22,13 +23,14 @@ export function Empty({ children }: { children: ReactNode }) {
 export function ResourceView<T>({ resource, label, children }: {
   resource: AuditResource<T>; label: string; children: (data: T) => ReactNode;
 }) {
+  const { t: translate } = useTranslation();
   return <>
     {resource.error && <div role="alert" className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/35 px-3 py-2 text-sm">
-      <span>{label}加载失败 <span className="text-muted-foreground">{resource.error}</span></span>
-      <Button size="sm" variant="outline" onClick={resource.refresh}>重试</Button>
+      <span>{translate("agent:resourceLoadError", { label })} <span className="text-muted-foreground">{resource.error}</span></span>
+      <Button size="sm" variant="outline" onClick={resource.refresh}>{translate("common:retry")}</Button>
     </div>}
     {resource.data !== null ? children(resource.data) : !resource.error && <div role="status" className="flex items-center gap-2 p-4 text-sm text-muted-foreground">
-      <Loader2 className="size-4 motion-safe:animate-spin" />正在加载{label}…
+      <Loader2 className="size-4 motion-safe:animate-spin" />{translate("agent:loadingResource", { label })}
     </div>}
   </>;
 }

@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -39,6 +40,7 @@ export default function BasicConfig({
   onSwitchToUpload,
   onFileSelect,
 }: BasicConfigProps) {
+  const { t: translate } = useTranslation();
   const isRepo = isRepositoryProject(project);
   const isZip = isZipProject(project);
 
@@ -61,7 +63,7 @@ export default function BasicConfig({
         {/* 任务类型 */}
         <div className="space-y-2">
           <Label htmlFor="task_type" className="font-bold uppercase">
-            任务类型
+            {translate("audit:taskType")}
           </Label>
           <Select
             value={taskForm.task_type}
@@ -76,13 +78,13 @@ export default function BasicConfig({
               <SelectItem value="repository">
                 <div className="flex items-center space-x-2">
                   <GitBranch className="w-4 h-4" />
-                  <span className="font-mono">仓库审计</span>
+                  <span className="font-mono">{translate("audit:repositoryAudit")}</span>
                 </div>
               </SelectItem>
               <SelectItem value="instant">
                 <div className="flex items-center space-x-2">
                   <Zap className="w-4 h-4" />
-                  <span className="font-mono">即时分析</span>
+                  <span className="font-mono">{translate("common:instantAnalysis")}</span>
                 </div>
               </SelectItem>
             </SelectContent>
@@ -93,7 +95,7 @@ export default function BasicConfig({
         {taskForm.task_type === "repository" && isRepo && (
           <div className="space-y-2">
             <Label htmlFor="branch_name" className="font-bold uppercase">
-              目标分支
+              {translate("audit:targetBranch")}
             </Label>
             <Input
               id="branch_name"
@@ -113,6 +115,7 @@ export default function BasicConfig({
 }
 
 function ProjectInfoCard({ project }: { project: Project }) {
+  const { t: translate } = useTranslation();
   const isRepo = isRepositoryProject(project);
   let languages: string[] = [];
 
@@ -130,20 +133,20 @@ function ProjectInfoCard({ project }: { project: Project }) {
         <Info className="w-5 h-5 text-blue-600 mt-0.5" />
         <div className="text-sm font-mono">
           <p className="font-bold text-blue-900 mb-1 uppercase">
-            选中项目：{project.name}
+            {translate("audit:selectedProject")}{project.name}
           </p>
           <div className="text-blue-800 space-y-1 font-bold">
-            <p>项目类型：{isRepo ? "远程仓库" : "ZIP上传"}</p>
-            {project.description && <p>描述：{project.description}</p>}
+            <p>{translate("audit:projectType")}{isRepo ? translate("common:remoteRepository") : translate("common:zipUpload")}</p>
+            {project.description && <p>{translate("audit:description")}{project.description}</p>}
             {isRepo && (
               <>
                 <p>
-                  仓库平台：{getRepositoryPlatformLabel(project.repository_type)}
+                  {translate("audit:repositoryPlatform")}{getRepositoryPlatformLabel(project.repository_type)}
                 </p>
-                <p>默认分支：{project.default_branch}</p>
+                <p>{translate("audit:defaultBranch")}{project.default_branch}</p>
               </>
             )}
-            {languages.length > 0 && <p>编程语言：{languages.join(", ")}</p>}
+            {languages.length > 0 && <p>{translate("audit:languages")}{languages.join(", ")}</p>}
           </div>
         </div>
       </div>
