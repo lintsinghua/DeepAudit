@@ -3,6 +3,8 @@
  * 提供统一的日志记录、存储和导出功能
  */
 
+import { sanitizeLogData, sanitizeLogUrl } from './logRedaction';
+
 export enum LogLevel {
     DEBUG = 'DEBUG',
     INFO = 'INFO',
@@ -14,6 +16,7 @@ export enum LogLevel {
 export enum LogCategory {
     USER_ACTION = 'USER_ACTION',      // 用户操作
     API_CALL = 'API_CALL',            // API调用
+    PERFORMANCE = 'PERFORMANCE',
     SYSTEM = 'SYSTEM',                // 系统事件
     CONSOLE_ERROR = 'CONSOLE_ERROR',  // 控制台错误
 }
@@ -52,10 +55,17 @@ class Logger {
         try {
             const stored = localStorage.getItem(this.storageKey);
             if (stored) {
-                this.logs = JSON.parse(stored);
+                const entries: unknown = JSON.parse(stored);
+                if (!Array.isArray(entries)) throw new Error('Invalid log history');
+                this.logs = entries.filter(entry => typeof entry?.message === 'string'
+                    && typeof entry.timestamp === 'number' && Number.isFinite(new Date(entry.timestamp).getTime()))
+                    .slice(-this.maxLogs).map(entry => sanitizeLogData(entry) as LogEntry);
+                const clean = JSON.stringify(this.logs);
+                if (clean !== stored) localStorage.setItem(this.storageKey, clean);
             }
-        } catch (error) {
-            console.error('Failed to load logs from storage:', error);
+        } catch {
+            // A malformed or unwritable legacy history can still contain live credentials.
+            this.clearLogs();
         }
     }
 
@@ -67,8 +77,8 @@ class Logger {
             // 只保存最近的日志
             const logsToSave = this.logs.slice(-this.maxLogs);
             localStorage.setItem(this.storageKey, JSON.stringify(logsToSave));
-        } catch (error) {
-            console.error('Failed to save logs to storage:', error);
+        } catch {
+            console.warn('Failed to save logs to storage');
         }
     }
 
@@ -80,13 +90,17 @@ class Logger {
 
         // 只拦截错误，不拦截警告
         console.error = (...args: any[]) => {
-            originalError.apply(console, args);
+            const safeArgs = sanitizeLogData(args) as unknown[];
+            originalError.apply(console, safeArgs);
             // 过滤掉一些常见的无关错误
-            const message = args.join(' ');
+            const message = safeArgs.map(arg => {
+                if (typeof arg !== 'object' || arg === null) return String(arg ?? '');
+                return 'message' in arg && typeof arg.message === 'string' ? arg.message : '[object Object]';
+            }).join(' ');
             if (!message.includes('ResizeObserver') &&
                 !message.includes('favicon') &&
                 !message.includes('Download the React DevTools')) {
-                this.log(LogLevel.ERROR, LogCategory.CONSOLE_ERROR, message, { args });
+                this.log(LogLevel.ERROR, LogCategory.CONSOLE_ERROR, message, { args: safeArgs });
             }
         };
     }
@@ -138,7 +152,7 @@ class Logger {
     ) {
         if (!this.isEnabled) return;
 
-        const entry: LogEntry = {
+        const entry = sanitizeLogData({
             id: `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
             timestamp: Date.now(),
             level,
@@ -148,7 +162,7 @@ class Logger {
             stack,
             userAgent: navigator.userAgent,
             url: window.location.href,
-        };
+        }) as LogEntry;
 
         this.logs.push(entry);
 
@@ -236,9 +250,10 @@ class Logger {
      */
     logApiCall(method: string, url: string, status?: number, duration?: number, error?: any) {
         const level = error ? LogLevel.ERROR : LogLevel.INFO;
-        this.log(level, LogCategory.API_CALL, `${method} ${url}`, {
+        const endpoint = sanitizeLogUrl(url);
+        this.log(level, LogCategory.API_CALL, `${method} ${endpoint}`, {
             method,
-            url,
+            url: endpoint,
             status,
             duration,
             error,
@@ -281,7 +296,7 @@ class Logger {
                 const search = filter.search.toLowerCase();
                 filtered = filtered.filter(log =>
                     log.message.toLowerCase().includes(search) ||
-                    JSON.stringify(log.data).toLowerCase().includes(search)
+                    JSON.stringify(log.data ?? '').toLowerCase().includes(search)
                 );
             }
         }
@@ -294,7 +309,11 @@ class Logger {
      */
     clearLogs() {
         this.logs = [];
-        localStorage.removeItem(this.storageKey);
+        try {
+            localStorage.removeItem(this.storageKey);
+        } catch {
+            // Storage may be unavailable in this browser session.
+        }
     }
 
     /**

@@ -6,6 +6,7 @@
 import i18n from "@/i18n";
 import { toast } from 'sonner';
 import { logger, LogCategory } from './logger';
+import { sanitizeLogData } from './logRedaction';
 
 export enum ErrorType {
   NETWORK = 'NETWORK',
@@ -32,25 +33,21 @@ class ErrorHandler {
    * 处理错误并显示用户友好的提示
    */
   handle(error: any, context?: string): AppError {
-    const appError = this.parseError(error);
-    
-    // 记录错误日志
+    const appError = this.logError(error, context);
+    this.showErrorToast(appError, context);
+    return appError;
+  }
+
+  private logError(error: any, context?: string): AppError {
+    const parsed = this.parseError(error);
+    const http = error?.isAxiosError || error?.response;
     logger.error(
       LogCategory.SYSTEM,
-      `${context ? `[${context}] ` : ''}${appError.message}`,
-      {
-        type: appError.type,
-        code: appError.code,
-        details: appError.details,
-        originalError: error,
-      },
-      error?.stack
+      `${context ? `[${context}] ` : ''}${http ? error.message || parsed.type : parsed.message}`,
+      { type: parsed.type, code: parsed.code, error: sanitizeLogData(error) },
+      http ? undefined : error?.stack
     );
-
-    // 显示用户提示
-    this.showErrorToast(appError, context);
-
-    return appError;
+    return parsed;
   }
 
   /**
@@ -227,14 +224,14 @@ class ErrorHandler {
   private showErrorDetails(error: AppError) {
     console.group('Error details');
     console.log('类型:', error.type);
-    console.log('消息:', error.message);
+    console.log('消息:', sanitizeLogData(error.message));
     console.log('代码:', error.code);
     console.log('时间:', new Date(error.timestamp).toLocaleString());
-    if (error.details) {
-      console.log('详情:', error.details);
+    if (error.details && !error.originalError?.response) {
+      console.log('详情:', sanitizeLogData(error.details));
     }
     if (error.originalError) {
-      console.log('原始错误:', error.originalError);
+      console.log('原始错误:', sanitizeLogData(error.originalError));
     }
     console.groupEnd();
   }
@@ -268,7 +265,7 @@ class ErrorHandler {
       if (!options?.silent) {
         this.handle(error, context);
       } else {
-        logger.error(LogCategory.SYSTEM, `${context || 'Error'}: ${error}`, { error });
+        this.logError(error, context);
       }
       return options?.fallback;
     }
@@ -291,7 +288,7 @@ class ErrorHandler {
       if (!options?.silent) {
         this.handle(error, context);
       } else {
-        logger.error(LogCategory.SYSTEM, `${context || 'Error'}: ${error}`, { error });
+        this.logError(error, context);
       }
       return options?.fallback;
     }

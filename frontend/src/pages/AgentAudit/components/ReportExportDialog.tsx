@@ -7,7 +7,7 @@
 
 import { useTranslation } from "react-i18next";
 import { uiLocale } from "@/i18n";
-import { useState, useEffect, useCallback, memo, useMemo, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useCallback, memo, useMemo, useRef } from "react";
 import { Marked } from "marked";
 import {
   Dialog,
@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { formatTitle } from "../utils";
+import { compactMarkdown, DEFAULT_EXPORT_OPTIONS, filteredReportMarkdown, serializeReportJson, type ExportOptions } from "../reportExport";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -61,16 +62,9 @@ interface ReportExportDialogProps {
 
 interface ReportPreview {
   content: string;
-  format: ReportFormat;
+  key: string;
   loading: boolean;
   error: string | null;
-}
-
-interface ExportOptions {
-  includeCodeSnippets: boolean;
-  includeRemediation: boolean;
-  includeMetadata: boolean;
-  compactMode: boolean;
 }
 
 // ============ Constants ============
@@ -113,14 +107,6 @@ const FORMAT_CONFIG: Record<ReportFormat, {
   },
 };
 
-// 默认导出选项
-const DEFAULT_EXPORT_OPTIONS: ExportOptions = {
-  includeCodeSnippets: true,
-  includeRemediation: true,
-  includeMetadata: true,
-  compactMode: false,
-};
-
 // ============ Helper Functions ============
 
 function formatBytes(bytes: number): string {
@@ -130,6 +116,29 @@ function formatBytes(bytes: number): string {
   const i = Math.floor(Math.log(bytes) / Math.log(k));
   return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
 }
+
+// Generate HTML report from markdown (XSS-safe: escape raw HTML and disallow unsafe URL schemes)
+const escapeHtml = (value: string): string =>
+  value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
+const safeReportUrl = (href?: string | null): string | null => {
+  if (!href) return null;
+  const trimmed = href.trim();
+  if (trimmed.startsWith("#") || trimmed.startsWith("/")) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "mailto:"
+      ? trimmed
+      : null;
+  } catch {
+    return null;
+  }
+};
 
 // 获取安全评分颜色
 function getScoreColor(score: number): { text: string; bg: string; glow: string } {
@@ -610,14 +619,6 @@ const JsonPreview = memo(function JsonPreview({
   content: string;
   searchQuery?: string;
 }) {
-  const formatted = useMemo(() => {
-    try {
-      return JSON.stringify(JSON.parse(content), null, 2);
-    } catch {
-      return content;
-    }
-  }, [content]);
-
   const renderHighlightedJson = (jsonText: string) => {
     if (searchQuery) {
       const regex = new RegExp(`(${searchQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
@@ -661,7 +662,7 @@ const JsonPreview = memo(function JsonPreview({
     return nodes;
   };
 
-  const lines = formatted.split('\n');
+  const lines = content.split('\n');
 
   return (
     <div className="relative">
@@ -674,7 +675,7 @@ const JsonPreview = memo(function JsonPreview({
         </div>
       </div>
       <pre className="text-xs font-mono text-foreground whitespace-pre-wrap pl-14 py-3 leading-5">
-        {renderHighlightedJson(formatted)}
+        {renderHighlightedJson(content)}
       </pre>
     </div>
   );
@@ -752,9 +753,9 @@ export const ReportExportDialog = memo(function ReportExportDialog({
   const { t: translate } = useTranslation();
   // 基础状态
   const [activeFormat, setActiveFormat] = useState<ReportFormat>("markdown");
-  const [preview, setPreview] = useState<ReportPreview>({
+  const [loadedPreview, setPreview] = useState<ReportPreview>({
     content: "",
-    format: "markdown",
+    key: "",
     loading: false,
     error: null,
   });
@@ -769,7 +770,11 @@ export const ReportExportDialog = memo(function ReportExportDialog({
 
   // 预览缓存
   const previewCache = useRef<Map<string, string>>(new Map());
+  const reportSources = useRef(new Map<string, unknown>());
   const previewRequest = useRef(0);
+  const cacheKey = JSON.stringify([task?.id, activeFormat, uiLocale(), exportOptions]);
+  const preview = loadedPreview.key === cacheKey ? loadedPreview : { content: "", loading: true, error: null };
+  const printFrame = useRef<HTMLIFrameElement | null>(null);
 
   // 计算搜索匹配数
   const searchMatchCount = useMemo(() => {
@@ -778,92 +783,7 @@ export const ReportExportDialog = memo(function ReportExportDialog({
     return (preview.content.match(regex) || []).length;
   }, [searchQuery, preview.content]);
 
-  // Fetch report content for preview
-  const fetchPreview = useCallback(async (format: ReportFormat, forceRefresh = false) => {
-    if (!task) return;
-
-    // 检查缓存
-    const request = ++previewRequest.current;
-    const cacheKey = `${task.id}/${format}/${uiLocale()}`;
-    if (!forceRefresh && previewCache.current.has(cacheKey)) {
-      setPreview({
-        content: previewCache.current.get(cacheKey)!,
-        format,
-        loading: false,
-        error: null,
-      });
-      return;
-    }
-
-    setPreview(prev => ({ ...prev, loading: true, error: null }));
-
-    try {
-      let content = "";
-
-      if (format === "json") {
-        const response = await apiClient.get(`/agent-tasks/${task.id}/report`, {
-          params: { format: "json" },
-        });
-        content = JSON.stringify(response.data, null, 2);
-      } else if (format === "html") {
-        const mdResponse = await apiClient.get(`/agent-tasks/${task.id}/report`, {
-          params: { format: "markdown" },
-          responseType: "text",
-        });
-        content = await generateHtmlReport(mdResponse.data, task);
-      } else {
-        const response = await apiClient.get(`/agent-tasks/${task.id}/report`, {
-          params: { format: "markdown" },
-          responseType: "text",
-        });
-        content = response.data;
-      }
-
-      // 缓存结果
-      if (request !== previewRequest.current) return;
-      previewCache.current.set(cacheKey, content);
-
-      setPreview({
-        content,
-        format,
-        loading: false,
-        error: null,
-      });
-    } catch (err) {
-      if (request !== previewRequest.current) return;
-      console.error("Failed to fetch report preview:", err);
-      setPreview(prev => ({
-        ...prev,
-        loading: false,
-        error: translate("agent:couldNotLoadPreviewTryAgain"),
-      }));
-    }
-  }, [task, translate]);
-
-  // Generate HTML report from markdown (XSS-safe: escape raw HTML and disallow unsafe URL schemes)
-  const escapeHtml = (value: string): string =>
-    value
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
-
-  const safeReportUrl = (href?: string | null): string | null => {
-    if (!href) return null;
-    const trimmed = href.trim();
-    if (trimmed.startsWith("#") || trimmed.startsWith("/")) return trimmed;
-    try {
-      const parsed = new URL(trimmed);
-      return parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "mailto:"
-        ? trimmed
-        : null;
-    } catch {
-      return null;
-    }
-  };
-
-  const generateHtmlReport = async (markdown: string, task: AgentTask): Promise<string> => {
+  const generateHtmlReport = useCallback(async (markdown: string, task: AgentTask): Promise<string> => {
     const safeMarked = new Marked({
       renderer: {
         html({ text }) {
@@ -893,7 +813,8 @@ export const ReportExportDialog = memo(function ReportExportDialog({
     const mediumCount = task.medium_count || 0;
     const lowCount = task.low_count || 0;
     const verifiedCount = task.verified_count || 0;
-    const taskName = escapeHtml(formatTitle(task.name || "") || `Task ${task.id.slice(0, 8)}`);
+    const reportTitle = translate("agent:securityAuditReport");
+    const taskName = exportOptions.includeMetadata ? escapeHtml(formatTitle(task.name || "") || `Task ${task.id.slice(0, 8)}`) : "";
     const generateDate = new Date().toLocaleString(uiLocale(), {
       year: 'numeric',
       month: '2-digit',
@@ -921,7 +842,7 @@ export const ReportExportDialog = memo(function ReportExportDialog({
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${translate("agent:securityAuditReport")} - ${taskName}</title>
+  <title>${reportTitle}${taskName ? " - " + taskName : ""}</title>
   <style>
     :root {
       --bg-body: #06060a;
@@ -1409,6 +1330,11 @@ export const ReportExportDialog = memo(function ReportExportDialog({
       .content-wrapper { padding: 1rem; }
     }
 
+    ${exportOptions.compactMode ? `
+    .header, .stats-section, .main-content, .report-footer { padding: .5rem 0; }
+    .content-wrapper { padding: .75rem; }
+    .content-wrapper p, .content-wrapper pre, .content-wrapper ul { margin-block: .25rem; }
+    ` : ""}
     /* Print */
     @media print {
       :root {
@@ -1441,8 +1367,8 @@ export const ReportExportDialog = memo(function ReportExportDialog({
           <div class="brand-logo">D</div>
           <span class="brand-text">DeepAudit</span>
         </div>
-        <h1 class="header-title">${taskName}</h1>
-        <div class="header-meta">${generateDate}</div>
+        <h1 class="header-title">${taskName || reportTitle}</h1>
+        ${exportOptions.includeMetadata ? `<div class="header-meta">${generateDate}</div>` : ""}
       </div>
     </div>
   </header>
@@ -1534,33 +1460,82 @@ export const ReportExportDialog = memo(function ReportExportDialog({
           <div class="footer-brand-icon">D</div>
           DeepAudit
         </div>
-        <span>${generateDate}</span>
+        ${exportOptions.includeMetadata ? `<span>${generateDate}</span>` : ""}
       </div>
     </div>
   </footer>
 </body>
 </html>`;
-  };
+  }, [translate, exportOptions.includeMetadata, exportOptions.compactMode]);
+
+  const fetchPreview = useCallback(async (forceRefresh = false) => {
+    if (!task) return;
+    const request = ++previewRequest.current;
+    if (forceRefresh) {
+      reportSources.current.clear();
+      previewCache.current.clear();
+    }
+    const cached = previewCache.current.get(cacheKey);
+    if (cached !== undefined) {
+      setPreview({ key: cacheKey, content: cached, loading: false, error: null });
+      return;
+    }
+
+    setPreview({ key: cacheKey, content: "", loading: true, error: null });
+    try {
+      const filtered = !exportOptions.includeCodeSnippets || !exportOptions.includeMetadata || !exportOptions.includeRemediation;
+      const format = activeFormat === "json" || filtered ? "json" : "markdown";
+      const sourceKey = JSON.stringify([task.id, format, uiLocale()]);
+      let data = reportSources.current.get(sourceKey);
+      if (data === undefined) {
+        const response = await apiClient.get(`/agent-tasks/${task.id}/report`, {
+          params: { format }, responseType: format === "json" ? "json" : "text",
+        });
+        if (request !== previewRequest.current) return;
+        data = response.data;
+        reportSources.current.set(sourceKey, data);
+      }
+      const source = format === "json" ? serializeReportJson(data, exportOptions) : data;
+      if (typeof source !== "string") throw new Error("Invalid report content");
+      let content = source;
+      if (activeFormat !== "json") {
+        if (filtered) content = filteredReportMarkdown(content);
+        if (exportOptions.compactMode) content = compactMarkdown(content);
+        if (activeFormat === "html") content = await generateHtmlReport(content, task);
+      }
+      if (request !== previewRequest.current) return;
+      previewCache.current.set(cacheKey, content);
+      setPreview({ key: cacheKey, content, loading: false, error: null });
+    } catch {
+      if (request === previewRequest.current) {
+        setPreview({ key: cacheKey, content: "", loading: false, error: translate("agent:couldNotLoadPreviewTryAgain") });
+      }
+    }
+  }, [task, activeFormat, exportOptions, cacheKey, translate, generateHtmlReport]);
 
   // Load preview when format changes or dialog opens
   useEffect(() => {
     if (open && task) {
-      fetchPreview(activeFormat);
+      void fetchPreview();
     }
-  }, [open, activeFormat, task, fetchPreview]);
+    return () => { previewRequest.current++; };
+  }, [open, task, fetchPreview]);
 
   // 清除缓存当对话框关闭时
   useEffect(() => {
     if (!open) {
-      previewRequest.current++;
+      reportSources.current.clear();
       previewCache.current.clear();
+      setPreview({ key: "", content: "", loading: false, error: null });
       setSearchQuery("");
       setDownloadSuccess(false);
     }
   }, [open]);
 
+  useLayoutEffect(() => () => { printFrame.current?.remove(); }, [open, cacheKey]);
+
   // 键盘快捷键
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -1587,7 +1562,7 @@ export const ReportExportDialog = memo(function ReportExportDialog({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, activeFormat, preview.content]);
+  }, [open, cacheKey, preview.content]);
 
   // Handle copy to clipboard
   const handleCopy = async () => {
@@ -1605,41 +1580,15 @@ export const ReportExportDialog = memo(function ReportExportDialog({
 
   // Handle download
   const handleDownload = async () => {
-    if (!task) return;
+    if (!task || !preview.content) return;
 
     setDownloading(true);
     try {
-      // A late preview response can belong to a previously selected format.
-      let content = previewCache.current.get(`${task.id}/${activeFormat}/${uiLocale()}`) ?? "";
-      let filename = `audit_report_${task.name || task.id.substring(0, 8)}_${new Date().toISOString().slice(0, 10)}`;
       const config = FORMAT_CONFIG[activeFormat];
-
-      // 如果预览内容为空，重新获取
-      if (!content) {
-        if (activeFormat === "json") {
-          const response = await apiClient.get(`/agent-tasks/${task.id}/report`, {
-            params: { format: "json" },
-          });
-          content = JSON.stringify(response.data, null, 2);
-        } else if (activeFormat === "html") {
-          const mdResponse = await apiClient.get(`/agent-tasks/${task.id}/report`, {
-            params: { format: "markdown" },
-            responseType: "text",
-          });
-          content = await generateHtmlReport(mdResponse.data, task);
-        } else {
-          const response = await apiClient.get(`/agent-tasks/${task.id}/report`, {
-            params: { format: "markdown" },
-            responseType: "text",
-          });
-          content = response.data;
-        }
-      }
-
-      filename += config.extension;
-
-      // Create download trigger
-      const blob = new Blob([content], { type: config.mime });
+      const filename = exportOptions.includeMetadata
+        ? `audit_report_${task.name || task.id.slice(0, 8)}_${new Date().toISOString().slice(0, 10)}${config.extension}`
+        : `audit_report${config.extension}`;
+      const blob = new Blob([preview.content], { type: config.mime });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -1665,6 +1614,24 @@ export const ReportExportDialog = memo(function ReportExportDialog({
     }
   };
 
+  function printHtmlReport() {
+    if (activeFormat !== "html" || !preview.content) return;
+    printFrame.current?.remove();
+    const frame = document.createElement("iframe");
+    printFrame.current = frame;
+    frame.title = translate("agent:printOrSavePdf");
+    frame.setAttribute("sandbox", "allow-same-origin allow-modals");
+    frame.style.cssText = "position:fixed;width:0;height:0;border:0";
+    frame.onload = () => {
+      const target = frame.contentWindow;
+      if (!target) return;
+      target.addEventListener("afterprint", () => frame.remove(), { once: true });
+      target.print();
+    };
+    frame.srcdoc = preview.content;
+    document.body.appendChild(frame);
+  }
+
   if (!task) return null;
 
   return (
@@ -1683,10 +1650,10 @@ export const ReportExportDialog = memo(function ReportExportDialog({
                     {translate("common:exportAuditReport")}
                     <Sparkles className="w-4 h-4 text-primary/60" />
                   </DialogTitle>
-                  <p className="text-xs text-muted-foreground mt-1 font-mono flex items-center gap-2">
+                  {exportOptions.includeMetadata && <p className="text-xs text-muted-foreground mt-1 font-mono flex items-center gap-2">
                     <Clock className="w-3 h-3" />
                     {formatTitle(task.name || "") || `Task ${task.id.slice(0, 8)}`}
-                  </p>
+                  </p>}
                 </div>
               </div>
 
@@ -1804,7 +1771,7 @@ export const ReportExportDialog = memo(function ReportExportDialog({
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() => fetchPreview(activeFormat, true)}
+                    onClick={() => fetchPreview(true)}
                     disabled={preview.loading}
                     className="h-8 px-2.5 text-xs text-muted-foreground hover:text-foreground hover:bg-muted/50"
                   >
@@ -1833,7 +1800,7 @@ export const ReportExportDialog = memo(function ReportExportDialog({
                         <Button
                           variant="outline"
                           size="sm"
-                          onClick={() => fetchPreview(activeFormat, true)}
+                          onClick={() => fetchPreview(true)}
                           className="mt-2"
                         >
                           <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
@@ -1886,6 +1853,11 @@ export const ReportExportDialog = memo(function ReportExportDialog({
                 {translate("common:cancel")}
               </Button>
 
+              {activeFormat === "html" && (
+                <Button variant="outline" onClick={printHtmlReport} disabled={!preview.content}>
+                  {translate("agent:printOrSavePdf")}
+                </Button>
+              )}
               <Button
                 onClick={handleDownload}
                 disabled={downloading || preview.loading || !preview.content}

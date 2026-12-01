@@ -161,6 +161,7 @@ export default {
   "points": "points",
   "preview": "Preview",
   "previewTruncatedDownloadTheReportToSeeTheFull": "Preview truncated. Download the report to see the full content.",
+  "printOrSavePdf": "Print / Save PDF",
   "projectZip": "Project ZIP",
   "promptCacheHitRate": "Prompt cache hit rate",
   "fileByFileModeNotice": "Note: File-by-File Scan is best suited for a few selected files or small codebases. It is not recommended for large repositories and has lower accuracy than Agent Audit due to the lack of cross-file tracing and independent verification.",

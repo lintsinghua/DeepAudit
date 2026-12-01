@@ -5,6 +5,7 @@
 
 import { uiLocale } from "@/i18n";
 import { useTranslation } from "react-i18next";
+import { sanitizeLogData } from "@/shared/utils/logRedaction";
 import { useState, useEffect, useRef } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -124,7 +125,7 @@ export default function Projects() {
       const data = await api.getProjects();
       setProjects(data);
     } catch (error) {
-      console.error('Failed to load projects:', error);
+      console.error('Failed to load projects:', sanitizeLogData(error));
       toast.error(translate("common:couldNotLoadProjects"));
     } finally {
       setLoading(false);
@@ -160,7 +161,6 @@ export default function Projects() {
       resetCreateForm();
       loadProjects();
     } catch (error) {
-      console.error('Failed to create project:', error);
       import('@/shared/utils/errorHandler').then(({ handleError }) => {
         handleError(error, translate("projects:couldNotCreateProject"));
       });
@@ -234,7 +234,7 @@ export default function Projects() {
       try {
         await uploadZipFile(project.id, selectedFile);
       } catch (error) {
-        console.error('Could not save ZIP file:', error);
+        console.error('Could not save ZIP file:', sanitizeLogData(error));
       }
 
       clearInterval(progressInterval);
@@ -258,7 +258,6 @@ export default function Projects() {
       });
 
     } catch (error: any) {
-      console.error('Upload failed:', error);
       import('@/shared/utils/errorHandler').then(({ handleError }) => {
         handleError(error, translate("projects:couldNotUploadZip"));
       });
@@ -315,7 +314,7 @@ export default function Projects() {
         const zipInfo = await getZipFileInfo(project.id);
         setEditZipInfo(zipInfo);
       } catch (error) {
-        console.error('Could not load ZIP details:', error);
+        console.error('Could not load ZIP details:', sanitizeLogData(error));
       } finally {
         setLoadingEditZipInfo(false);
       }
@@ -349,7 +348,7 @@ export default function Projects() {
       setEditZipInfo(null);
       loadProjects();
     } catch (error) {
-      console.error('Failed to update project:', error);
+      console.error('Failed to update project:', sanitizeLogData(error));
       toast.error(translate("projects:couldNotUpdateProject"));
     }
   };
@@ -389,7 +388,6 @@ export default function Projects() {
       setProjectToDelete(null);
       loadProjects();
     } catch (error) {
-      console.error('Failed to delete project:', error);
       import('@/shared/utils/errorHandler').then(({ handleError }) => {
         handleError(error, translate("projects:couldNotDeleteProject"));
       });
