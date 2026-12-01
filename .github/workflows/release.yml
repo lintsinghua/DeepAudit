@@ -218,13 +218,13 @@ jobs:
         if: github.event_name == 'push'
         run: |
           VERSION="${{ steps.version.outputs.VERSION_NO_V }}"
-          for f in README.md README_EN.md README_JA.md; do
+          for f in README.md README_CN.md README_JA.md; do
             [ -f "$f" ] && sed -i "s/version-[0-9]*\.[0-9]*\.[0-9]*/version-$VERSION/g" "$f"
           done
           
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add README.md README_EN.md README_JA.md
+          git add README.md README_CN.md README_JA.md
           if ! git diff --cached --quiet; then
             git commit -m "docs: update README version to $VERSION"
             git push origin HEAD:master || true

@@ -24,7 +24,7 @@ All notable changes to this project will be documented in this file.
 ### Performance
 
 - Incremental `blackboard_delta` writes and in-place updates for live and review checkpoints reduce repeated serialization and database growth on long runs.
-- On a leak-free 274-case stratified sample of OWASP BenchmarkJava v1.2, the standard engine scored 93.0% macro Youden’s J, with 93.0% recall, 0.0% FPR, 100.0% precision and 96.4% F1. The run used 48.2M tokens, with an 82.8% prompt cache hit rate, in 35m 49s of active time (approximately US$2.44). [Results and methodology](README_EN.md#-benchmark-evaluation)
+- On a leak-free 274-case stratified sample of OWASP BenchmarkJava v1.2, the standard engine scored 93.0% macro Youden’s J, with 93.0% recall, 0.0% FPR, 100.0% precision and 96.4% F1. The run used 48.2M tokens, with an 82.8% prompt cache hit rate, in 35m 49s of active time (approximately US$2.44). [Results and methodology](README.md#-benchmark-evaluation)
 
 ### Breaking Changes & Upgrade Notes
 

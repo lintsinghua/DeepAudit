@@ -145,7 +145,7 @@ class StarHistoryTests(unittest.TestCase):
         self.assertIn("scripts/star_history.py update", workflow)
 
     def test_readmes_use_local_svgs(self):
-        for name in ("README.md", "README_EN.md"):
+        for name in ("README.md", "README_CN.md", "README_JA.md"):
             text = (ROOT / name).read_text(encoding="utf-8")
             self.assertIn("docs/images/star-history-light.svg", text)
             self.assertIn("docs/images/star-history-dark.svg", text)
