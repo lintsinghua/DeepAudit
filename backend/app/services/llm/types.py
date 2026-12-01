@@ -12,6 +12,7 @@ from typing import Optional, Dict, Any, List
 from urllib.parse import urlsplit
 
 from app.core.config import settings
+from app.utils.network import public_ip
 
 
 class LLMProvider(str, Enum):
@@ -246,16 +247,6 @@ def is_allowlisted_endpoint(value: str) -> bool:
     return value.rstrip("/") in operator_endpoints() | {url.rstrip("/") for url in urls if url}
 
 
-def _public_ip(address: str) -> str:
-    ip = ipaddress.ip_address(address)
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
-        ip = ip.ipv4_mapped
-    if (not ip.is_global or ip.is_multicast or ip.is_reserved
-            or (isinstance(ip, ipaddress.IPv6Address) and ip.is_site_local)):
-        raise ValueError(_ENDPOINT_ERROR)
-    return str(ip)
-
-
 def trusted_model_endpoint(value: Optional[str]) -> Optional[str]:
     if not value:
         return value
@@ -282,13 +273,13 @@ def trusted_model_endpoint(value: Optional[str]) -> Optional[str]:
                                       for label in host.split(".")):
             raise ValueError(_ENDPOINT_ERROR)
     else:
-        _public_ip(host)
+        public_ip(host, _ENDPOINT_ERROR)
     return candidate
 
 
 def resolve_public_endpoint(host: str, port: int) -> list[str]:
     records = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    addresses = [_public_ip(record[4][0]) for record in records]
+    addresses = [public_ip(record[4][0], _ENDPOINT_ERROR) for record in records]
     if not addresses:
         raise socket.gaierror("No addresses returned for model endpoint")
     return addresses

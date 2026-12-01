@@ -4,6 +4,7 @@ Shared test fixtures for all backend tests.
 
 import os
 import secrets
+import socket
 import pytest
 import tempfile
 import shutil
@@ -34,3 +35,12 @@ def temp_dir():
     d = tempfile.mkdtemp(prefix="deepaudit_test_")
     yield d
     shutil.rmtree(d, ignore_errors=True)
+
+
+@pytest.fixture
+def public_git_dns(monkeypatch):
+    """Deterministic DNS for tests which replace the outbound Git/HTTP connection."""
+    def resolve(host, port, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)

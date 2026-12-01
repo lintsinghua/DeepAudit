@@ -11,11 +11,14 @@ from typing import List, Dict, Any, Optional
 from datetime import datetime, timezone
 from urllib.parse import urlparse, quote
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
 
-from app.utils.repo_utils import parse_repository_url, trusted_repository_origin
+from app.utils.repo_utils import parse_repository_url, repository_token, trusted_repository_origin
+from app.utils.git_transport import git_http_client, validate_git_url
 from app.utils.async_utils import prepare_in_thread
 from app.models.audit import AuditTask, AuditIssue, source_position
 from app.models.project import Project
+from app.models.user import User
 from app.services.llm.service import LLMService, OutputLimitError
 from app.core.config import settings
 
@@ -117,11 +120,10 @@ task_control = TaskControlManager()
 async def github_api(url: str, token: str = None) -> Any:
     """调用GitHub API"""
     headers = {"Accept": "application/vnd.github+json"}
-    t = token or settings.GITHUB_TOKEN
-    if t:
-        headers["Authorization"] = f"Bearer {t}"
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     
-    async with httpx.AsyncClient(timeout=30) as client:
+    async with git_http_client(timeout=30) as client:
         response = await client.get(url, headers=headers)
         if response.status_code == 403:
             raise Exception("GitHub API 403：请配置 GITHUB_TOKEN 或确认仓库权限/频率限制")
@@ -137,11 +139,10 @@ async def gitea_api(url: str, token: str = None) -> Any:
     """调用Gitea API"""
     trusted_repository_origin(url, "gitea")
     headers = {"Content-Type": "application/json"}
-    t = token or settings.GITEA_TOKEN
-    if t:
-        headers["Authorization"] = f"token {t}"
+    if token:
+        headers["Authorization"] = f"token {token}"
     
-    async with httpx.AsyncClient(timeout=30) as client:
+    async with git_http_client(timeout=30) as client:
         response = await client.get(url, headers=headers)
         if response.status_code == 401:
             raise Exception("Gitea API 401：请配置 GITEA_TOKEN 或确认仓库权限")
@@ -158,11 +159,10 @@ async def gitlab_api(url: str, token: str = None) -> Any:
     """调用GitLab API"""
     trusted_repository_origin(url, "gitlab")
     headers = {"Content-Type": "application/json"}
-    t = token or settings.GITLAB_TOKEN
-    if t:
-        headers["PRIVATE-TOKEN"] = t
+    if token:
+        headers["PRIVATE-TOKEN"] = token
     
-    async with httpx.AsyncClient(timeout=30) as client:
+    async with git_http_client(timeout=30) as client:
         response = await client.get(url, headers=headers)
         if response.status_code == 401:
             raise Exception("GitLab API 401：请配置 GITLAB_TOKEN 或确认仓库权限")
@@ -226,7 +226,7 @@ async def fetch_all_pages(
 
 async def fetch_file_content(url: str, headers: Dict[str, str] = None) -> Optional[str]:
     """获取文件内容"""
-    async with httpx.AsyncClient(timeout=30) as client:
+    async with git_http_client(timeout=30) as client:
         try:
             response = await client.get(url, headers=headers or {})
             if response.status_code == 200:
@@ -489,6 +489,8 @@ async def scan_repo_task(task_id: str, db_session_factory, user_config: dict = N
             repo_url = project.repository_url
             branch = task.branch_name or project.default_branch or "main"
             repo_type = project.repository_type or "other"
+            if not await asyncio.to_thread(validate_git_url, repo_url, repo_type):
+                raise ScanInputError("无效或未获授权的仓库 URL")
             
             # 解析任务的排除模式
             import json as json_module
@@ -499,18 +501,14 @@ async def scan_repo_task(task_id: str, db_session_factory, user_config: dict = N
                 except:
                     pass
 
-            print(f"🚀 开始扫描仓库: {repo_url}, 分支: {branch}, 类型: {repo_type}, 来源: {source_type}")
+            print(f"🚀 开始扫描项目: {task.project_id}, 分支: {branch}, 类型: {repo_type}, 来源: {source_type}")
             if task_exclude_patterns:
                 print(f"📋 排除模式: {task_exclude_patterns}")
 
             # 3. 获取文件列表
-            # 从用户配置中读取 GitHub/GitLab Token（优先使用用户配置，然后使用系统配置）
             user_other_config = (user_config or {}).get('otherConfig', {})
-            github_token = user_other_config.get('githubToken') or settings.GITHUB_TOKEN
-            gitlab_token = user_other_config.get('gitlabToken') or settings.GITLAB_TOKEN
-            gitea_token = user_other_config.get('giteaToken') or settings.GITEA_TOKEN
-
-            
+            is_superuser = await db.scalar(select(User.is_superuser).where(User.id == task.created_by))
+            token = repository_token(repo_type, user_other_config, is_superuser=is_superuser is True)
 
             # 获取SSH私钥（如果配置了）
             ssh_private_key = None
@@ -558,11 +556,11 @@ async def scan_repo_task(task_id: str, db_session_factory, user_config: dict = N
                     try:
                         print(f"🔄 尝试获取分支 {try_branch} 的文件列表...")
                         if repo_type == "github":
-                            files = await get_github_files(repo_url, try_branch, github_token, task_exclude_patterns)
+                            files = await get_github_files(repo_url, try_branch, token, task_exclude_patterns)
                         elif repo_type == "gitlab":
-                            files = await get_gitlab_files(repo_url, try_branch, gitlab_token, task_exclude_patterns)
+                            files = await get_gitlab_files(repo_url, try_branch, token, task_exclude_patterns)
                         elif repo_type == "gitea":
-                            files = await get_gitea_files(repo_url, try_branch, gitea_token, task_exclude_patterns)
+                            files = await get_gitea_files(repo_url, try_branch, token, task_exclude_patterns)
                         else:
                             raise Exception("不支持的仓库类型，仅支持 GitHub, GitLab 和 Gitea 仓库")
 
@@ -651,18 +649,18 @@ async def scan_repo_task(task_id: str, db_session_factory, user_config: dict = N
                         # 使用提取的 token 或用户配置的 token
                         
                         if repo_type == "gitlab":
-                            token_to_use = file_info.get('token') or gitlab_token
+                            token_to_use = file_info.get('token') or token
                             if token_to_use:
                                 headers["PRIVATE-TOKEN"] = token_to_use
                         elif repo_type == "gitea":
-                            token_to_use = file_info.get('token') or gitea_token
+                            token_to_use = file_info.get('token') or token
                             if token_to_use:
                                 headers["Authorization"] = f"token {token_to_use}"
                         elif repo_type == "github":
                             # GitHub raw URL 也是直接下载，通常public不需要token，private需要
                             # GitHub raw user content url: raw.githubusercontent.com
-                            if github_token:
-                                headers["Authorization"] = f"Bearer {github_token}"
+                            if token:
+                                headers["Authorization"] = f"Bearer {token}"
                         
                         print(f"📥 正在获取文件: {file_info['path']}")
                         content = await fetch_file_content(file_info["url"], headers)

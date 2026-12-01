@@ -2,6 +2,7 @@
 SSH密钥管理API端点
 """
 
+import asyncio
 import logging
 from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException
@@ -15,6 +16,7 @@ from app.db.session import get_db
 from app.models.user import User
 from app.models.user_config import UserConfig
 from app.services.git_ssh_service import SSHKeyService, GitSSHOperations, clear_known_hosts
+from app.utils.git_transport import ssh_target
 from app.core.encryption import encrypt_sensitive_data, decrypt_sensitive_data
 
 router = APIRouter()
@@ -191,6 +193,10 @@ async def test_ssh_key(
         test_request: 包含repo_url的测试请求
     """
     try:
+        await asyncio.to_thread(ssh_target, test_request.repo_url)
+    except (ValueError, OSError):
+        raise HTTPException(status_code=400, detail="无效或未获授权的 SSH 地址") from None
+    try:
         # 获取用户配置
         result = await db.execute(
             select(UserConfig).where(UserConfig.user_id == current_user.id)
@@ -222,7 +228,7 @@ async def test_ssh_key(
             }
 
         # 测试SSH连接
-        result = GitSSHOperations.test_ssh_key(test_request.repo_url, private_key)
+        result = await asyncio.to_thread(GitSSHOperations.test_ssh_key, test_request.repo_url, private_key)
 
         return result
 

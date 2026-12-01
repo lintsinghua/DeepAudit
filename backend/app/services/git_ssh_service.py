@@ -17,9 +17,11 @@ import hashlib
 import base64
 from typing import Callable, Tuple, Optional, Dict, List
 from pathlib import Path
+from urllib.parse import urlsplit
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
 from cryptography.hazmat.backends import default_backend
+from app.utils.git_transport import parse_git_target, ssh_target
 
 # 配置日志
 logger = logging.getLogger(__name__)
@@ -327,7 +329,40 @@ class SSHKeyService:
         return private_pem, public_openssh
 
 
+def _ssh_host_options(host: str, port: int, address: str) -> list[str]:
+    alias = host if port == 22 else f"[{host}]:{port}"
+    return ["-o", f"HostName={address}", "-o", f"HostKeyAlias={alias}"]
+
+
 def run_git_clone(args, *, env, timeout, cancel_check=None):
+    # Both callers place the remote and destination last. Bind Git's actual transport
+    # to a checked DNS answer, retaining the original TLS/SSH verification name.
+    url, destination = args[-2:]
+    target = parse_git_target(url)
+    addresses = target.addresses()
+    if not url.startswith("git@"):
+        url = target.scheme + url[url.index(":"):]
+    options = list(args[1:-2])
+    if not options or options[-1] != "--":
+        options.append("--")
+    env = {**(os.environ if env is None else env), "GIT_ALLOW_PROTOCOL": target.scheme}
+    if target.scheme in ("http", "https"):
+        options[:0] = ["-c", "http.proxy="]
+        if "http.followRedirects=false" not in options:
+            options[:0] = ["-c", "http.followRedirects=false"]
+        if ":" not in target.host and target.host not in addresses:
+            pins = ",".join(f"[{ip}]" if ":" in ip else ip for ip in addresses)
+            options[:0] = ["-c", f"http.curloptResolve={target.host}:{target.port}:{pins}"]
+    elif target.scheme == "ssh":
+        ssh = env.get("GIT_SSH_COMMAND") or "ssh"
+        env["GIT_SSH_COMMAND"] = ssh + " " + shlex.join(_ssh_host_options(target.host, target.port, addresses[0]))
+    else:
+        parsed = urlsplit(url)
+        ip = addresses[0]
+        authority = f"[{ip}]" if ":" in ip else ip
+        env["GIT_OVERRIDE_VIRTUAL_HOST"] = parsed.netloc
+        url = parsed._replace(netloc=f"{authority}:{target.port}").geturl()
+    args = [args[0], *options, url, destination]
     if cancel_check is None:
         return subprocess.run(args, env=env, capture_output=True, text=True, timeout=timeout)
 
@@ -371,7 +406,7 @@ class GitSSHOperations:
         Returns:
             是否为SSH URL
         """
-        return url.startswith('git@') or url.startswith('ssh://')
+        return url.startswith('git@') or url.lower().startswith('ssh://')
 
     @staticmethod
     def clone_repo_with_ssh(repo_url: str, private_key: str, target_dir: str, branch: str = None,
@@ -392,6 +427,7 @@ class GitSSHOperations:
 
         temp_dir = None
         try:
+            ssh_target(repo_url)
             # 验证分支名（如果提供）
             if branch and not is_valid_branch_name(branch):
                 logger.warning(f"Invalid branch name rejected: {branch}")
@@ -429,7 +465,7 @@ class GitSSHOperations:
             cmd = ['git', 'clone', '--depth', '1']
             if branch:  # 只有明确指定分支时才添加
                 cmd.extend(['--branch', branch])
-            cmd.extend([repo_url, target_dir])
+            cmd.extend(['--', repo_url, target_dir])
 
             result = run_git_clone(cmd, env=env, timeout=settings.SSH_CLONE_TIMEOUT,
                                    cancel_check=cancel_check)
@@ -552,16 +588,7 @@ class GitSSHOperations:
 
         temp_dir = None
         try:
-            # 从URL提取主机
-            if '@' in repo_url:
-                host_part = repo_url.split('@')[1].split(':')[0]
-            else:
-                return {'success': False, 'message': 'URL格式无效'}
-
-            # 验证主机名格式（防止注入）
-            if not re.match(r'^[\w\-\.]+$', host_part):
-                logger.warning(f"Invalid host name rejected: {host_part}")
-                return {'success': False, 'message': '无效的主机名'}
+            target, address = ssh_target(repo_url)
 
             # 创建临时目录存放密钥
             temp_dir = tempfile.mkdtemp(prefix='deepaudit_ssh_test_')
@@ -590,10 +617,12 @@ class GitSSHOperations:
                 '-o', 'PreferredAuthentications=publickey',
                 '-o', 'IdentitiesOnly=yes',
                 '-v',
-                '-T', f'git@{host_part}'
+                *_ssh_host_options(target.host, target.port, address),
+                '-p', str(target.port), '-T', '--',
+                f'{target.username}@{target.host}' if target.username else target.host,
             ]
 
-            logger.debug(f"Testing SSH connection to: {host_part}")
+            logger.debug("Testing SSH connection to %s:%s", target.host, target.port)
 
             result = subprocess.run(
                 cmd,

@@ -113,7 +113,7 @@ def _mock_db_for_create():
 class TestCreateProject:
 
     @pytest.mark.asyncio
-    async def test_create_repository_project(self):
+    async def test_create_repository_project(self, public_git_dns):
         """Create a repository-type project."""
         db = _mock_db_for_create()
         user = _make_user()

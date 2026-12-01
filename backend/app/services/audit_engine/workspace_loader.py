@@ -16,27 +16,14 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import quote, unquote, urlparse
 
-import httpx
-
 from app.models.project import Project
 from app.services.archive import MAX_ARCHIVE_BYTES, ArchiveError, extract_zip
 from app.services.git_ssh_service import GitSSHOperations, run_git_clone
 from app.utils.async_utils import prepare_in_thread
+from app.utils.git_transport import git_http_client, validate_git_url
 from app.utils.repo_utils import parse_repository_url
 
 logger = logging.getLogger(__name__)
-
-
-def validate_git_url(url: str) -> bool:
-    """Validate that a Git repository URL uses a safe scheme and contains no shell metacharacters."""
-    if not url:
-        return False
-    parsed = urlparse(url)
-    allowed_schemes = {"http", "https", "git", "ssh", "git@"}
-    if parsed.scheme and parsed.scheme not in allowed_schemes:
-        return False
-    dangerous_patterns = [";", "|", "&", "$(", "`", "\n", "\r", "\t"]
-    return not any(pattern in url for pattern in dangerous_patterns)
 
 
 def validate_branch_name(branch: str) -> bool:
@@ -75,34 +62,34 @@ async def load_project_workspace(
     check_cancelled()
 
     if project.source_type == "zip":
-        from app.services.zip_storage import load_project_zip
+        from app.services.zip_storage import open_project_zip
 
-        zip_path = await load_project_zip(project.id)
-        if not zip_path or not os.path.exists(zip_path):
-            raise RuntimeError(f"项目 ZIP 文件不存在: {project.id}")
         try:
             check_cancelled()
-            with zipfile.ZipFile(zip_path, "r") as zip_ref:
-                await prepare_in_thread(extract_zip, zip_ref, base_path)
+            async with open_project_zip(project.id, project.owner_id) as archive:
+                with zipfile.ZipFile(archive, "r") as zip_ref:
+                    await prepare_in_thread(extract_zip, zip_ref, base_path)
             logger.info("Extracted ZIP project %s to %s", project.id, base_path)
+        except FileNotFoundError:
+            raise RuntimeError(f"项目 ZIP 文件不存在: {project.id}") from None
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            logger.error("Failed to extract ZIP %s: %s", zip_path, exc)
+            logger.error("Failed to extract ZIP for project %s: %s", project.id, exc)
             raise RuntimeError(f"无法解压项目文件: {exc}") from exc
 
     elif project.source_type == "repository" and project.repository_url:
         repo_url = project.repository_url
         repo_type = project.repository_type or "other"
-        if not validate_git_url(repo_url):
-            raise RuntimeError("无效的仓库 URL")
-
         is_ssh_url = GitSSHOperations.is_ssh_url(repo_url)
         repo_info = None
         origin = ""
         url_credentials = None
-        if not is_ssh_url and repo_type in ("github", "gitlab", "gitea"):
+        if repo_url.lower().startswith(("http://", "https://")) and repo_type in ("github", "gitlab", "gitea"):
             repo_info = parse_repository_url(repo_url, repo_type)
+        if not await asyncio.to_thread(validate_git_url, repo_url, repo_type):
+            raise RuntimeError("无效或未获授权的仓库 URL")
+        if repo_info:
             origin = repo_info["server_url"]
             parsed = urlparse(repo_url)
             if parsed.username is not None:
@@ -148,7 +135,7 @@ async def load_project_workspace(
                     ) as tmp:
                         zip_temp_path = tmp.name
 
-                    async with httpx.AsyncClient(timeout=60.0, follow_redirects=False) as client:
+                    async with git_http_client(timeout=60.0) as client:
                         request = client.build_request("GET", zip_url, headers=headers)
                         resp = await client.send(request, stream=True)
                         try:
@@ -205,10 +192,9 @@ async def load_project_workspace(
             except subprocess.TimeoutExpired as exc:
                 raise RuntimeError("Git 检测超时") from exc
 
-            git_command = ["git"]
+            git_command = ["git", "-c", "http.followRedirects=false"]
             git_env = None
             if repo_info:
-                git_command += ["-c", "http.followRedirects=false"]
                 credentials = {
                     "github": f"x-access-token:{github_token}" if github_token else None,
                     "gitlab": f"oauth2:{gitlab_token}" if gitlab_token else None,
@@ -241,7 +227,7 @@ async def load_project_workspace(
                     else:
                         res = await prepare_in_thread(
                             git_clone_fn,
-                            [*git_command, "clone", "--depth", "1", "--branch", branch, repo_url, base_path],
+                            [*git_command, "clone", "--depth", "1", "--branch", branch, "--", repo_url, base_path],
                             env=git_env,
                             timeout=120,
                         )
@@ -274,7 +260,7 @@ async def load_project_workspace(
                     else:
                         res = await prepare_in_thread(
                             git_clone_fn,
-                            [*git_command, "clone", "--depth", "1", repo_url, base_path],
+                            [*git_command, "clone", "--depth", "1", "--", repo_url, base_path],
                             env=git_env,
                             timeout=120,
                         )

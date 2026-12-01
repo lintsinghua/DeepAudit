@@ -113,7 +113,7 @@ async def test_agent_rejects_an_untrusted_origin_before_download_or_clone(monkey
         shutil.rmtree(Path("/tmp/deepaudit") / task_id, ignore_errors=True)
 
 
-async def test_agent_redirect_falls_back_to_origin_scoped_git_auth(monkeypatch):
+async def test_agent_redirect_falls_back_to_origin_scoped_git_auth(monkeypatch, public_git_dns):
     origin = "https://git.example"
     monkeypatch.setattr(repo_utils.settings, "GITLAB_ORIGIN", origin)
     project = SimpleNamespace(source_type="repository", repository_type="gitlab",
@@ -134,10 +134,9 @@ async def test_agent_redirect_falls_back_to_origin_scoped_git_auth(monkeypatch):
             (Path(args[-1]) / "README").touch()
         return CompletedProcess(args, 0)
 
-    client = httpx.AsyncClient
     transport = httpx.MockTransport(redirect)
     try:
-        with patch("httpx.AsyncClient", side_effect=lambda **kw: client(transport=transport, **kw)), \
+        with patch("app.utils.git_transport.GitHTTPTransport", return_value=transport), \
                 patch("subprocess.run", side_effect=run_git), \
                 patch.object(agent_tasks, "run_git_clone", side_effect=run_git):
             await agent_tasks._get_project_root(project, task_id, gitlab_token="operator-value")

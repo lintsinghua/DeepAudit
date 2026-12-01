@@ -6,6 +6,7 @@ from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 from pydantic import BaseModel
 from datetime import datetime, timezone
+import asyncio
 import shutil
 import os
 import uuid
@@ -21,13 +22,20 @@ from app.models.agent_task import AgentTask, AgentTaskStatus, AgentFinding
 from app.models.user_config import UserConfig
 import zipfile
 from app.services.archive import MAX_ARCHIVE_BYTES
+from app.utils.git_transport import validate_git_url
+from app.utils.repo_utils import repository_token
 from app.services.scanner import scan_repo_task, get_github_files, get_gitlab_files, get_gitea_files, get_github_branches, get_gitlab_branches, get_gitea_branches, should_exclude, is_text_file
 from app.services.zip_storage import (
-    save_project_zip, load_project_zip, get_project_zip_meta,
-    delete_project_zip, has_project_zip, is_valid_project_id
+    save_project_zip, open_project_zip, get_project_zip_meta,
+    delete_project_zip, is_valid_project_id
 )
 
 router = APIRouter()
+
+
+async def _require_git_url(url: str | None, repo_type: str | None) -> None:
+    if not await asyncio.to_thread(validate_git_url, url, repo_type):
+        raise HTTPException(status_code=400, detail="无效或未获授权的仓库 URL")
 
 # Schemas
 class ProjectCreate(BaseModel):
@@ -98,6 +106,8 @@ async def create_project(
     import json
     # 根据 source_type 设置默认值
     source_type = project_in.source_type or "repository"
+    if source_type == "repository" and project_in.repository_url is not None:
+        await _require_git_url(project_in.repository_url, project_in.repository_type)
     
     project = Project(
         name=project_in.name,
@@ -267,6 +277,13 @@ async def update_project(
         raise HTTPException(status_code=403, detail="无权更新此项目")
     
     update_data = project_in.model_dump(exclude_unset=True)
+    if {"source_type", "repository_type", "repository_url"} & update_data.keys():
+        url = update_data.get("repository_url", project.repository_url)
+        source_type = update_data.get("source_type", project.source_type)
+        if source_type == "zip":
+            update_data["repository_url"] = None
+        elif url is not None:
+            await _require_git_url(url, update_data.get("repository_type", project.repository_type))
     if "programming_languages" in update_data and update_data["programming_languages"] is not None:
         update_data["programming_languages"] = json.dumps(update_data["programming_languages"])
     
@@ -389,24 +406,15 @@ async def get_project_files(
     
     if project.source_type == "zip":
         # Handle ZIP project
-        zip_path = await load_project_zip(id)
-        print(f"📦 ZIP项目 {id} 文件路径: {zip_path}")
-        if not zip_path or not os.path.exists(zip_path):
-            print(f"⚠️ ZIP文件不存在: {zip_path}")
-            return []
-            
         try:
-            with zipfile.ZipFile(zip_path, 'r') as zip_ref:
-                for file_info in zip_ref.infolist():
-                    if not file_info.is_dir():
+            async with open_project_zip(id, project.owner_id) as archive:
+                with zipfile.ZipFile(archive) as zip_ref:
+                    for file_info in zip_ref.infolist():
                         name = file_info.filename
-                        # 使用统一的排除逻辑，支持用户自定义排除模式
-                        if should_exclude(name, parsed_exclude_patterns):
-                            continue
-                        # 只显示支持的代码文件
-                        if not is_text_file(name):
-                            continue
-                        files.append({"path": name, "size": file_info.file_size})
+                        if not file_info.is_dir() and not should_exclude(name, parsed_exclude_patterns) and is_text_file(name):
+                            files.append({"path": name, "size": file_info.file_size})
+        except FileNotFoundError:
+            return []
         except Exception as e:
             print(f"Error reading zip file: {e}")
             raise HTTPException(status_code=500, detail="无法读取项目文件")
@@ -415,11 +423,11 @@ async def get_project_files(
         # Handle Repository project
         if not project.repository_url:
             return []
+        await _require_git_url(project.repository_url, project.repository_type)
 
         # Get tokens from user config
         from sqlalchemy.future import select
         from app.core.encryption import decrypt_sensitive_data
-        from app.core.config import settings
         from app.services.git_ssh_service import GitSSHOperations
 
         result = await db.execute(
@@ -427,16 +435,11 @@ async def get_project_files(
         )
         config = result.scalar_one_or_none()
 
-        github_token = settings.GITHUB_TOKEN
-        gitlab_token = settings.GITLAB_TOKEN
-        gitea_token = settings.GITEA_TOKEN
+        other_config = {}
         ssh_private_key = None
 
         if config and config.other_config:
             other_config = decrypt_config(json.loads(config.other_config), SENSITIVE_OTHER_FIELDS)
-            github_token = other_config.get("githubToken") or github_token
-            gitlab_token = other_config.get("gitlabToken") or gitlab_token
-            gitea_token = other_config.get("giteaToken") or gitea_token
             if other_config.get("sshPrivateKey"):
                 ssh_private_key = decrypt_sensitive_data(other_config["sshPrivateKey"])
 
@@ -464,17 +467,18 @@ async def get_project_files(
             else:
                 # 使用API方式获取文件列表
                 repo_type = project.repository_type or "other"
+                token = repository_token(repo_type, other_config, is_superuser=current_user.is_superuser)
 
                 if repo_type == "github":
                     # 传入用户自定义排除模式
-                    repo_files = await get_github_files(project.repository_url, target_branch, github_token, parsed_exclude_patterns)
+                    repo_files = await get_github_files(project.repository_url, target_branch, token, parsed_exclude_patterns)
                     files = [{"path": f["path"], "size": 0} for f in repo_files]
                 elif repo_type == "gitlab":
                     # 传入用户自定义排除模式
-                    repo_files = await get_gitlab_files(project.repository_url, target_branch, gitlab_token, parsed_exclude_patterns)
+                    repo_files = await get_gitlab_files(project.repository_url, target_branch, token, parsed_exclude_patterns)
                     files = [{"path": f["path"], "size": 0} for f in repo_files]
                 elif repo_type == "gitea":
-                    repo_files = await get_gitea_files(project.repository_url, target_branch, gitea_token, parsed_exclude_patterns)
+                    repo_files = await get_gitea_files(project.repository_url, target_branch, token, parsed_exclude_patterns)
                     files = [{"path": f["path"], "size": 0} for f in repo_files]
                 else:
                     raise HTTPException(status_code=400, detail="不支持的仓库类型")
@@ -512,6 +516,8 @@ async def scan_project(
 
     if project.owner_id != current_user.id:
         raise HTTPException(status_code=403, detail="无权扫描此项目")
+    if project.source_type == "repository":
+        await _require_git_url(project.repository_url, project.repository_type)
 
     # 获取分支和排除模式
     branch_name = scan_request.branch_name if scan_request else None
@@ -584,13 +590,11 @@ async def get_project_zip_info(
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在")
     
-    # 检查是否有ZIP文件
-    has_file = await has_project_zip(id)
-    if not has_file:
-        return {"has_file": False}
+    if project.owner_id != current_user.id and not current_user.is_superuser:
+        raise HTTPException(status_code=403, detail="无权查看此项目")
     
     # 获取元数据
-    meta = await get_project_zip_meta(id)
+    meta = await get_project_zip_meta(id, owner_id=project.owner_id)
     if meta:
         return {
             "has_file": True,
@@ -599,7 +603,7 @@ async def get_project_zip_info(
             "uploaded_at": meta.get("uploaded_at")
         }
     
-    return {"has_file": True}
+    return {"has_file": False}
 
 
 @router.post("/{id}/zip")
@@ -614,7 +618,7 @@ async def upload_project_zip(
     """
     if not is_valid_project_id(id):
         raise HTTPException(status_code=400, detail="无效的项目 ID")
-    project = await db.get(Project, id)
+    project = await db.get(Project, id, with_for_update=True)
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在")
     
@@ -644,7 +648,7 @@ async def upload_project_zip(
             raise HTTPException(status_code=400, detail="文件大小不能超过500MB")
         
         # 保存到持久化存储
-        meta = await save_project_zip(id, temp_file_path, file.filename)
+        meta = await save_project_zip(id, temp_file_path, file.filename, owner_id=project.owner_id)
         
         return {
             "message": "ZIP文件上传成功",
@@ -697,6 +701,8 @@ async def get_project_branches(
     project = await db.get(Project, id)
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在")
+    if project.owner_id != current_user.id and not current_user.is_superuser:
+        raise HTTPException(status_code=403, detail="无权查看此项目")
     
     # 检查是否为仓库类型项目
     if project.source_type != "repository":
@@ -704,43 +710,37 @@ async def get_project_branches(
     
     if not project.repository_url:
         raise HTTPException(status_code=400, detail="项目未配置仓库地址")
+    await _require_git_url(project.repository_url, project.repository_type)
     
     # 获取用户配置的 Token
-    from app.core.config import settings
-    
     config = await db.execute(
         select(UserConfig).where(UserConfig.user_id == current_user.id)
     )
     config = config.scalar_one_or_none()
     
-    github_token = settings.GITHUB_TOKEN
-    gitea_token = settings.GITEA_TOKEN
-    gitlab_token = settings.GITLAB_TOKEN
-
+    other_config = {}
     if config and config.other_config:
         other_config = decrypt_config(json.loads(config.other_config), SENSITIVE_OTHER_FIELDS)
-        github_token = other_config.get("githubToken") or github_token
-        gitlab_token = other_config.get("gitlabToken") or gitlab_token
-        gitea_token = other_config.get("giteaToken") or gitea_token
 
     repo_type = project.repository_type or "other"
+    token = repository_token(repo_type, other_config, is_superuser=current_user.is_superuser)
     
     # 详细日志
-    print(f"[Branch] 项目: {project.name}, 类型: {repo_type}, URL: {project.repository_url}")
+    print(f"[Branch] 项目: {project.name}, 类型: {repo_type}")
     
     try:
         if repo_type == "github":
-            if not github_token:
+            if not token:
                 print("[Branch] 警告: GitHub Token 未配置，可能会遇到 API 限制")
-            branches = await get_github_branches(project.repository_url, github_token)
+            branches = await get_github_branches(project.repository_url, token)
         elif repo_type == "gitlab":
-            if not gitlab_token:
+            if not token:
                 print("[Branch] 警告: GitLab Token 未配置，可能无法访问私有仓库")
-            branches = await get_gitlab_branches(project.repository_url, gitlab_token)
+            branches = await get_gitlab_branches(project.repository_url, token)
         elif repo_type == "gitea":
-            if not gitea_token:
+            if not token:
                 print("[Branch] 警告: Gitea Token 未配置，可能无法访问私有仓库")
-            branches = await get_gitea_branches(project.repository_url, gitea_token)
+            branches = await get_gitea_branches(project.repository_url, token)
         else:
             # 对于其他类型，返回默认分支
             print(f"[Branch] 仓库类型 '{repo_type}' 不支持获取分支，返回默认分支")

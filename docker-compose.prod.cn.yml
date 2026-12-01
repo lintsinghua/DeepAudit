@@ -44,11 +44,13 @@ services:
   backend:
     image: ghcr.nju.edu.cn/lintsinghua/deepaudit-backend:latest
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     volumes:
       - backend_uploads:/app/uploads
       - /var/run/docker.sock:/var/run/docker.sock
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       - DATABASE_URL=postgresql+asyncpg://postgres:postgres@db:5432/deepaudit
       - REDIS_URL=redis://redis:6379/0
@@ -66,6 +68,8 @@ services:
       - OLLAMA_BASE_URL
       - GITLAB_ORIGIN
       - GITEA_ORIGIN
+      - GIT_ALLOWED_HOSTS
+      - SSH_ALLOWED_HOSTS
       # LLM 配置 - 请根据需要修改
       - LLM_PROVIDER=${LLM_PROVIDER:-openai}
       - LLM_MODEL=${LLM_MODEL:-}
