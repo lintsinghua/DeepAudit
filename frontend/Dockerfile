@@ -10,9 +10,10 @@ RUN --mount=type=cache,target=/pnpm/store \
     pnpm install --frozen-lockfile --store-dir=/pnpm/store
 
 COPY . .
-RUN VITE_API_BASE_URL=__API_BASE_URL__ pnpm build
+RUN pnpm build
 
 FROM nginx:alpine
+RUN apk add --no-cache jq
 
 COPY --from=builder /app/dist /usr/share/nginx/html
 COPY nginx.conf /etc/nginx/conf.d/default.conf

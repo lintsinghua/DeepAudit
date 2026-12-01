@@ -1,5 +1,6 @@
 import PageMeta from "@/components/layout/PageMeta";
-import { useState } from "react";
+import { Suspense, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { BrowserRouter, Routes, Route, Outlet } from "react-router-dom";
 import { Toaster } from "sonner";
 import Sidebar from "@/components/layout/Sidebar";
@@ -11,6 +12,7 @@ import Register from "@/pages/Register";
 import NotFound from "@/pages/NotFound";
 
 function AppLayout() {
+  const { t: translate } = useTranslation();
   const [collapsed, setCollapsed] = useState(false);
 
   return (
@@ -20,7 +22,9 @@ function AppLayout() {
         className={`transition-all duration-300 min-h-screen ${collapsed ? "md:ml-20" : "md:ml-64"
           }`}
       >
-        <Outlet />
+        <Suspense fallback={<div role="status" className="p-6 text-muted-foreground">{translate("common:uiLoading")}</div>}>
+          <Outlet />
+        </Suspense>
       </main>
     </div>
   );

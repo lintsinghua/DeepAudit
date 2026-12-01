@@ -1,7 +1,49 @@
 import { describe, expect, it } from "vitest";
-import { emptyTrace, reduceTrace, type TraceEvent } from "../trace";
+import { emptyTrace, MAX_TRACE_ROWS, reduceTrace, type TraceEvent } from "../trace";
 
 describe("audit trace journal", () => {
+  it("keeps the newest rows, expires pending references and updates retained rows in place", () => {
+    const trace = reduceTrace(emptyTrace(), [
+      { type: "thinking_delta", agent_id: "old", message: "expired" },
+      { type: "tool_call", agent_id: "old-tool", tool_name: "read" },
+      ...Array.from({ length: MAX_TRACE_ROWS - 2 }, (_, i) => ({ type: "info", message: String(i) })),
+      { type: "tool_call", agent_id: "tool", tool_name: "read" },
+      { type: "thinking_delta", agent_id: "writer", message: "some " },
+    ]);
+    expect(trace.trimmed).toBe(2);
+    expect(trace.rows).toHaveLength(MAX_TRACE_ROWS);
+    expect(trace.rows[0]).toMatchObject({ text: "0" });
+    expect(trace.pending.size).toBe(1);
+    expect(trace.reasoning.size).toBe(1);
+    const updated = reduceTrace(trace, [
+      { type: "tool_result", agent_id: "tool", tool_name: "read", tool_output: "ok" },
+      { type: "thinking_delta", agent_id: "writer", message: "text" },
+    ]);
+    expect(updated.positions).toBe(trace.positions);
+    expect(updated.rows.slice(-2)).toMatchObject([{ calls: [{ status: "completed", output: "ok" }] }, { text: "some text" }]);
+    const next = reduceTrace(updated, [{ type: "thinking_delta", agent_id: "old", message: "fresh" }]);
+    expect(next.trimmed).toBe(3);
+    expect(new Set(next.rows.map(row => row.key)).size).toBe(MAX_TRACE_ROWS);
+    expect(next.rows[next.rows.length - 1]).toMatchObject({ text: "fresh" });
+  });
+
+  it("bounds individual calls even within one oversized batch and still pairs retained results", () => {
+    const trace = reduceTrace(emptyTrace(), [
+      { type: "tool_batch_start" },
+      ...Array.from({ length: MAX_TRACE_ROWS + 2 }, (_, i) => ({ type: "tool_call", tool_name: "read", payload: { call_id: String(i) } })),
+    ]);
+    expect(trace.trimmed).toBe(2);
+    expect(trace.positions).toHaveLength(MAX_TRACE_ROWS);
+    expect(trace.pending.size).toBe(MAX_TRACE_ROWS);
+    const updated = reduceTrace(trace, [{ type: "tool_result", payload: { call_id: "2", output: "retained" } }]);
+    const row = updated.rows[0];
+    expect(row.kind).toBe("tools");
+    if (row.kind === "tools") {
+      expect(row.calls).toHaveLength(MAX_TRACE_ROWS);
+      expect(row.calls[0]).toMatchObject({ id: "2", output: "retained", status: "completed" });
+    }
+  });
+
   it("finalizes each live channel in place and closes only that agent's streams at an event boundary", () => {
     const live = reduceTrace(emptyTrace(), [
       { agent_id: "a", type: "reasoning_delta", message: "partial" },

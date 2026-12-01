@@ -1,8 +1,10 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { apiClient, AUTH_EXPIRED_EVENT, SessionExpiredError } from "@/shared/api/serverClient";
-import { getAgentBlackboard, getAgentFindings, getAgentSignals, getAgentSlices, getAgentTree, streamAgentEvents, updateAgentFinding } from "@/shared/api/agentTasks";
+import { getAgentBlackboard, getAgentFindings, getAgentSignals, getAgentSlices, getAgentTree, SSE_IDLE_TIMEOUT_MS, streamAgentEvents, updateAgentFinding } from "@/shared/api/agentTasks";
 
+beforeEach(() => { vi.stubGlobal("localStorage", jsdom.window.localStorage); });
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   sessionStorage.clear();
@@ -67,6 +69,43 @@ describe("workbench transport", () => {
     expect(fetch).toHaveBeenCalledWith("/api/v1/agent-tasks/task/events?after_sequence=7", expect.objectContaining({
       headers: expect.objectContaining({ Authorization: "Bearer test-session" }),
     }));
+  });
+
+  it("renews the idle deadline on comments and data, then aborts only the stalled connection", async () => {
+    vi.useFakeTimers();
+    const parent = new AbortController();
+    let source!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({ start(controller) { source = controller; } });
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response(body));
+    vi.stubGlobal("fetch", fetch);
+    const stream = streamAgentEvents("task", 0, parent.signal);
+    const failure = expect(stream.next()).rejects.toMatchObject({ name: "TimeoutError" });
+    const connection = fetch.mock.calls[0][1]!.signal!;
+    const encoder = new TextEncoder();
+    for (const heartbeat of [": keepalive\n\n", "data: ping\n\n"]) {
+      await vi.advanceTimersByTimeAsync(SSE_IDLE_TIMEOUT_MS - 1);
+      expect(connection.aborted).toBe(false);
+      source.enqueue(encoder.encode(heartbeat));
+    }
+    await vi.advanceTimersByTimeAsync(SSE_IDLE_TIMEOUT_MS);
+    await failure;
+    expect(connection.aborted).toBe(true);
+    expect(parent.signal.aborted).toBe(false);
+  });
+
+  it("cancels a pending stream read and clears its timer on navigation", async () => {
+    vi.useFakeTimers();
+    const parent = new AbortController();
+    const cancel = vi.fn();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(new ReadableStream({ cancel }))));
+    const open = vi.fn();
+    const failure = expect(streamAgentEvents("task", 0, parent.signal, open).next()).rejects.toMatchObject({ name: "AbortError" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(open).toHaveBeenCalledOnce();
+    parent.abort();
+    await failure;
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("uses the old confirmation spelling only after the server explicitly rejects the new one", async () => {

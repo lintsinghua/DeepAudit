@@ -5,7 +5,7 @@
 
 import { uiLocale } from "@/i18n";
 import { useTranslation } from "react-i18next";
-import { useState, useEffect } from "react";
+import { useAsync } from "@/shared/hooks/useAsync";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -19,153 +19,64 @@ import {
   MessageSquare, Bot, Cpu, Terminal
 } from "lucide-react";
 import { api, dbMode, isDemoMode } from "@/shared/config/database";
-import type { Project, AuditTask, ProjectStats, UnifiedTask } from "@/shared/types";
+import type { AuditTask, UnifiedTask } from "@/shared/types";
 import { Link } from "react-router-dom";
-import { toast } from "sonner";
 import { getRuleSets } from "@/shared/api/rules";
 import { getPromptTemplates } from "@/shared/api/prompts";
 import { getAgentTasks, type AgentTask } from "@/shared/api/agentTasks";
 
+const issueTypes: Record<string, { name: string; color: string }> = {
+  security: { name: "dashboard:securityIssues", color: "#f43f5e" },
+  bug: { name: "dashboard:potentialBugs", color: "#f97316" },
+  performance: { name: "dashboard:performanceIssues", color: "#eab308" },
+  style: { name: "common:codeStyle", color: "#3b82f6" },
+  maintainability: { name: "common:maintainability", color: "#8b5cf6" },
+};
+
+async function loadTaskActivity() {
+  const [tasks, agents] = await Promise.all([
+    api.getAuditTasks().catch(() => []),
+    getAgentTasks({ limit: 10 }).catch(() => []),
+  ]);
+  const unified: UnifiedTask[] = [
+    ...(Array.isArray(tasks) ? tasks : []).map(task => ({ kind: "audit" as const, task })),
+    ...(Array.isArray(agents) ? agents : []).map(task => ({ kind: "agent" as const, task })),
+  ];
+  const qualityTrendData = unified.flatMap(({ task }) =>
+    task.completed_at && task.quality_score > 0 ? [{ date: task.completed_at, score: task.quality_score }] : []
+  ).sort((a, b) => Date.parse(a.date) - Date.parse(b.date)).slice(-6);
+  const recentTasks = unified.sort((a, b) => Date.parse(b.task.created_at) - Date.parse(a.task.created_at)).slice(0, 10);
+  return { recentTasks, qualityTrendData };
+}
+
 export default function Dashboard() {
   const { t: translate } = useTranslation();
-  const [stats, setStats] = useState<ProjectStats | null>(null);
-  const [recentProjects, setRecentProjects] = useState<Project[]>([]);
-  const [recentTasks, setRecentTasks] = useState<UnifiedTask[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [issueTypeData, setIssueTypeData] = useState<Array<{ name: string; value: number; color: string }>>([]);
-  const [qualityTrendData, setQualityTrendData] = useState<Array<{ date: string; score: number }>>([]);
-  const [ruleStats, setRuleStats] = useState({ total: 0, enabled: 0 });
-  const [templateStats, setTemplateStats] = useState({ total: 0, active: 0 });
-
-  useEffect(() => {
-    loadDashboardData();
-  }, []);
-
-  const loadDashboardData = async () => {
-    try {
-      setLoading(true);
-
-      const results = await Promise.allSettled([
-        api.getProjectStats(),
-        api.getProjects(),
-        api.getAuditTasks(),
-        getAgentTasks({ limit: 10 })
-      ]);
-
-      if (results[0].status === 'fulfilled') {
-        setStats(results[0].value);
-      } else {
-        setStats({
-          total_projects: 0,
-          active_projects: 0,
-          total_tasks: 0,
-          completed_tasks: 0,
-          total_issues: 0,
-          resolved_issues: 0,
-          avg_quality_score: 0
-        });
-      }
-
-      if (results[1].status === 'fulfilled') {
-        setRecentProjects(Array.isArray(results[1].value) ? results[1].value.slice(0, 6) : []);
-      } else {
-        setRecentProjects([]);
-      }
-
-      let tasks: AuditTask[] = [];
-      if (results[2].status === 'fulfilled') {
-        tasks = Array.isArray(results[2].value) ? results[2].value : [];
-      }
-
-      let agentTasksList: AgentTask[] = [];
-      if (results[3].status === 'fulfilled') {
-        agentTasksList = Array.isArray(results[3].value) ? results[3].value : [];
-      }
-
-      // 合并两种任务并按创建时间排序
-      const unified: UnifiedTask[] = [
-        ...tasks.map((t) => ({ kind: "audit" as const, task: t })),
-        ...agentTasksList.map((t) => ({ kind: "agent" as const, task: t })),
-      ];
-      unified.sort((a, b) => new Date(b.task.created_at).getTime() - new Date(a.task.created_at).getTime());
-      setRecentTasks(unified.slice(0, 10));
-
-      // 质量趋势：合并两种任务
-      const allCompletedTasks = [
-        ...tasks.filter(t => t.completed_at && t.quality_score > 0)
-          .map(t => ({ date: t.completed_at!, score: t.quality_score })),
-        ...agentTasksList.filter(t => t.completed_at && t.quality_score > 0)
-          .map(t => ({ date: t.completed_at!, score: t.quality_score })),
-      ];
-      if (allCompletedTasks.length > 0) {
-        const trendData = allCompletedTasks
-          .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
-          .slice(-6)
-          .map(t => ({
-            date: t.date,
-            score: t.score
-          }));
-        setQualityTrendData(trendData);
-      } else {
-        setQualityTrendData([]);
-      }
-
-      try {
-        const allIssues = await Promise.all(
-          tasks.map(task => api.getAuditIssues(task.id).catch(() => []))
-        );
-        const flatIssues = allIssues.flat();
-
-        if (flatIssues.length > 0) {
-          const typeCount: Record<string, number> = {};
-          flatIssues.forEach(issue => {
-            typeCount[issue.issue_type] = (typeCount[issue.issue_type] || 0) + 1;
-          });
-
-          const typeMap: Record<string, { name: string; color: string }> = {
-            security: { name: "dashboard:securityIssues", color: '#f43f5e' },
-            bug: { name: "dashboard:potentialBugs", color: '#f97316' },
-            performance: { name: "dashboard:performanceIssues", color: '#eab308' },
-            style: { name: "common:codeStyle", color: '#3b82f6' },
-            maintainability: { name: "common:maintainability", color: '#8b5cf6' }
-          };
-
-          const issueData = Object.entries(typeCount).map(([type, count]) => ({
-            name: typeMap[type]?.name || type,
-            value: count,
-            color: typeMap[type]?.color || '#6b7280'
-          }));
-
-          setIssueTypeData(issueData);
-        } else {
-          setIssueTypeData([]);
-        }
-      } catch (error) {
-        setIssueTypeData([]);
-      }
-
-      try {
-        const [rulesRes, promptsRes] = await Promise.all([
-          getRuleSets(),
-          getPromptTemplates(),
-        ]);
-        const totalRules = rulesRes.items.reduce((acc, rs) => acc + rs.rules_count, 0);
-        const enabledRules = rulesRes.items.reduce((acc, rs) => acc + rs.enabled_rules_count, 0);
-        setRuleStats({ total: totalRules, enabled: enabledRules });
-        setTemplateStats({
-          total: promptsRes.items.length,
-          active: promptsRes.items.filter(t => t.is_active).length
-        });
-      } catch (error) {
-        console.error('Could not load rule and template statistics:', error);
-      }
-    } catch (error) {
-      console.error('Could not load dashboard data:', error);
-      toast.error(translate("dashboard:couldNotLoadData"));
-    } finally {
-      setLoading(false);
-    }
-  };
+  const { data: stats, loading: loadingStats } = useAsync(api.getProjectStats);
+  const { data: projects, loading: loadingProjects } = useAsync(api.getProjects);
+  const { data: activity, loading: loadingActivity } = useAsync(loadTaskActivity);
+  const { data: distribution, loading: loadingDistribution } = useAsync(async () => {
+    const { issues_by_type } = await api.getTaskStats();
+    return Object.entries(issues_by_type).map(([type, value]) => ({
+      name: issueTypes[type]?.name ?? type,
+      color: issueTypes[type]?.color ?? "#6b7280",
+      value,
+    }));
+  });
+  const { data: ruleStats, loading: loadingRules } = useAsync(async () => {
+    const { items } = await getRuleSets();
+    return {
+      total: items.reduce((sum, item) => sum + item.rules_count, 0),
+      enabled: items.reduce((sum, item) => sum + item.enabled_rules_count, 0),
+    };
+  });
+  const { data: templateStats, loading: loadingTemplates } = useAsync(async () => {
+    const { items } = await getPromptTemplates();
+    return { total: items.length, active: items.filter(item => item.is_active).length };
+  });
+  const recentProjects = Array.isArray(projects) ? projects.slice(0, 6) : [];
+  const { recentTasks = [], qualityTrendData = [] } = activity ?? {};
+  const issueTypeData = distribution ?? [];
+  const pendingStat = loadingStats ? "—" : 0;
 
   const getStatusBadge = (status: string) => {
     switch (status) {
@@ -190,17 +101,6 @@ export default function Dashboard() {
     }
   };
 
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center min-h-[60vh]">
-        <div className="text-center space-y-4">
-          <div className="loading-spinner mx-auto" />
-          <p className="text-muted-foreground font-mono text-base uppercase tracking-wider">{translate("dashboard:loadingData")}</p>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="space-y-6 p-6 bg-background min-h-screen font-mono relative">
       {/* Grid background */}
@@ -222,16 +122,16 @@ export default function Dashboard() {
       )}
 
       {/* Stats Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 relative z-10">
+      <div aria-busy={loadingStats} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 relative z-10">
         {/* Total Projects */}
         <div className="cyber-card p-4">
           <div className="flex items-center justify-between">
             <div>
               <p className="stat-label">{translate("dashboard:totalProjects")}</p>
-              <p className="stat-value">{stats?.total_projects || 0}</p>
+              <p className="stat-value">{stats?.total_projects ?? pendingStat}</p>
               <p className="text-sm text-emerald-400 mt-1 flex items-center gap-1">
                 <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                {translate("common:active")} {stats?.active_projects || 0}
+                {translate("common:active")} {stats?.active_projects ?? pendingStat}
               </p>
             </div>
             <div className="stat-icon text-primary">
@@ -245,10 +145,10 @@ export default function Dashboard() {
           <div className="flex items-center justify-between">
             <div>
               <p className="stat-label">{translate("common:auditTasks")}</p>
-              <p className="stat-value">{stats?.total_tasks || 0}</p>
+              <p className="stat-value">{stats?.total_tasks ?? pendingStat}</p>
               <p className="text-sm text-emerald-400 mt-1 flex items-center gap-1">
                 <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                {translate("dashboard:completed")} {stats?.completed_tasks || 0}
+                {translate("dashboard:completed")} {stats?.completed_tasks ?? pendingStat}
               </p>
             </div>
             <div className="stat-icon text-emerald-400">
@@ -262,10 +162,10 @@ export default function Dashboard() {
           <div className="flex items-center justify-between">
             <div>
               <p className="stat-label">{translate("common:issuesFound")}</p>
-              <p className="stat-value">{stats?.total_issues || 0}</p>
+              <p className="stat-value">{stats?.total_issues ?? pendingStat}</p>
               <p className="text-sm text-amber-400 mt-1 flex items-center gap-1">
                 <span className="w-2 h-2 rounded-full bg-amber-400" />
-                {translate("dashboard:resolved")} {stats?.resolved_issues || 0}
+                {translate("dashboard:resolved")} {stats?.resolved_issues ?? pendingStat}
               </p>
             </div>
             <div className="stat-icon text-amber-400">
@@ -280,7 +180,7 @@ export default function Dashboard() {
             <div>
               <p className="stat-label">{translate("common:averageQualityScore")}</p>
               <p className="stat-value">
-                {stats?.avg_quality_score ? stats.avg_quality_score.toFixed(1) : '0.0'}
+                {stats?.avg_quality_score?.toFixed(1) ?? (loadingStats ? "—" : "0.0")}
               </p>
               {stats?.avg_quality_score ? (
                 <p className="text-sm text-emerald-400 mt-1 flex items-center gap-1">
@@ -288,7 +188,7 @@ export default function Dashboard() {
                   {translate("dashboard:continuousImprovement")}
                 </p>
               ) : (
-                <p className="text-sm text-muted-foreground mt-1">{translate("dashboard:noDataYet")}</p>
+                <p className="text-sm text-muted-foreground mt-1">{translate(loadingStats ? "common:uiLoading" : "dashboard:noDataYet")}</p>
               )}
             </div>
             <div className="stat-icon text-violet-400">
@@ -344,7 +244,7 @@ export default function Dashboard() {
               ) : (
                 <div className="empty-state h-[220px]">
                   <TrendingUp className="empty-state-icon" />
-                  <p className="empty-state-description">{translate("dashboard:noQualityTrendDataYet")}</p>
+                  <p className="empty-state-description">{translate(loadingActivity ? "common:uiLoading" : "dashboard:noQualityTrendDataYet")}</p>
                 </div>
               )}
             </div>
@@ -388,7 +288,7 @@ export default function Dashboard() {
               ) : (
                 <div className="empty-state h-[220px]">
                   <BarChart3 className="empty-state-icon" />
-                  <p className="empty-state-description">{translate("dashboard:noIssueDistributionDataYet")}</p>
+                  <p className="empty-state-description">{translate(loadingDistribution ? "common:uiLoading" : "dashboard:noIssueDistributionDataYet")}</p>
                 </div>
               )}
             </div>
@@ -440,8 +340,8 @@ export default function Dashboard() {
               ) : (
                 <div className="col-span-full empty-state">
                   <Code className="empty-state-icon" />
-                  <p className="empty-state-title">{translate("common:noProjectsYet")}</p>
-                  <p className="empty-state-description">{translate("dashboard:createYourFirstProjectToStartAuditing")}</p>
+                  <p className="empty-state-title">{translate(loadingProjects ? "common:uiLoading" : "common:noProjectsYet")}</p>
+                  {!loadingProjects && <p className="empty-state-description">{translate("dashboard:createYourFirstProjectToStartAuditing")}</p>}
                 </div>
               )}
             </div>
@@ -516,7 +416,7 @@ export default function Dashboard() {
               ) : (
                 <div className="empty-state">
                   <Activity className="empty-state-icon" />
-                  <p className="empty-state-title">{translate("dashboard:noTasksYet")}</p>
+                  <p className="empty-state-title">{translate(loadingActivity ? "common:uiLoading" : "dashboard:noTasksYet")}</p>
                 </div>
               )}
             </div>
@@ -579,12 +479,12 @@ export default function Dashboard() {
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-base text-muted-foreground">{translate("common:activeProjects")}</span>
-                <span className="text-base font-bold text-foreground">{stats?.active_projects || 0}</span>
+                <span className="text-base font-bold text-foreground">{stats?.active_projects ?? pendingStat}</span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-base text-muted-foreground">{translate("dashboard:runningTasks")}</span>
                 <span className="text-base font-bold text-sky-400">
-                  {recentTasks.filter(u => {
+                  {loadingActivity ? "—" : recentTasks.filter(u => {
                     const s = u.task.status;
                     return s === 'running' || s === 'initializing' || s === 'planning' || s === 'indexing' || s === 'analyzing' || s === 'verifying' || s === 'reporting';
                   }).length}
@@ -593,7 +493,7 @@ export default function Dashboard() {
               <div className="flex items-center justify-between">
                 <span className="text-base text-muted-foreground">{translate("dashboard:openIssues")}</span>
                 <span className="text-base font-bold text-amber-400">
-                  {stats ? stats.total_issues - stats.resolved_issues : 0}
+                  {stats ? stats.total_issues - stats.resolved_issues : pendingStat}
                 </span>
               </div>
               <div className="flex items-center justify-between">
@@ -602,7 +502,7 @@ export default function Dashboard() {
                   {translate("common:auditRules")}
                 </span>
                 <span className="text-base font-bold text-violet-400">
-                  {ruleStats.enabled}/{ruleStats.total}
+                  {loadingRules ? "—" : `${ruleStats?.enabled ?? 0}/${ruleStats?.total ?? 0}`}
                 </span>
               </div>
               <div className="flex items-center justify-between">
@@ -611,7 +511,7 @@ export default function Dashboard() {
                   {translate("common:promptTemplate")}
                 </span>
                 <span className="text-base font-bold text-emerald-400">
-                  {templateStats.active}/{templateStats.total}
+                  {loadingTemplates ? "—" : `${templateStats?.active ?? 0}/${templateStats?.total ?? 0}`}
                 </span>
               </div>
             </div>
@@ -688,7 +588,7 @@ export default function Dashboard() {
               ) : (
                 <div className="empty-state py-6">
                   <Clock className="w-10 h-10 text-muted-foreground mb-2" />
-                  <p className="text-base text-muted-foreground">{translate("common:noActivityYet")}</p>
+                  <p className="text-base text-muted-foreground">{translate(loadingActivity ? "common:uiLoading" : "common:noActivityYet")}</p>
                 </div>
               )}
             </div>

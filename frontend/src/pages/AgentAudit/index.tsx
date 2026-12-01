@@ -12,11 +12,11 @@ import { Header } from "./components/Header";
 import { StatsPanel } from "./components/StatsPanel";
 import { FindingsPanel } from "./components/FindingsPanel";
 import { AuditSidebar } from "./components/AuditSidebar";
-import { LiveTrace, TraceToolbar, useTraceView } from "./components/LiveTrace";
+import { TraceSection } from "./components/LiveTrace";
 import { SurfacePanel } from "./components/SurfacePanel";
 import { SignalsPanel } from "./components/SignalsPanel";
 import { ResourceView } from "./components/WorkbenchUI";
-import ReportExportDialog from "./components/ReportExportDialog";
+import ReportExportDialog from "./components/LazyReportExportDialog";
 import { useAgentAuditState } from "./hooks/useAgentAuditState";
 import "./workbench.css";
 
@@ -25,14 +25,12 @@ function Workbench({ taskId, onNew }: { taskId: string; onNew: () => void }) {
   const audit = useAgentAuditState(taskId);
   const [tab, setTab] = useState("trace");
   const [sideTab, setSideTab] = useState("tree");
-  const [autoScroll, setAutoScroll] = useState(true);
   const [signalId, setSignalId] = useState<string | null>(null);
   const [agent, setAgent] = useState("");
   const [focusId, setFocusId] = useState<string | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [resuming, setResuming] = useState(false);
-  const view = useTraceView(audit.trace.rows, audit.treeNodes, agent);
   const selectAgent = useCallback((id: string) => {
     setAgent(id);
     setSideTab("tree");
@@ -97,7 +95,8 @@ function Workbench({ taskId, onNew }: { taskId: string; onNew: () => void }) {
         <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:flex-row lg:overflow-hidden">
           <Tabs value={tab} onValueChange={key => { setTab(key); setFocusId(null); setSignalId(null); }}
             className="audit-main min-h-0 min-w-0 flex-1 gap-0 border-border lg:overflow-hidden lg:border-r">
-            <div className="audit-toolbar flex shrink-0 items-center justify-between gap-x-2 border-b border-border bg-card px-4">
+            <TraceSection active={tab === "trace"} trace={audit.trace} tree={audit.treeNodes} findingsById={findingsById}
+              task={task} running={audit.running} agent={agent} onAgent={selectAgent} onFinding={selectFinding}>
               <div className="audit-tab-strip custom-scrollbar min-w-0 overflow-x-auto py-1">
                 <TabsList aria-label={translate("agent:auditWorkbench")} className="h-auto min-w-max gap-0.5 rounded-lg bg-background p-0.5">
                   {panels.map(({ key, label, icon: Icon, count }) => <TabsTrigger key={key} value={key} aria-label={label}
@@ -107,13 +106,7 @@ function Workbench({ taskId, onNew }: { taskId: string; onNew: () => void }) {
                   </TabsTrigger>)}
                 </TabsList>
               </div>
-              <TraceToolbar connection={audit.trace.connection} view={view} active={tab === "trace"} agent={agent} onAgent={selectAgent}
-                autoScroll={autoScroll} onAutoScroll={() => setAutoScroll(!autoScroll)} />
-            </div>
-            <TabsContent value="trace" className="min-h-0 min-w-0 data-[state=active]:flex data-[state=active]:flex-col">
-              <LiveTrace key={agent} trace={audit.trace} view={view} findingsById={findingsById} task={task} running={audit.running} agent={agent} onAgent={selectAgent}
-                onFinding={selectFinding} autoScroll={autoScroll} onPause={() => setAutoScroll(false)} />
-            </TabsContent>
+            </TraceSection>
             <TabsContent value="findings" className={content}>
               <ResourceView resource={audit.findings} label={translate("agent:vulnerabilityFindings")}>{findings => <FindingsPanel key={focusId} findings={findings} legacy={!audit.v2} focusId={focusId} refresh={audit.findings.refresh} />}</ResourceView>
             </TabsContent>

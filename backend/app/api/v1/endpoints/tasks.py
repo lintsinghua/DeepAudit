@@ -1,5 +1,6 @@
 from typing import Any, List, Optional
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
@@ -42,6 +43,10 @@ class AuditIssueSchema(BaseModel):
 
 class IssueUpdateSchema(BaseModel):
     status: Optional[str] = None
+
+
+class TaskStats(BaseModel):
+    issues_by_type: dict[str, int]
     
 
 class ProjectSchema(BaseModel):
@@ -108,6 +113,22 @@ async def list_tasks(
     query = query.order_by(AuditTask.created_at.desc())
     result = await db.execute(query)
     return result.scalars().all()
+
+
+@router.get("/stats", response_model=TaskStats)
+async def get_task_stats(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(deps.get_current_user),
+) -> TaskStats:
+    # Match both the project scope of list_tasks and the read_task_issues permission.
+    counts = await db.execute(
+        select(AuditIssue.issue_type, func.count())
+        .join(AuditTask, AuditIssue.task_id == AuditTask.id)
+        .join(Project, AuditTask.project_id == Project.id)
+        .where(Project.owner_id == current_user.id, AuditTask.created_by == current_user.id)
+        .group_by(AuditIssue.issue_type)
+    )
+    return TaskStats(issues_by_type={issue_type: count for issue_type, count in counts})
 
 
 @router.get("/{id}", response_model=AuditTaskSchema)

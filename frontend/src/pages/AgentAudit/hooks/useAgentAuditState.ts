@@ -65,8 +65,24 @@ export type TraceConnection = "loading" | "connecting" | "live" | "history" | "r
 const terminalEvents = new Set(["task_complete", "task_cancel", "task_error", "task_end"]);
 const liveDeltas = new Set(["reasoning_delta", "thinking_delta"]);
 
+function createTraceJournal() {
+  let state = emptyTrace();
+  const listeners = new Set<() => void>();
+  return {
+    getSnapshot: () => state,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    append(events: TraceEvent[]) {
+      state = reduceTrace(state, events);
+      listeners.forEach(listener => listener());
+    },
+  };
+}
+
 function useTrace(taskId: string, mode: TraceMode, onChanges: (types: Set<string>) => void) {
-  const [trace, dispatch] = useReducer(reduceTrace, undefined, emptyTrace);
+  const [journal] = useState(createTraceJournal);
   const [connection, setConnection] = useState<TraceConnection>("loading");
   const [error, setError] = useState<string | null>(null);
   const [attempt, retry] = useReducer((value: number) => value + 1, 0);
@@ -83,16 +99,16 @@ function useTrace(taskId: string, mode: TraceMode, onChanges: (types: Set<string
     const changes = new Set<string>();
     let delay = 1000;
 
-    const append = (page: TraceEvent[]) => {
+    const append = (page: TraceEvent[], source: "history" | "live") => {
       if (!page.length) return;
-      // Deltas can disappear on a process crash. Only journaled events advance the replay cursor.
-      dispatch(page.map(event => {
-        if (liveDeltas.has(event.event_type || event.type || "")) return { ...event, sequence: undefined };
+      // Live tokens can disappear on a process crash. Every row read from REST is durable.
+      journal.append(page.map(event => {
+        if (source === "live" && liveDeltas.has(event.event_type || event.type || "")) return { ...event, sequence: undefined };
         cursor.current = Math.max(cursor.current, event.sequence ?? 0);
         return event;
       }));
     };
-    const flush = () => { append(events); events = []; renderTimer = undefined; };
+    const flush = () => { append(events, "live"); events = []; renderTimer = undefined; };
     const invalidate = () => { onChanges(changes); changes.clear(); changeTimer = undefined; };
 
     async function replay(collectChanges: boolean) {
@@ -100,8 +116,7 @@ function useTrace(taskId: string, mode: TraceMode, onChanges: (types: Set<string
         const after = cursor.current;
         const page = await getAgentEvents(taskId, { after_sequence: after, limit: 500 });
         if (controller.signal.aborted) return;
-        append(page);
-        received = cursor.current;
+        append(page, "history");
         if (collectChanges) for (const event of page) changes.add(event.event_type);
         if (page.length < 500) return;
         if (cursor.current <= after) throw new Error(i18n.t("agent:theExecutionTraceCursorDidNotAdvance"));
@@ -115,6 +130,7 @@ function useTrace(taskId: string, mode: TraceMode, onChanges: (types: Set<string
         // Replay before connecting, including upon reconnect. A closed task only needs the journal.
         await replay(mode === "live");
         if (controller.signal.aborted) return;
+        received = cursor.current;
         if (changes.size) invalidate();
         if (mode === "history") { setConnection("history"); return; }
         setConnection("connecting");
@@ -126,17 +142,27 @@ function useTrace(taskId: string, mode: TraceMode, onChanges: (types: Set<string
           delay = 1000;
           const type = event.event_type || event.type || "";
           if (type === "timeout") break;
-          if (event.sequence && event.sequence <= received && type !== "task_end") continue;
+          if (type === "heartbeat" && !event.sequence) continue;
           if (event.sequence && event.sequence > received + 1) {
             clearTimeout(renderTimer);
             flush();
             await replay(true);
             if (controller.signal.aborted) return;
+            received = Math.max(received, cursor.current);
             changeTimer ??= setTimeout(invalidate, 350);
           }
+          // Backfill may have delivered the durable result of this very delta.
+          // The synthetic task_end can share the final durable sequence and still signals EOF.
+          const endAtCursor = type === "task_end" && event.sequence === received;
+          if (event.sequence && event.sequence <= received && !endAtCursor) continue;
           received = Math.max(received, event.sequence ?? 0);
           events.push(event);
-          renderTimer ??= setTimeout(flush, 48);
+          if (events.length >= 500) {
+            clearTimeout(renderTimer);
+            flush();
+          } else {
+            renderTimer ??= setTimeout(flush, 48);
+          }
           if (!["reasoning_delta", "thinking_delta", "thinking_token", "heartbeat"].includes(type)) {
             changes.add(type);
             changeTimer ??= setTimeout(invalidate, 350);
@@ -174,8 +200,8 @@ function useTrace(taskId: string, mode: TraceMode, onChanges: (types: Set<string
       clearTimeout(changeTimer);
       flush();
     };
-  }, [taskId, mode, attempt, onChanges]);
-  return { rows: trace.rows, connection, error, retry };
+  }, [taskId, mode, attempt, onChanges, journal]);
+  return { journal, get rows() { return journal.getSnapshot().rows; }, connection, error, retry };
 }
 
 export function useAgentAuditState(taskId: string) {

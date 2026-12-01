@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { matchRoutes, MemoryRouter, Route, Routes } from "react-router-dom";
+import { Suspense } from "react";
+import { MemoryRouter, Route, Routes, useRoutes } from "react-router-dom";
 import routes from "@/app/routes";
+import i18n from "@/i18n";
 import * as api from "@/shared/api/agentTasks";
 import { SessionExpiredError } from "@/shared/api/serverClient";
 import { finding, task, treeNodes } from "./fixtures";
@@ -109,10 +111,13 @@ describe("workbench route", () => {
     vi.mocked(api.getAgentBlackboard).mockResolvedValue([]);
   });
 
-  it("matches the audit landing page and task links using the application routes", () => {
-    for (const path of ["/agent-audit", "/agent-audit/task"]) {
-      expect(matchRoutes(routes, path)?.[0].route.element).toEqual(<AgentAuditPage />);
-    }
+  it.each(["/", "/agent-audit", "/agent-audit/task"])("loads the matching audit page at %s", async path => {
+    function AppRoutes() { return useRoutes(routes); }
+    render(<MemoryRouter initialEntries={[path]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <Suspense fallback={null}><AppRoutes /></Suspense>
+    </MemoryRouter>);
+    if (path.endsWith("/task")) expect(await screen.findByRole("tab", { name: "实时执行流" })).toBeVisible();
+    else expect(await screen.findByText("root@deepaudit:~#")).toBeVisible();
   });
 
   it("shows the rerun label on a superseded tree node", async () => {
@@ -395,6 +400,62 @@ describe("workbench route", () => {
     expect(api.streamAgentEvents).toHaveBeenCalledOnce();
   });
 
+  it("keeps Findings mounted without rendering it again when trace tokens arrive", async () => {
+    vi.mocked(api.getAgentTask).mockResolvedValue(task({ status: "running" }));
+    let send!: () => void;
+    const release = new Promise<void>(resolve => { send = resolve; });
+    vi.mocked(api.streamAgentEvents).mockImplementation(async function* (_id, _after, signal, onOpen) {
+      onOpen?.();
+      await release;
+      yield { type: "thinking_delta", message: "one" };
+      yield { type: "thinking_delta", message: " two" };
+      await new Promise(resolve => signal?.addEventListener("abort", resolve, { once: true }));
+    });
+    const panel = vi.spyOn(await import("../components/FindingsPanel"), "FindingsPanel");
+    try {
+      renderTask();
+      await screen.findByText("实时连接");
+      await userEvent.click(screen.getByRole("tab", { name: "漏洞与证据链" }));
+      expect(await screen.findByText("校验缺失")).toBeVisible();
+      expect(panel).toHaveBeenCalled();
+      const renders = panel.mock.calls.length;
+      send();
+      await screen.findByText(`1 ${i18n.t("agent:records")}`);
+      expect(panel).toHaveBeenCalledTimes(renders);
+      await userEvent.click(screen.getByRole("tab", { name: "实时执行流" }));
+      expect(screen.getByText("one two")).toBeVisible();
+    } finally {
+      panel.mockRestore();
+    }
+  });
+
+  it("reconnects a silent stream from the last durable event", async () => {
+    vi.useFakeTimers();
+    const transport = await vi.importActual<typeof api>("@/shared/api/agentTasks");
+    vi.mocked(api.getAgentTask).mockResolvedValue(task({ status: "running" }));
+    vi.mocked(api.streamAgentEvents).mockImplementation(transport.streamAgentEvents);
+    const stalled = new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new TextEncoder().encode('data: {"sequence":1,"type":"info","message":"saved"}\n\n')); },
+    });
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(stalled))
+      .mockResolvedValueOnce(new Response('data: {"sequence":2,"type":"task_end"}\n\n'));
+    try {
+      const { result } = renderHook(() => useAgentAuditState("task"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(result.current.trace.connection).toBe("live");
+      await act(async () => { await vi.advanceTimersByTimeAsync(transport.SSE_IDLE_TIMEOUT_MS); });
+      expect(result.current.trace.connection).toBe("retrying");
+      expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(true);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(result.current.trace.connection).toBe("history");
+      expect(fetch.mock.calls[1][0]).toBe("/api/v1/agent-tasks/task/events?after_sequence=1");
+      expect(result.current.trace.rows).toMatchObject([{ text: "saved" }, { eventType: "task_end" }]);
+    } finally {
+      fetch.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("recovers missing sequences from history, resumes at the cursor, and applies the final snapshot", async () => {
     vi.mocked(api.getAgentTask).mockResolvedValueOnce(task({ status: "running", current_phase: "hunting", completed_at: null }))
       .mockResolvedValue(task());
@@ -413,5 +474,32 @@ describe("workbench route", () => {
     expect(api.streamAgentEvents).toHaveBeenCalledWith("task", 1, expect.any(AbortSignal), expect.any(Function));
     expect(await screen.findByText("历史回放")).toBeVisible();
     expect(await screen.findByText("COMPLETED")).toBeVisible();
+  });
+
+  it("discards a live delta whose durable result was already applied during gap backfill", async () => {
+    vi.mocked(api.getAgentTask).mockResolvedValue(task({ status: "running" }));
+    vi.mocked(api.getAgentEvents).mockResolvedValueOnce([recorded(1, "start")])
+      .mockResolvedValueOnce([recorded(5, "final text", { event_type: "thinking", agent_id: "one" })]);
+    vi.mocked(api.streamAgentEvents).mockImplementation(async function* () {
+      yield recorded(4, "stale token", { event_type: "thinking_delta", agent_id: "one" });
+      yield { sequence: 5, type: "task_end" };
+    });
+    const { result } = renderHook(() => useAgentAuditState("task"));
+    await waitFor(() => expect(result.current.trace.connection).toBe("history"));
+    expect(api.getAgentEvents).toHaveBeenCalledWith("task", { after_sequence: 1, limit: 500 });
+    expect(result.current.trace.rows).toMatchObject([{ text: "start" }, { text: "final text", streaming: false }]);
+  });
+
+  it("advances the durable cursor when the last backfilled record is itself a delta", async () => {
+    const token = recorded(3, "once", { event_type: "reasoning_delta", agent_id: "one" });
+    vi.mocked(api.getAgentTask).mockResolvedValue(task({ status: "running" }));
+    vi.mocked(api.getAgentEvents).mockResolvedValueOnce([recorded(1, "start")]).mockResolvedValueOnce([token]);
+    vi.mocked(api.streamAgentEvents).mockImplementation(async function* () {
+      yield token;
+      yield { sequence: 3, type: "task_end" };
+    });
+    const { result } = renderHook(() => useAgentAuditState("task"));
+    await waitFor(() => expect(result.current.trace.connection).toBe("history"));
+    expect(result.current.trace.rows).toMatchObject([{ text: "start" }, { text: "once" }]);
   });
 });
