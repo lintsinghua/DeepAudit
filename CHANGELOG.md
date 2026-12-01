@@ -2,6 +2,31 @@
 
 All notable changes to this project will be documented in this file.
 
+## [4.0.1] - 2026-12-01
+
+### Added
+
+- Overhauled LLM provider chain supporting 20 mainstream providers and OpenAI-compatible custom relays, with isolated per-provider draft configuration and unified model catalog discovery (#261).
+- Complete EN/ZH bilingual frontend internationalization with 1,344 aligned keys across all namespaces, language toggle, and synchronized English-default / Chinese / Japanese READMEs (#261).
+- JWT `token_version` revocation (`012_add_user_token_version`) invalidating active tokens on password change or forced sign-out, login rate limiting, `MultiFernet` credential key rotation, and v2 backup/restore round-trip verification (#264).
+- Composite event sequence index (`011_add_agent_events_seq_index`) and `runtime-config.json` frontend runtime configuration (#264).
+
+### Changed
+
+- Default `docker-compose.yml` binds PostgreSQL and Redis ports to `127.0.0.1` instead of `0.0.0.0` (#262).
+- Removed 58 dead frontend modules, 34 unused frontend packages, dead backend RAG/ChromaDB remnants, and obsolete setup scripts; compressed `DeepAudit.gif` by 79% (47 MiB to 10 MiB) and aligned sandbox image tags (#263).
+
+### Fixed
+
+- Fail fast on fatal LLM HTTP 401/402 auth/quota errors during Agent audits and surface upstream error messages directly in `/api/v1/config/test-llm` (#264).
+- Hardened Git/SSH SSRF validation, unified DNS deadline, project/ZIP ownership authorization, streaming upload size caps, per-task LLM adapter isolation, SSE DB session release, Baidu query credential scrubbing, and frontend auth log / report export redaction (#262).
+- Fixed Dark/Light UI regressions across the app: uncompiled `dark:cyber-bg-elevated/90` white terminal footer, dynamic terminal version and ZIP/REPO taskType derivation, Dashboard Recharts donut/line clipping and dark tooltip contrast, theme-aware bottom-right Sonner toasts, Create Project sticky dialog footer, Prompt card `line-clamp` slicing, light-mode contrast on InstantAnalysis/Account/SystemConfig/SplashScreen, broken flag emojis, and Tailwind v3.4 `aria-[invalid=true]:*` selectors (#264).
+
+### Performance
+
+- Route-level lazy loading reduced login initial JS bundle by 68.1% raw (61.5% gzip); Dashboard now uses aggregated stats endpoints and live trace uses bounded buffering (#264).
+- Offloaded audit slicing and FTS5 queries from the async event loop, hardened HardGate/OSV/resume/worker orchestration, and optimized incremental blackboard and checkpoint writes (#264).
+
 ## [4.0.0] - 2026-11-30
 
 ### Added

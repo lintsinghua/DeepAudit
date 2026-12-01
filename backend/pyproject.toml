@@ -1,6 +1,6 @@
 [project]
 name = "deepaudit-backend"
-version = "4.0.0"
+version = "4.0.1"
 description = "DeepAudit Backend API - AI-Powered Code Security Audit Platform"
 requires-python = ">=3.11"
 readme = "README.md"
