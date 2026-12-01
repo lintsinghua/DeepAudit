@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Optional, List, TYPE_CHECKING
 from sqlalchemy import (
     Column, String, Integer, Float, Text, Boolean, 
-    DateTime, ForeignKey, Enum as SQLEnum, JSON, UniqueConstraint
+    DateTime, ForeignKey, Enum as SQLEnum, Index, JSON, UniqueConstraint
 )
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
@@ -273,6 +273,7 @@ class AgentEventType:
 class AgentEvent(Base):
     """Agent 执行事件（用于实时日志和回放）"""
     __tablename__ = "agent_events"
+    __table_args__ = (Index("ix_agent_events_task_id_sequence", "task_id", "sequence"),)
     
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     task_id = Column(String(36), ForeignKey("agent_tasks.id", ondelete="CASCADE"), nullable=False, index=True)

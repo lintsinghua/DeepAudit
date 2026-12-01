@@ -2,9 +2,37 @@
 百度文心一言适配器
 """
 
+import logging
+import re
 from typing import Optional
+from urllib.parse import unquote
+
 from ..base_adapter import BaseLLMAdapter
 from ..types import LLMConfig, LLMRequest, LLMResponse, LLMError, LLMProvider, LLMUsage, DEFAULT_BASE_URLS
+
+
+class _HttpxQueryFilter(logging.Filter):
+    _names = re.compile(r"(?<![\w.%~-])([\w.%~-]+)=")
+    _value = re.compile(r"[^&#\s]*")
+    _sensitive = {"access_token", "client_secret", "api_key", "key"}
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        # HTTPX passes the URL as a formatting argument, sometimes as an httpx.URL.
+        message = record.getMessage()
+        parts = []
+        end = 0
+        for name in self._names.finditer(message):
+            if name.start() < end or unquote(name[1]).lower() not in self._sensitive:
+                continue
+            parts.extend((message[end:name.end()], "[REDACTED]"))
+            end = self._value.match(message, name.end()).end()
+        if parts:
+            parts.append(message[end:])
+            record.msg, record.args = "".join(parts), ()
+        return True
+
+
+logging.getLogger("httpx").addFilter(_HttpxQueryFilter())
 
 
 class BaiduAdapter(BaseLLMAdapter):
@@ -46,29 +74,36 @@ class BaiduAdapter(BaseLLMAdapter):
         api_key, secret_key = self.config.api_key.split(":", 1)
         
         url = f"{self._base_url}/oauth/2.0/token"
-        params = {
+        form = {
             "grant_type": "client_credentials",
             "client_id": api_key,
             "client_secret": secret_key,
         }
         
-        response = await self.client.post(url, params=params, timeout=30, headers=self.build_headers())
+        # Let HTTPX set the form content type even if chat requests use custom JSON headers.
+        headers = {k: v for k, v in self.config.custom_headers.items() if k.lower() != "content-type"}
+        response = await self.client.post(url, data=form, timeout=30, headers=headers)
+        # An OAuth error body can echo any of the submitted credentials.
         if response.status_code != 200:
             raise LLMError(
-                f"获取百度access_token失败: {response.text}",
+                f"获取百度access_token失败 (HTTP {response.status_code})",
                 provider="baidu",
                 status_code=response.status_code
             )
 
-        data = response.json()
-        self._access_token = data.get("access_token")
-        if not self._access_token:
+        try:
+            data = response.json()
+        except ValueError:
+            data = None
+        token = data.get("access_token") if isinstance(data, dict) else None
+        if not isinstance(token, str) or not token:
             raise LLMError(
-                f"百度API返回的access_token为空: {response.text}",
+                "百度API未返回有效的access_token",
                 provider="baidu"
             )
 
-        return self._access_token
+        self._access_token = token
+        return token
 
     async def complete(self, request: LLMRequest) -> LLMResponse:
         """执行实际的API调用"""
@@ -87,7 +122,7 @@ class BaiduAdapter(BaseLLMAdapter):
         model = self.config.model or "ERNIE-3.5-8K"
         endpoint = self.MODEL_ENDPOINTS.get(model, "completions")
         
-        url = f"{self._base_url}/rpc/2.0/ai_custom/v1/wenxinworkshop/chat/{endpoint}?access_token={access_token}"
+        url = f"{self._base_url}/rpc/2.0/ai_custom/v1/wenxinworkshop/chat/{endpoint}"
         
         messages = [{"role": m.role, "content": m.content} for m in request.messages]
         
@@ -102,6 +137,7 @@ class BaiduAdapter(BaseLLMAdapter):
         
         response = await self.client.post(
             url,
+            params={"access_token": access_token},
             headers=self.build_headers(),
             json=payload
         )

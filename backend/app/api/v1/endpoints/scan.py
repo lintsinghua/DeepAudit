@@ -4,7 +4,6 @@ from sqlalchemy.future import select
 from typing import Any, List, Optional
 from pydantic import BaseModel
 from datetime import datetime, timezone
-import uuid
 import shutil
 import os
 import json
@@ -25,7 +24,7 @@ from app.models.analysis import InstantAnalysis
 from app.models.user_config import UserConfig
 from app.services.llm.service import LLMService, OutputLimitError
 from app.services.scanner import task_control, is_text_file, should_exclude, get_language_from_path, get_analysis_config, analyze_scan_file, scan_quality, record_scan_failure, ScanInputError
-from app.services.zip_storage import is_valid_project_id, load_project_zip, save_project_zip, has_project_zip
+from app.services.zip_storage import is_valid_project_id, load_project_zip, save_project_zip
 from app.core.config import settings
 
 router = APIRouter()
@@ -66,6 +65,14 @@ async def process_zip_task(task_id: str, file_path: str, db_session_factory, use
             llm_service = LLMService(user_config=user_config or {})
 
             # Extract ZIP
+            if task.project_id:
+                # A queued task may outlive the attachment it was authorized to read.
+                project = await db.get(Project, task.project_id, with_for_update={"read": True})
+                if not project or project.owner_id != task.created_by:
+                    raise ScanInputError("无权读取此项目的 ZIP 文件")
+                file_path = await load_project_zip(project.id, owner_id=project.owner_id)
+                if not file_path:
+                    raise ScanInputError("项目没有已存储的 ZIP 文件")
             extract_dir = Path(tempfile.mkdtemp(prefix="deepaudit-zip-"))
             
             with zipfile.ZipFile(file_path, 'r') as zip_ref:
@@ -259,7 +266,7 @@ async def scan_zip(
     if not is_valid_project_id(project_id):
         raise HTTPException(status_code=400, detail="无效的项目 ID")
     # Verify project exists
-    project = await db.get(Project, project_id)
+    project = await db.get(Project, project_id, with_for_update=True)
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在")
     
@@ -271,20 +278,20 @@ async def scan_zip(
     if not file.filename.lower().endswith('.zip'):
         raise HTTPException(status_code=400, detail="请上传ZIP格式文件")
         
-    # Save Uploaded File to temp
-    file_id = str(uuid.uuid4())
-    file_path = f"/tmp/{file_id}.zip"
-    with open(file_path, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
-    
-    # Check file size
-    file_size = os.path.getsize(file_path)
-    if file_size > MAX_ARCHIVE_BYTES:
-        os.remove(file_path)
-        raise HTTPException(status_code=400, detail="文件大小不能超过500MB")
-    
-    # 保存ZIP文件到持久化存储
-    await save_project_zip(project_id, file_path, file.filename)
+    with tempfile.TemporaryDirectory(prefix="deepaudit-upload-") as upload_dir:
+        upload_path = Path(upload_dir) / "upload.zip"
+        received = 0
+        with upload_path.open("wb") as buffer:
+            while chunk := await file.read(64 * 1024):
+                received += len(chunk)
+                if received > MAX_ARCHIVE_BYTES:
+                    raise HTTPException(status_code=400, detail="文件大小不能超过500MB")
+                buffer.write(chunk)
+        await save_project_zip(project_id, str(upload_path), file.filename, owner_id=project.owner_id)
+
+    stored_zip_path = await load_project_zip(project_id, owner_id=project.owner_id)
+    if stored_zip_path is None:
+        raise HTTPException(status_code=500, detail="无法读取已保存的ZIP文件")
     
     # Parse scan_config if provided
     parsed_scan_config = {}
@@ -319,8 +326,7 @@ async def scan_zip(
         }
 
     # Trigger Background Task - 使用持久化存储的文件路径
-    stored_zip_path = await load_project_zip(project_id)
-    background_tasks.add_task(process_zip_task, task.id, stored_zip_path or file_path, AsyncSessionLocal, user_config)
+    background_tasks.add_task(process_zip_task, task.id, stored_zip_path, AsyncSessionLocal, user_config)
 
     return {"task_id": task.id, "status": "queued"}
 
@@ -354,7 +360,7 @@ async def scan_stored_zip(
         raise HTTPException(status_code=403, detail="无权操作此项目")
     
     # 检查是否有存储的ZIP文件
-    stored_zip_path = await load_project_zip(project_id)
+    stored_zip_path = await load_project_zip(project_id, owner_id=project.owner_id)
     if not stored_zip_path:
         raise HTTPException(status_code=400, detail="项目没有已存储的ZIP文件，请先上传")
     

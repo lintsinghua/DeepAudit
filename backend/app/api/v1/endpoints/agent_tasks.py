@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import datetime, timezone
 from typing import Any, Literal, Optional
 from uuid import uuid4
@@ -13,7 +13,7 @@ from uuid import uuid4
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import Response, StreamingResponse
 from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import case, func, null, select
+from sqlalchemy import Select, case, func, null, select, true, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
@@ -61,6 +61,8 @@ from app.services.git_ssh_service import run_git_clone
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+_EVENT_REPLAY_BATCH_SIZE = 500
 
 _TERMINAL_TASK_STATUSES = {
     AgentTaskStatus.COMPLETED,
@@ -990,6 +992,28 @@ async def list_agent_events(
     return [_serialize_event(r) for r in rows]
 
 
+async def _replay_event_history(
+    history: Select[tuple[AgentEvent]], end_seq: int, end_id: str,
+) -> AsyncIterator[AgentEvent]:
+    # Sequence is not unique for legacy rows. Use the id to break ties across pages.
+    event_key = tuple_(AgentEvent.sequence, AgentEvent.id)
+    page_query = (
+        history.where(event_key <= (end_seq, end_id))
+        .order_by(AgentEvent.sequence, AgentEvent.id)
+        .limit(_EVENT_REPLAY_BATCH_SIZE)
+    )
+    query = page_query
+    while True:
+        async with async_session_factory() as db:
+            page = (await db.scalars(query)).all()
+        for event in page:
+            yield event
+        if len(page) < _EVENT_REPLAY_BATCH_SIZE or page[-1].id == end_id:
+            return
+        last = page[-1]
+        query = page_query.where(event_key > (last.sequence, last.id))
+
+
 @router.get("/{task_id}/events")
 @router.get("/{task_id}/stream")
 async def stream_agent_events(
@@ -998,29 +1022,40 @@ async def stream_agent_events(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
 ) -> StreamingResponse:
-    await _get_authorized_task(db, task_id, current_user)
+    # Authentication also uses get_db. Release that same connection before streaming.
+    async with db:
+        await _get_authorized_task(db, task_id, current_user)
 
     async def event_generator():
         # Subscribe first so events emitted during the journal read are queued for delivery.
         bus = get_task_bus(task_id)
         queue = bus.subscribe() if bus else None
         try:
+            history = select(AgentEvent).where(AgentEvent.task_id == task_id, AgentEvent.sequence > after_sequence)
+            # Read status and the replay boundary in one snapshot. Newer events come from the queue.
+            latest = (
+                history.with_only_columns(AgentEvent.sequence, AgentEvent.id)
+                .order_by(AgentEvent.sequence.desc(), AgentEvent.id.desc()).limit(1).subquery()
+            )
             async with async_session_factory() as replay:
-                rows = await replay.scalars(select(AgentEvent).where(
-                    AgentEvent.task_id == task_id, AgentEvent.sequence > after_sequence,
-                ).order_by(AgentEvent.sequence))
-                initial_frames = [_serialize_event(r).model_dump(mode="json") for r in rows]
-                initial_status = await replay.scalar(select(AgentTask.status).where(AgentTask.id == task_id))
+                snapshot = (await replay.execute(
+                    select(AgentTask.status, latest.c.sequence, latest.c.id)
+                    .outerjoin_from(AgentTask, latest, true()).where(AgentTask.id == task_id)
+                )).one_or_none()
+            if snapshot is None:
+                return
+            initial_status, end_seq, end_id = snapshot
             last_seq = after_sequence
-            for frame in initial_frames:
-                last_seq = int(frame["sequence"])
-                if frame["event_type"] in _TERMINAL_EVENTS:
-                    # A terminal event from an earlier attempt is history for a resumed task.
-                    if initial_status not in _TERMINAL_TASK_STATUSES or frame is not initial_frames[-1]:
+            if end_seq is not None:
+                async for event in _replay_event_history(history, end_seq, end_id):
+                    last_seq = event.sequence
+                    terminal = event.event_type in _TERMINAL_EVENTS
+                    if terminal and (initial_status not in _TERMINAL_TASK_STATUSES or event.id != end_id):
                         continue
-                yield f"id: {last_seq}\nevent: {frame['event_type']}\ndata: {json.dumps(frame, ensure_ascii=False)}\n\n"
-                if frame["event_type"] in _TERMINAL_EVENTS:
-                    return
+                    data = _serialize_event(event).model_dump_json()
+                    yield f"id: {last_seq}\nevent: {event.event_type}\ndata: {data}\n\n"
+                    if terminal:
+                        return
             if initial_status in _TERMINAL_TASK_STATUSES:
                 end_frame = {"id": f"{task_id}-end", "task_id": task_id, "event_type": "task_end", "type": "task_end",
                              "status": initial_status, "sequence": last_seq, "timestamp": datetime.now(timezone.utc).isoformat()}
