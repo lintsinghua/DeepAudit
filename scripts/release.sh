@@ -102,7 +102,7 @@ fi
 # 更新前端 package.json
 print_info "更新前端 package.json..."
 cd frontend
-npm version "$NEW_VERSION" --no-git-tag-version
+pnpm version "$NEW_VERSION" --no-git-tag-version
 cd ..
 
 # 更新后端 pyproject.toml
@@ -128,7 +128,7 @@ fi
 
 # 提交更改
 print_info "提交版本更改..."
-git add frontend/package.json frontend/package-lock.json 2>/dev/null || true
+git add frontend/package.json
 git add frontend/pnpm-lock.yaml 2>/dev/null || true
 git add backend/pyproject.toml 2>/dev/null || true
 git add README.md 2>/dev/null || true
@@ -143,14 +143,14 @@ git tag -a "v$NEW_VERSION" -m "Release v$NEW_VERSION"
 print_info "推送到远程仓库..."
 echo ""
 print_warn "即将执行以下操作:"
-echo "  1. git push origin main"
+echo "  1. git push origin master"
 echo "  2. git push origin v$NEW_VERSION"
 echo ""
 read -p "确认推送? (y/N) " -n 1 -r
 echo
 
 if [[ $REPLY =~ ^[Yy]$ ]]; then
-    git push origin main || print_warn "推送 main 分支失败（可能没有更改）"
+    git push origin master || print_warn "推送 master 分支失败（可能没有更改）"
     git push origin "v$NEW_VERSION"
     
     echo ""
@@ -161,7 +161,7 @@ if [[ $REPLY =~ ^[Yy]$ ]]; then
 else
     print_warn "已创建本地 tag，但未推送到远程"
     print_info "如需推送，请手动执行:"
-    echo "  git push origin main"
+    echo "  git push origin master"
     echo "  git push origin v$NEW_VERSION"
 fi
 

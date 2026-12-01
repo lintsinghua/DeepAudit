@@ -27,8 +27,6 @@ async def run_v1_case(root: Path, config: RunConfig, usage: Usage) -> list[Actua
 
     env = {k: v for k, v in dotenv_values(Path.cwd() / ".env").items() if v is not None}
     env.update(os.environ)
-    if not env.get(config.api_key_env):
-        raise ValueError(f"Set {config.api_key_env} to run the v1 baseline")
     # The standalone worker has no web sessions. Use the application's normal
     # Settings inputs and retain any operator-supplied endpoint allowlist.
     env["SECRET_KEY"] = secrets.token_urlsafe(48)
@@ -156,9 +154,14 @@ def _parser() -> argparse.ArgumentParser:
         help="Local benchmark checkout or manifest directory for --suite",
     )
     parser.add_argument("--cases", help="Comma-separated case IDs")
-    parser.add_argument("--engine", choices=["v1", "v2"], default="v1")
     parser.add_argument(
-        "--skip-rag", action="store_true", help="Skip RAG indexing (the offline v1 default)"
+        "--engine",
+        choices=["v1", "v2"],
+        default="v2",
+        help="Defaults to %(default)s. The v1 engine is retired.",
+    )
+    parser.add_argument(
+        "--skip-rag", action="store_true", help="Legacy v1 flag for skipping RAG indexing."
     )
     parser.add_argument(
         "--base-url",

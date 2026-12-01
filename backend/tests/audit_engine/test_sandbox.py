@@ -56,7 +56,8 @@ def test_router_prefers_local_image(languages, mode, profile):
         ([], "deep_joern", SandboxProfile.DEEP),
     ],
 )
-def test_router_fallback_names_the_extension(languages, mode, preferred):
+def test_router_fallback_names_the_extension(languages, mode, preferred, monkeypatch):
+    monkeypatch.delenv("SANDBOX_IMAGE", raising=False)
     client = MagicMock()
     client.images.get.side_effect = ImageNotFound("missing")
     selection = SandboxImageRouter(client).route(languages, mode)
@@ -65,6 +66,17 @@ def test_router_fallback_names_the_extension(languages, mode, preferred):
     assert preferred.image in selection.fallback_notice
     assert "pull" in selection.fallback_notice.lower()
     client.images.pull.assert_not_called()
+
+
+def test_sandbox_image_override_applies_only_to_base(monkeypatch):
+    image = "ghcr.io/example/deepaudit-sandbox-base:v1.2.3"
+    monkeypatch.setenv("SANDBOX_IMAGE", image)
+    assert SandboxSpec(task_id="base").image == image
+    client = MagicMock()
+    client.images.get.side_effect = ImageNotFound("missing")
+    selection = SandboxImageRouter(client).route(["go"])
+    assert selection.image == image
+    client.images.get.assert_called_once_with("deepaudit/sandbox-jvm-go:latest")
 
 
 def test_router_reports_daemon_errors():

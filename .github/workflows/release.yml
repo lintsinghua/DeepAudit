@@ -204,10 +204,12 @@ jobs:
         uses: docker/build-push-action@v5
         with:
           context: ./docker/sandbox
-          file: ./docker/sandbox/Dockerfile
+          file: ./docker/sandbox/Dockerfile.base
           push: true
           platforms: linux/amd64,linux/arm64
           tags: |
+            ghcr.io/${{ github.repository_owner }}/deepaudit-sandbox-base:${{ steps.version.outputs.VERSION }}
+            ghcr.io/${{ github.repository_owner }}/deepaudit-sandbox-base:latest
             ghcr.io/${{ github.repository_owner }}/deepaudit-sandbox:${{ steps.version.outputs.VERSION }}
             ghcr.io/${{ github.repository_owner }}/deepaudit-sandbox:latest
           cache-from: type=gha,scope=sandbox

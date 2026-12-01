@@ -106,10 +106,11 @@ jobs:
         uses: docker/build-push-action@v5
         with:
           context: ./docker/sandbox
-          file: ./docker/sandbox/Dockerfile
+          file: ./docker/sandbox/Dockerfile.base
           push: true
           platforms: linux/amd64,linux/arm64
           tags: |
+            ghcr.io/${{ github.repository_owner }}/deepaudit-sandbox-base:${{ github.event.inputs.tag }}
             ghcr.io/${{ github.repository_owner }}/deepaudit-sandbox:${{ github.event.inputs.tag }}
           cache-from: type=gha,scope=sandbox
           cache-to: type=gha,mode=max,scope=sandbox
@@ -125,5 +126,6 @@ jobs:
             echo "- \`ghcr.io/${{ github.repository_owner }}/deepaudit-backend:${{ github.event.inputs.tag }}\`" >> $GITHUB_STEP_SUMMARY
           fi
           if [ "${{ github.event.inputs.build_sandbox }}" == "true" ]; then
+            echo "- \`ghcr.io/${{ github.repository_owner }}/deepaudit-sandbox-base:${{ github.event.inputs.tag }}\`" >> $GITHUB_STEP_SUMMARY
             echo "- \`ghcr.io/${{ github.repository_owner }}/deepaudit-sandbox:${{ github.event.inputs.tag }}\`" >> $GITHUB_STEP_SUMMARY
           fi
