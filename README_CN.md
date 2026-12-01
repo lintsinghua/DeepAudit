@@ -28,8 +28,6 @@
   <img src="docs/assets/DeepAudit.gif" alt="DeepAudit Demo" width="90%">
 </div>
 
----
-
 ## 📰 News
 
 > [!IMPORTANT]
