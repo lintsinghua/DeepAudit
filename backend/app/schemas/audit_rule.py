@@ -108,17 +108,6 @@ class AuditRuleSetListResponse(BaseModel):
     total: int
 
 
-class AuditRuleSetExport(BaseModel):
-    """规则集导出格式"""
-    name: str
-    description: Optional[str]
-    language: str
-    rule_type: str
-    severity_weights: Dict[str, int]
-    rules: List[AuditRuleBase]
-    export_version: str = "1.0"
-
-
 class AuditRuleSetImport(BaseModel):
     """规则集导入格式"""
     name: str
