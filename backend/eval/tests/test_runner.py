@@ -89,7 +89,7 @@ async def test_v2_placeholder_and_unknown_subset(tmp_path, monkeypatch):
     assert exc.value.code == 2
 
 
-async def test_v2_handoff_and_saved_baseline_comparison(tmp_path, monkeypatch):
+async def test_default_v2_handoff_and_saved_baseline_comparison(tmp_path, monkeypatch):
     make_suite(tmp_path)
 
     async def standalone(*, project_root, config, verification_level):
@@ -108,11 +108,13 @@ async def test_v2_handoff_and_saved_baseline_comparison(tmp_path, monkeypatch):
     monkeypatch.setattr(
         runner, "import_module", lambda name: SimpleNamespace(run_standalone_audit=standalone)
     )
-    args = ["--engine", "v2", "--external-suite", str(tmp_path), "--cases", "private-label"]
+    args = ["--external-suite", str(tmp_path), "--cases", "private-label"]
     old, new = tmp_path / "old.json", tmp_path / "new.json"
     assert await main([*args, "--output", str(old)]) == 0
     assert await main([*args, "--output", str(new), "--compare", str(old)]) == 0
-    result = SuiteReport.model_validate_json(new.read_bytes()).cases[0]
+    report = SuiteReport.model_validate_json(new.read_bytes())
+    assert report.engine == "v2"
+    result = report.cases[0]
     assert (result.tp, result.fp, result.critic_rejected_count, result.tokens_total) == (
         0,
         0,
@@ -133,13 +135,11 @@ async def test_timeout_preserves_completed_usage_and_marks_case_unscored(tmp_pat
         usage.cost_usd = None
         await asyncio.Event().wait()
 
-    monkeypatch.setattr(runner, "run_v1_case", waiting)
+    monkeypatch.setattr(runner, "run_v2_case", waiting)
     output = tmp_path / "timed.json"
     assert (
         await main(
             [
-                "--engine",
-                "v1",
                 "--external-suite",
                 str(tmp_path),
                 "--timeout",
@@ -158,7 +158,7 @@ async def test_timeout_preserves_completed_usage_and_marks_case_unscored(tmp_pat
 async def test_v1_retired_after_m4_cutover(tmp_path, monkeypatch):
     make_suite(tmp_path)
     output = tmp_path / "v1_retired.json"
-    monkeypatch.setenv("EVAL_TEST_KEY", "local-test-key")
+    monkeypatch.delenv("EVAL_TEST_KEY", raising=False)
     code = await main(
         [
             "--engine",

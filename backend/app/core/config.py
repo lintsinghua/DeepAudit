@@ -1,5 +1,5 @@
-from typing import List, Union, Optional
-from pydantic import AnyHttpUrl, EmailStr, Field, SecretStr, field_validator, validator
+from typing import Optional
+from pydantic import EmailStr, Field, SecretStr, field_validator, validator
 from pydantic_settings import BaseSettings
 
 
@@ -30,17 +30,6 @@ class Settings(BaseSettings):
                 "Generate one with openssl rand -hex 32."
             )
         return value
-
-    # CORS
-    BACKEND_CORS_ORIGINS: List[AnyHttpUrl] = []
-
-    @validator("BACKEND_CORS_ORIGINS", pre=True)
-    def assemble_cors_origins(cls, v: Union[str, List[str]]) -> Union[List[str], str]:
-        if isinstance(v, str) and not v.startswith("["):
-            return [i.strip() for i in v.split(",")]
-        elif isinstance(v, (list, str)):
-            return v
-        raise ValueError(v)
 
     # POSTGRES
     POSTGRES_SERVER: str = "db"
@@ -128,14 +117,7 @@ class Settings(BaseSettings):
     
     # ============ Agent 模块配置 ============
 
-    # 嵌入模型配置（独立于 LLM 配置）
-    EMBEDDING_PROVIDER: str = "openai"  # openai, azure, ollama, cohere, huggingface, jina, qwen
-    EMBEDDING_MODEL: str = "text-embedding-3-small"
-    EMBEDDING_API_KEY: Optional[str] = None  # 嵌入模型专用 API Key（留空则使用 LLM_API_KEY）
-    EMBEDDING_BASE_URL: Optional[str] = None  # 嵌入模型专用 Base URL（留空使用提供商默认地址）
-    
-    # 向量数据库配置
-    VECTOR_DB_PATH: str = "./data/vector_db"  # 向量数据库持久化目录
+    EMBEDDING_BASE_URL: Optional[str] = None  # 加入模型服务地址白名单的嵌入服务 Base URL
 
     # SSH配置
     SSH_CONFIG_PATH: str = "./data/ssh"  # SSH配置目录（存储known_hosts等）
@@ -144,8 +126,6 @@ class Settings(BaseSettings):
     SSH_CONNECT_TIMEOUT: int = 10  # SSH连接超时时间（秒）
     
     # Agent 配置
-    AGENT_MAX_ITERATIONS: int = 50  # Agent 最大迭代次数
-    AGENT_TOKEN_BUDGET: int = 100000  # Agent Token 预算
     AGENT_TIMEOUT_SECONDS: int = 1800  # Agent 超时时间（30分钟）
     
     # 沙箱配置（必须）
@@ -157,11 +137,6 @@ class Settings(BaseSettings):
     SANDBOX_CAP_DROP: str = "SYS_ADMIN,NET_ADMIN,SYS_PTRACE,SYS_RAWIO,SYS_MODULE,SYS_BOOT,MKNOD,AUDIT_WRITE,AUDIT_CONTROL,SETFCAP,MAC_OVERRIDE,MAC_ADMIN"  # 丢弃的 Linux 能力，逗号分隔，设置 ALL 丢弃全部
     SANDBOX_NO_NEW_PRIVILEGES: bool = True  # 禁止提权，某些环境可能需要关闭
     
-    # RAG 配置
-    RAG_CHUNK_SIZE: int = 1500  # 代码块大小（Token）
-    RAG_CHUNK_OVERLAP: int = 50  # 代码块重叠（Token）
-    RAG_TOP_K: int = 10  # 检索返回数量
-
     class Config:
         case_sensitive = True
         hide_input_in_errors = True

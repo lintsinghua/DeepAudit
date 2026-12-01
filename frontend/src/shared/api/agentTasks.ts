@@ -401,17 +401,6 @@ export async function getAgentTaskSummary(taskId: string): Promise<AgentTaskSumm
   return response.data;
 }
 
-/**
- * 创建 SSE 事件源
- */
-export function createAgentEventSource(taskId: string, afterSequence = 0): EventSource {
-  const url = eventStreamUrl(taskId, afterSequence);
-
-  // 注意：EventSource 不支持自定义 headers，需要通过 URL 参数或 cookie 传递认证
-  // 如果需要认证，可以考虑使用 fetch + ReadableStream 替代
-  return new EventSource(url, { withCredentials: true });
-}
-
 function eventStreamUrl(taskId: string, afterSequence: number) {
   return apiClient.getUri({ url: `/agent-tasks/${taskId}/events`, params: { after_sequence: afterSequence } });
 }

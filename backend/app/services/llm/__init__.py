@@ -4,7 +4,6 @@ LLM 服务模块
 提供统一的 LLM 调用接口，支持：
 - 多提供商支持（OpenAI, Claude, Gemini, DeepSeek 等）
 - Prompt Caching（减少 Token 消耗）
-- Memory Compression（对话历史压缩）
 - 流式输出
 - 智能重试
 """
@@ -27,7 +26,6 @@ from .prompt_cache import (
     prompt_cache_manager,
     estimate_tokens,
 )
-from .memory_compressor import MemoryCompressor
 
 __all__ = [
     # Service
@@ -47,6 +45,4 @@ __all__ = [
     "CacheStats",
     "prompt_cache_manager",
     "estimate_tokens",
-    # Memory Compression
-    "MemoryCompressor",
 ]

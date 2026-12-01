@@ -14,7 +14,6 @@ dependencies = [
     # ============ Web Framework ============
     "fastapi>=0.100.0",
     "uvicorn[standard]>=0.23.0",
-    "sse-starlette>=1.8.2",
 
     # ============ Database ============
     "sqlalchemy>=2.0.0",
@@ -47,7 +46,6 @@ dependencies = [
 
     # ============ Utilities ============
     "json-repair>=0.30.0",
-    "aiofiles>=23.2.1",
     "defusedxml>=0.7.1",
 
     # ============ Code Parsing ============

@@ -196,11 +196,6 @@ async def export_database(
         raise HTTPException(status_code=500, detail=f"导出数据失败: {str(e)}")
 
 
-class DatabaseImportRequest(BaseModel):
-    """数据库导入请求"""
-    data: Dict[str, Any]
-
-
 @router.post("/import")
 async def import_database(
     file: UploadFile = File(...),

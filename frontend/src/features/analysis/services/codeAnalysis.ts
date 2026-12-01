@@ -21,9 +21,4 @@ export class CodeAnalysisEngine {
       throw new Error(error.response?.data?.detail || i18n.t("common:uiAnalysisFailed"));
     }
   }
-
-  // Mock methods for compatibility if needed, or remove if unused
-  static async analyzeRepository() { return { taskId: 'mock', status: 'pending' }; }
-  static async getRepositories() { return []; }
-  static async getBranches() { return []; }
 }
