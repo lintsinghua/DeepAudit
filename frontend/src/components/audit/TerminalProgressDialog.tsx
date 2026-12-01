@@ -14,18 +14,28 @@ import * as VisuallyHidden from "@radix-ui/react-visually-hidden";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
+import type { ProjectSourceType } from "@/shared/types";
+import { version } from "../../../package.json";
 
 interface TerminalProgressDialogProps {
     open: boolean;
     onOpenChange: (open: boolean) => void;
     taskId: string | null;
-    taskType: "repository" | "zip";
+    taskType: ProjectSourceType;
+}
+
+export function getTerminalTaskType(task?: {
+    task_type?: string;
+    project?: { source_type?: ProjectSourceType | null } | null;
+} | null): ProjectSourceType | undefined {
+    if (task?.task_type === "zip_upload" || task?.project?.source_type === "zip") return "zip";
+    if (task?.task_type === "repository" || task?.project?.source_type === "repository") return "repository";
 }
 
 interface LogEntry {
     id: string;
     timestamp: string;
-    message: string;
+    message: string | ((source: ProjectSourceType) => string);
     values?: Record<string, string | number>;
     type: "info" | "success" | "error" | "warning";
 }
@@ -36,7 +46,9 @@ export default function TerminalProgressDialog({
     taskId,
     taskType
 }: TerminalProgressDialogProps) {
-  const { t: translate } = useTranslation();
+    const { t: translate } = useTranslation();
+    const [fetchedTaskType, setFetchedTaskType] = useState<ProjectSourceType>();
+    const effectiveTaskType = fetchedTaskType ?? taskType;
     const [logs, setLogs] = useState<LogEntry[]>([]);
     const [isCompleted, setIsCompleted] = useState(false);
     const [isFailed, setIsFailed] = useState(false);
@@ -44,7 +56,6 @@ export default function TerminalProgressDialog({
     const [currentTime, setCurrentTime] = useState(new Date().toLocaleTimeString(uiLocale(), { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
     const logsEndRef = useRef<HTMLDivElement>(null);
     const pollIntervalRef = useRef<number | null>(null);
-    const hasInitializedLogsRef = useRef(false);
 
     // Refs for state accessed in intervals/effects to avoid dependency cycles
     const logsRef = useRef<LogEntry[]>([]);
@@ -70,7 +81,7 @@ export default function TerminalProgressDialog({
     }, [isCancelled]);
 
     // 添加日志条目
-    const addLog = useCallback((message: string, type: LogEntry["type"] = "info", values?: LogEntry["values"]) => {
+    const addLog = useCallback((message: LogEntry["message"], type: LogEntry["type"] = "info", values?: LogEntry["values"]) => {
         const timestamp = new Date().toLocaleTimeString(uiLocale(), {
             hour: "2-digit",
             minute: "2-digit",
@@ -123,31 +134,22 @@ export default function TerminalProgressDialog({
 
     // 轮询任务状态
     useEffect(() => {
-        if (!open || !taskId) {
-            // 清理状态
-            setLogs([]);
-            logsRef.current = [];
-            setIsCompleted(false);
-            setIsFailed(false);
-            setIsCancelled(false);
-            hasInitializedLogsRef.current = false;
-            if (pollIntervalRef.current) {
-                clearInterval(pollIntervalRef.current);
-                pollIntervalRef.current = null;
-            }
-            return;
-        }
+        setFetchedTaskType(undefined);
+        setLogs([]);
+        logsRef.current = [];
+        setIsCompleted(false);
+        isCompletedRef.current = false;
+        setIsFailed(false);
+        isFailedRef.current = false;
+        setIsCancelled(false);
+        isCancelledRef.current = false;
+        if (!open || !taskId) return;
 
-        // 只初始化日志一次（防止React严格模式重复）
-        if (!hasInitializedLogsRef.current) {
-            hasInitializedLogsRef.current = true;
-
-            // 初始化日志
-            addLog("audit:infoAuditTaskStarted", "info");
-            addLog(`TASK_ID: ${taskId}`, "info");
-            addLog(`TYPE: ${taskType === "repository" ? "REPO_AUDIT" : "ZIP_AUDIT"}`, "info");
-            addLog("audit:waitInitializingAuditEnvironment", "info");
-        }
+        let active = true;
+        addLog("audit:infoAuditTaskStarted", "info");
+        addLog(`TASK_ID: ${taskId}`, "info");
+        addLog(source => `TYPE: ${source === "zip" ? "ZIP_AUDIT" : "REPO_AUDIT"}`, "info");
+        addLog("audit:waitInitializingAuditEnvironment", "info");
 
         let lastScannedFiles = 0;
         let lastIssuesCount = 0;
@@ -176,7 +178,9 @@ export default function TerminalProgressDialog({
 
                 // 使用 api.getAuditTaskById 获取任务状态
                 const { api } = await import("@/shared/config/database");
+                if (!active) return;
                 const task = await api.getAuditTaskById(taskId);
+                if (!active) return;
 
                 const requestDuration = Date.now() - requestStartTime;
 
@@ -184,6 +188,7 @@ export default function TerminalProgressDialog({
                     addLog("audit:errTaskNotFoundMs", "error", { requestDuration });
                     throw new Error(translate("audit:taskNotFound"));
                 }
+                setFetchedTaskType(getTerminalTaskType(task));
 
                 // 检查是否有数据变化
                 const statusChanged = task.status !== lastStatus;
@@ -260,6 +265,7 @@ export default function TerminalProgressDialog({
                             try {
                                 const { api: apiImport } = await import("@/shared/config/database");
                                 const issues = await apiImport.getAuditIssues(taskId);
+                                if (!active) return;
 
                                 const severityCounts = {
                                     critical: issues.filter(i => i.severity === 'critical').length,
@@ -281,6 +287,7 @@ export default function TerminalProgressDialog({
                                     addLog("audit:lowLow", "info", { low: severityCounts.low });
                                 }
                             } catch (_e) {
+                                if (!active) return;
                                 // 静默处理错误
                             }
                         }
@@ -345,6 +352,7 @@ export default function TerminalProgressDialog({
                     }
                 }
             } catch (error: unknown) {
+                if (!active) return;
                 const errorMessage = error instanceof Error ? error.message : translate("common:unknownError");
                 addLog(`[ERR] ${errorMessage}`, "error");
                 // 不中断轮询，继续尝试
@@ -359,12 +367,13 @@ export default function TerminalProgressDialog({
 
         // 清理函数
         return () => {
+            active = false;
             if (pollIntervalRef.current) {
                 clearInterval(pollIntervalRef.current);
                 pollIntervalRef.current = null;
             }
         };
-    }, [open, taskId, taskType, addLog]);
+    }, [open, taskId, addLog]);
 
     // 获取日志颜色
     const getLogColor = (type: LogEntry["type"]) => {
@@ -413,12 +422,12 @@ export default function TerminalProgressDialog({
                     />
 
                     {/* Header */}
-                    <div className="flex items-center justify-between px-4 py-3 bg-slate-50 dark:cyber-bg-elevated border-b border-slate-200 dark:border-[#1a2535]">
+                    <div className="flex items-center justify-between px-4 py-3 bg-slate-50 dark:bg-[#0a0d14] border-b border-slate-200 dark:border-[#1a2535]">
                         <div className="flex items-center gap-3">
                             <Terminal className="w-5 h-5 text-primary" />
                             <div>
                                 <span className="text-lg font-bold uppercase tracking-[0.15em] text-slate-800 dark:text-[#f0e6d3]">AUDIT_TERMINAL</span>
-                                <span className="text-xs text-slate-500 dark:text-[#5a6577] ml-2 tracking-wider">v3.0</span>
+                                <span className="text-xs text-slate-500 dark:text-[#5a6577] ml-2 tracking-wider">v{version}</span>
                             </div>
                         </div>
 
@@ -452,18 +461,18 @@ export default function TerminalProgressDialog({
                         <div className="w-48 p-4 border-r border-slate-200 dark:border-[#1a2535] bg-slate-50 dark:bg-[#060810] flex flex-col gap-4">
                             <div className="space-y-1.5">
                                 <div className="text-xs font-bold text-slate-500 dark:text-[#5a6577] uppercase tracking-[0.15em]">{translate("common:uiTaskID")}</div>
-                                <div className="text-xs font-mono text-primary truncate bg-white dark:cyber-bg-elevated p-2.5 rounded border border-slate-200 dark:border-[#1a2535]">
+                                <div className="text-xs font-mono text-primary truncate bg-white dark:bg-[#0d111a] p-2.5 rounded border border-slate-200 dark:border-[#1a2535]">
                                     {taskId?.slice(0, 8)}...
                                 </div>
                             </div>
 
                             <div className="space-y-1.5">
                                 <div className="text-xs font-bold text-slate-500 dark:text-[#5a6577] uppercase tracking-[0.15em]">{translate("common:uiType")}</div>
-                                <div className="flex items-center gap-2 bg-white dark:cyber-bg-elevated p-2.5 rounded border border-slate-200 dark:border-[#1a2535]">
-                                    {taskType === 'repository'
+                                <div className="flex items-center gap-2 bg-white dark:bg-[#0d111a] p-2.5 rounded border border-slate-200 dark:border-[#1a2535]">
+                                    {effectiveTaskType === 'repository'
                                         ? <Cpu className="w-3.5 h-3.5 text-cyan-600 dark:text-[#22d3ee]" />
                                         : <HardDrive className="w-3.5 h-3.5 text-amber-600 dark:text-[#fbbf24]" />}
-                                    <span className="text-xs font-bold text-slate-700 dark:text-[#d0d8e8] uppercase tracking-wider">{taskType}</span>
+                                    <span className="text-xs font-bold text-slate-700 dark:text-[#d0d8e8] uppercase tracking-wider">{effectiveTaskType.toUpperCase()}</span>
                                 </div>
                             </div>
 
@@ -498,7 +507,8 @@ export default function TerminalProgressDialog({
                                                 {log.timestamp}
                                             </span>
                                             <span className={`${getLogColor(log.type)} flex-1 font-mono text-sm`}>
-                                                {log.message.startsWith("audit:") ? translate(log.message, log.values) : log.message}
+                                                {typeof log.message === "function" ? log.message(effectiveTaskType) :
+                                                    log.message.startsWith("audit:") ? translate(log.message, log.values) : log.message}
                                             </span>
                                         </div>
                                     ))}
@@ -514,7 +524,7 @@ export default function TerminalProgressDialog({
                             </div>
 
                             {/* Bottom Controls */}
-                            <div className="h-14 px-4 border-t border-slate-200 dark:border-[#1a2535] bg-slate-50 dark:cyber-bg-elevated/90 flex items-center justify-between">
+                            <div className="h-14 px-4 border-t border-slate-200 dark:border-[#1a2535] bg-slate-50 dark:bg-[#0a0d14]/95 flex items-center justify-between">
                                 <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-[#6a7587] font-mono tracking-wide">
                                     <Activity className="w-3.5 h-3.5" />
                                     <span>

@@ -183,14 +183,14 @@ export default function Account() {
 
             <div className="mt-6 pt-6 border-t border-border space-y-3 text-left">
               <div className="flex items-center gap-3 text-sm">
-                <Shield className="w-4 h-4 text-violet-400" />
+                <Shield className="w-4 h-4 text-violet-700 dark:text-violet-400" />
                 <span className="text-muted-foreground">{translate("auth:role")}</span>
-                <span className="text-violet-400 font-bold uppercase">
+                <span className="text-violet-700 dark:text-violet-400 font-bold uppercase">
                   {profile?.role === 'admin' ? translate("auth:administrator") : translate("auth:member")}
                 </span>
               </div>
               <div className="flex items-center gap-3 text-sm">
-                <Calendar className="w-4 h-4 text-sky-400" />
+                <Calendar className="w-4 h-4 text-sky-600 dark:text-sky-400" />
                 <span className="text-muted-foreground">{translate("auth:registered")}</span>
                 <span className="text-foreground font-mono">{formatDate(profile?.created_at)}</span>
               </div>
@@ -208,7 +208,7 @@ export default function Account() {
               <Button
                 variant="destructive"
                 onClick={() => setShowLogoutDialog(true)}
-                className="w-full bg-rose-500/20 hover:bg-rose-500/30 text-rose-400 border border-rose-500/30 h-10"
+                className="w-full bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-400 border border-rose-500/40 dark:border-rose-500/30 font-semibold h-10"
               >
                 <LogOut className="w-4 h-4 mr-2" />
                 {translate("auth:signOut")}
@@ -317,7 +317,7 @@ export default function Account() {
         {/* Password Change */}
         <div className="lg:col-span-3 cyber-card p-0">
           <div className="cyber-card-header">
-            <KeyRound className="w-5 h-5 text-amber-400" />
+            <KeyRound className="w-5 h-5 text-amber-600 dark:text-amber-400" />
             <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">{translate("auth:changePassword")}</h3>
           </div>
           <div className="p-6">
@@ -373,7 +373,7 @@ export default function Account() {
         <AlertDialogContent className="cyber-card border-rose-500/30 cyber-dialog">
           <AlertDialogHeader>
             <AlertDialogTitle className="text-lg font-bold uppercase text-foreground flex items-center gap-2">
-              <LogOut className="w-5 h-5 text-rose-400" />
+              <LogOut className="w-5 h-5 text-rose-700 dark:text-rose-400" />
               {translate("auth:confirmSignOutTitle")}
             </AlertDialogTitle>
             <AlertDialogDescription className="text-muted-foreground">
@@ -386,7 +386,7 @@ export default function Account() {
             </AlertDialogCancel>
             <AlertDialogAction
               onClick={handleLogout}
-              className="bg-rose-500/20 hover:bg-rose-500/30 text-rose-400 border border-rose-500/30"
+              className="bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-400 border border-rose-500/40 dark:border-rose-500/30 font-semibold"
             >
               {translate("auth:confirmSignOut")}
             </AlertDialogAction>

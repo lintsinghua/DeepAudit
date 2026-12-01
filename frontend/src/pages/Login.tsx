@@ -150,7 +150,7 @@ export default function Login() {
       </div>
 
       <div className="absolute bottom-4 left-4 text-sm font-mono text-muted-foreground z-30">
-        DEEPAUDIT_AUTH_v3
+        DEEPAUDIT_AUTH_v4
       </div>
 
       <div className="absolute bottom-4 right-4 text-sm font-mono text-muted-foreground z-30">
@@ -261,7 +261,7 @@ export default function Login() {
 
               <Button
                 type="submit"
-                className="w-full h-12 text-base font-bold uppercase tracking-wider bg-primary hover:bg-primary/90 text-foreground border border-primary/50 transition-all"
+                className="w-full h-12 text-base font-bold uppercase tracking-wider bg-primary hover:bg-primary/90 text-primary-foreground border border-primary/50 transition-all"
                 style={{ boxShadow: '0 0 20px rgba(255,107,44,0.3)' }}
                 disabled={loading}
               >

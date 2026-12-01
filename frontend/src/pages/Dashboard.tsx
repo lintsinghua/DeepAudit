@@ -33,6 +33,52 @@ const issueTypes: Record<string, { name: string; color: string }> = {
   maintainability: { name: "common:maintainability", color: "#8b5cf6" },
 };
 
+const tooltipClassName = "bg-popover text-popover-foreground border border-border rounded-md px-3 py-2 shadow-md font-mono text-xs";
+
+interface IssueSlice {
+  name: string;
+  value: number;
+  color: string;
+  percentage: number;
+}
+
+interface ChartTooltipProps<T> {
+  active?: boolean;
+  payload?: ReadonlyArray<{ payload?: T }>;
+}
+
+function IssueDistributionEntry({ name, value, color, percentage }: IssueSlice) {
+  return (
+    <>
+      <span aria-hidden="true" className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: color }} />
+      <span className="min-w-0 flex-1 break-words">{name}</span>
+      <span className="shrink-0 tabular-nums">{value.toLocaleString(uiLocale())} ({percentage}%)</span>
+    </>
+  );
+}
+
+function IssueDistributionTooltip({ active, payload }: ChartTooltipProps<IssueSlice>) {
+  const slice = payload?.[0]?.payload;
+  if (!active || !slice) return null;
+  return (
+    <div role="tooltip" className={`${tooltipClassName} flex items-center gap-2`}>
+      <IssueDistributionEntry {...slice} />
+    </div>
+  );
+}
+
+function QualityTrendTooltip({ active, payload }: ChartTooltipProps<{ date: string; score: number }>) {
+  const { t: translate } = useTranslation();
+  const point = payload?.[0]?.payload;
+  if (!active || !point) return null;
+  return (
+    <div role="tooltip" className={tooltipClassName}>
+      <time dateTime={point.date}>{new Date(point.date).toLocaleString(uiLocale())}</time>
+      <p>{translate("dashboard:qualityScore")} <span className="font-semibold">{point.score.toFixed(1)}</span></p>
+    </div>
+  );
+}
+
 async function loadTaskActivity() {
   const [tasks, agents] = await Promise.all([
     api.getAuditTasks().catch(() => []),
@@ -54,14 +100,7 @@ export default function Dashboard() {
   const { data: stats, loading: loadingStats } = useAsync(api.getProjectStats);
   const { data: projects, loading: loadingProjects } = useAsync(api.getProjects);
   const { data: activity, loading: loadingActivity } = useAsync(loadTaskActivity);
-  const { data: distribution, loading: loadingDistribution } = useAsync(async () => {
-    const { issues_by_type } = await api.getTaskStats();
-    return Object.entries(issues_by_type).map(([type, value]) => ({
-      name: issueTypes[type]?.name ?? type,
-      color: issueTypes[type]?.color ?? "#6b7280",
-      value,
-    }));
-  });
+  const { data: distribution, loading: loadingDistribution } = useAsync(api.getTaskStats);
   const { data: ruleStats, loading: loadingRules } = useAsync(async () => {
     const { items } = await getRuleSets();
     return {
@@ -74,8 +113,23 @@ export default function Dashboard() {
     return { total: items.length, active: items.filter(item => item.is_active).length };
   });
   const recentProjects = Array.isArray(projects) ? projects.slice(0, 6) : [];
-  const { recentTasks = [], qualityTrendData = [] } = activity ?? {};
-  const issueTypeData = distribution ?? [];
+  const recentTasks = activity?.recentTasks ?? [];
+  const dateCounts = new Map<string, number>();
+  const qualityTrendData = (activity?.qualityTrendData ?? []).map(point => {
+    const day = new Date(point.date).toLocaleDateString(uiLocale(), { month: "short", day: "numeric" });
+    const occurrence = (dateCounts.get(day) ?? 0) + 1;
+    dateCounts.set(day, occurrence);
+    return { ...point, axisLabel: occurrence === 1 ? day : `${day} #${occurrence}` };
+  });
+  const issueCounts = Object.entries(distribution?.issues_by_type ?? {}).filter(([, value]) => value > 0);
+  const totalIssues = issueCounts.reduce((sum, [, value]) => sum + value, 0);
+  const issueTypeData = issueCounts.map(([type, value]) => ({
+    type,
+    name: translate(issueTypes[type]?.name ?? type, { defaultValue: type }),
+    color: issueTypes[type]?.color ?? "#6b7280",
+    value,
+    percentage: Math.round(value * 100 / totalIssues),
+  }));
   const pendingStat = loadingStats ? "—" : 0;
 
   const getStatusBadge = (status: string) => {
@@ -110,9 +164,9 @@ export default function Dashboard() {
       {isDemoMode && (
         <div className="relative z-10 cyber-card p-4 border-amber-500/30 bg-amber-500/5">
           <div className="flex items-start gap-3">
-            <AlertTriangle className="w-5 h-5 text-amber-400 mt-0.5" />
+            <AlertTriangle className="w-5 h-5 text-amber-700 dark:text-amber-400 mt-0.5" />
             <div className="text-sm text-foreground/80">
-              {translate("dashboard:currentlyUsing")}<span className="text-amber-400 font-bold">{translate("common:demoMode")}</span>{translate("dashboard:showingDemoData")}
+              {translate("dashboard:currentlyUsing")}<span className="text-amber-700 dark:text-amber-400 font-bold">{translate("common:demoMode")}</span>{translate("dashboard:showingDemoData")}
               <Link to="/admin" className="ml-2 text-primary font-bold hover:underline">
                 {translate("dashboard:openSettings")}
               </Link>
@@ -129,7 +183,7 @@ export default function Dashboard() {
             <div>
               <p className="stat-label">{translate("dashboard:totalProjects")}</p>
               <p className="stat-value">{stats?.total_projects ?? pendingStat}</p>
-              <p className="text-sm text-emerald-400 mt-1 flex items-center gap-1">
+              <p className="text-sm text-emerald-700 dark:text-emerald-400 mt-1 flex items-center gap-1">
                 <span className="w-2 h-2 rounded-full bg-emerald-400" />
                 {translate("common:active")} {stats?.active_projects ?? pendingStat}
               </p>
@@ -146,12 +200,12 @@ export default function Dashboard() {
             <div>
               <p className="stat-label">{translate("common:auditTasks")}</p>
               <p className="stat-value">{stats?.total_tasks ?? pendingStat}</p>
-              <p className="text-sm text-emerald-400 mt-1 flex items-center gap-1">
+              <p className="text-sm text-emerald-700 dark:text-emerald-400 mt-1 flex items-center gap-1">
                 <span className="w-2 h-2 rounded-full bg-emerald-400" />
                 {translate("dashboard:completed")} {stats?.completed_tasks ?? pendingStat}
               </p>
             </div>
-            <div className="stat-icon text-emerald-400">
+            <div className="stat-icon text-emerald-700 dark:text-emerald-400">
               <Activity className="w-6 h-6" />
             </div>
           </div>
@@ -163,12 +217,12 @@ export default function Dashboard() {
             <div>
               <p className="stat-label">{translate("common:issuesFound")}</p>
               <p className="stat-value">{stats?.total_issues ?? pendingStat}</p>
-              <p className="text-sm text-amber-400 mt-1 flex items-center gap-1">
+              <p className="text-sm text-amber-700 dark:text-amber-400 mt-1 flex items-center gap-1">
                 <span className="w-2 h-2 rounded-full bg-amber-400" />
                 {translate("dashboard:resolved")} {stats?.resolved_issues ?? pendingStat}
               </p>
             </div>
-            <div className="stat-icon text-amber-400">
+            <div className="stat-icon text-amber-700 dark:text-amber-400">
               <AlertTriangle className="w-6 h-6" />
             </div>
           </div>
@@ -183,7 +237,7 @@ export default function Dashboard() {
                 {stats?.avg_quality_score?.toFixed(1) ?? (loadingStats ? "—" : "0.0")}
               </p>
               {stats?.avg_quality_score ? (
-                <p className="text-sm text-emerald-400 mt-1 flex items-center gap-1">
+                <p className="text-sm text-emerald-700 dark:text-emerald-400 mt-1 flex items-center gap-1">
                   <TrendingUp className="w-4 h-4" />
                   {translate("dashboard:continuousImprovement")}
                 </p>
@@ -191,7 +245,7 @@ export default function Dashboard() {
                 <p className="text-sm text-muted-foreground mt-1">{translate(loadingStats ? "common:uiLoading" : "dashboard:noDataYet")}</p>
               )}
             </div>
-            <div className="stat-icon text-violet-400">
+            <div className="stat-icon text-violet-600 dark:text-violet-400">
               <Target className="w-6 h-6" />
             </div>
           </div>
@@ -213,24 +267,13 @@ export default function Dashboard() {
               {qualityTrendData.length > 0 ? (
                 <ResponsiveContainer width="100%" height={220}>
                   <LineChart
-                    margin={{ top: 5, right: 20, left: 0, bottom: 5 }}
-                    data={qualityTrendData.map(point => ({
-                      ...point, date: new Date(point.date).toLocaleDateString(uiLocale(), { month: "short", day: "numeric" }),
-                    }))}
+                    margin={{ top: 16, right: 32, left: 0, bottom: 8 }}
+                    data={qualityTrendData}
                   >
                     <CartesianGrid strokeDasharray="3 3" stroke="var(--cyber-border)" />
-                    <XAxis dataKey="date" stroke="var(--cyber-text-muted)" fontSize={11} tick={{ fontFamily: 'monospace' }} />
+                    <XAxis dataKey="axisLabel" padding={{ left: 10, right: 18 }} stroke="var(--cyber-text-muted)" fontSize={11} tick={{ fontFamily: 'monospace' }} />
                     <YAxis stroke="var(--cyber-text-muted)" fontSize={11} domain={[0, 100]} tick={{ fontFamily: 'monospace' }} />
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: 'var(--cyber-bg-elevated)',
-                        border: '1px solid var(--cyber-border)',
-                        borderRadius: '4px',
-                        fontFamily: 'monospace',
-                        fontSize: '12px',
-                        color: 'var(--cyber-text)'
-                      }}
-                    />
+                    <Tooltip content={<QualityTrendTooltip />} />
                     <Line
                       type="monotone"
                       dataKey="score"
@@ -252,39 +295,39 @@ export default function Dashboard() {
             {/* Issue Distribution */}
             <div className="cyber-card p-4">
               <div className="section-header">
-                <BarChart3 className="w-5 h-5 text-violet-400" />
+                <BarChart3 className="w-5 h-5 text-violet-600 dark:text-violet-400" />
                 <h3 className="section-title">{translate("dashboard:issuesByType")}</h3>
               </div>
               {issueTypeData.length > 0 ? (
-                <ResponsiveContainer width="100%" height={220}>
-                  <PieChart>
-                    <Pie
-                      data={issueTypeData.map(item => ({ ...item, name: translate(item.name, { defaultValue: item.name }) }))}
-                      cx="50%"
-                      cy="50%"
-                      labelLine={false}
-                      label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
-                      outerRadius={70}
-                      dataKey="value"
-                      stroke="var(--cyber-bg)"
-                      strokeWidth={2}
-                    >
-                      {issueTypeData.map((entry) => (
-                        <Cell key={`cell-${entry.name}`} fill={entry.color} />
-                      ))}
-                    </Pie>
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: 'var(--cyber-bg-elevated)',
-                        border: '1px solid var(--cyber-border)',
-                        borderRadius: '4px',
-                        fontFamily: 'monospace',
-                        fontSize: '12px',
-                        color: 'var(--cyber-text)'
-                      }}
-                    />
-                  </PieChart>
-                </ResponsiveContainer>
+                <div className="flex min-h-[220px] flex-wrap items-center justify-center gap-4">
+                  <div className="min-w-0 flex-[1_1_10rem]">
+                    <ResponsiveContainer width="100%" height={164}>
+                      <PieChart>
+                        <Pie
+                          data={issueTypeData}
+                          dataKey="value"
+                          innerRadius={44}
+                          outerRadius={72}
+                          paddingAngle={issueTypeData.length > 1 ? 2 : 0}
+                          stroke={issueTypeData.length > 1 ? "var(--cyber-bg)" : "none"}
+                          strokeWidth={issueTypeData.length > 1 ? 2 : 0}
+                          label={false}
+                          labelLine={false}
+                        >
+                          {issueTypeData.map(entry => <Cell key={entry.type} fill={entry.color} />)}
+                        </Pie>
+                        <Tooltip content={<IssueDistributionTooltip />} />
+                      </PieChart>
+                    </ResponsiveContainer>
+                  </div>
+                  <ul aria-label={translate("dashboard:issuesByType")} className="min-w-0 flex-[1_1_11rem] space-y-2 text-xs">
+                    {issueTypeData.map(entry => (
+                      <li key={entry.type} className="flex items-center gap-2">
+                        <IssueDistributionEntry {...entry} />
+                      </li>
+                    ))}
+                  </ul>
+                </div>
               ) : (
                 <div className="empty-state h-[220px]">
                   <BarChart3 className="empty-state-icon" />
@@ -300,7 +343,7 @@ export default function Dashboard() {
               <FileText className="w-5 h-5 text-primary" />
               <h3 className="section-title">{translate("common:projectOverview")}</h3>
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-3 gap-3">
               {recentProjects.length > 0 ? (
                 recentProjects.map((project) => (
                   <Link
@@ -321,10 +364,10 @@ export default function Dashboard() {
                     }}
                   >
                     <div className="flex items-start justify-between mb-2">
-                      <h4 className="font-semibold text-foreground group-hover:text-primary transition-colors truncate">
+                      <h4 className="font-semibold text-foreground group-hover:text-primary transition-colors min-w-0 flex-1 line-clamp-2 break-words leading-snug" title={project.name}>
                         {project.name}
                       </h4>
-                      <Badge className={`ml-2 flex-shrink-0 ${project.is_active ? 'cyber-badge-success' : 'cyber-badge-muted'}`}>
+                      <Badge className={`ml-2 shrink-0 px-2 py-0.5 text-xs ${project.is_active ? 'cyber-badge-success' : 'cyber-badge-muted'}`}>
                         {project.is_active ? translate("common:activeStatus") : translate("common:pausedStatus")}
                       </Badge>
                     </div>
@@ -350,7 +393,7 @@ export default function Dashboard() {
           {/* Recent Tasks */}
           <div className="cyber-card p-4">
             <div className="section-header">
-              <Clock className="w-5 h-5 text-emerald-400" />
+              <Clock className="w-5 h-5 text-emerald-700 dark:text-emerald-400" />
               <h3 className="section-title">{translate("dashboard:recentTasks")}</h3>
               <Link to="/audit-tasks" className="ml-auto">
                 <Button variant="ghost" size="sm" className="text-muted-foreground hover:text-foreground">
@@ -390,9 +433,9 @@ export default function Dashboard() {
                     >
                       <div className="flex items-center gap-3">
                         <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${
-                          isCompleted ? 'bg-emerald-500/20 text-emerald-400' :
-                          isRunning ? 'bg-sky-500/20 text-sky-400' :
-                          'bg-rose-500/20 text-rose-400'
+                          isCompleted ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-400' :
+                          isRunning ? 'bg-sky-500/20 text-sky-700 dark:text-sky-400' :
+                          'bg-rose-500/20 text-rose-600 dark:text-rose-400'
                         }`}>
                           {isAgent ? <Bot className="w-4 h-4" /> :
                            isCompleted ? <Activity className="w-4 h-4" /> :
@@ -402,7 +445,7 @@ export default function Dashboard() {
                         <div>
                           <p className="text-base font-medium text-foreground group-hover:text-primary transition-colors">
                             {taskName}
-                            {isAgent && <span className="ml-2 text-xs text-violet-400 font-mono">Agent</span>}
+                            {isAgent && <span className="ml-2 text-xs text-violet-600 dark:text-violet-400 font-mono">Agent</span>}
                           </p>
                           <p className="text-sm text-muted-foreground">
                             {translate("dashboard:qualityScore")} <span className="text-foreground">{score}</span>
@@ -462,7 +505,7 @@ export default function Dashboard() {
           {/* System Status */}
           <div className="cyber-card p-4">
             <div className="section-header">
-              <Cpu className="w-5 h-5 text-emerald-400" />
+              <Cpu className="w-5 h-5 text-emerald-700 dark:text-emerald-400" />
               <h3 className="section-title">{translate("dashboard:systemStatus")}</h3>
             </div>
             <div className="space-y-3">
@@ -483,7 +526,7 @@ export default function Dashboard() {
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-base text-muted-foreground">{translate("dashboard:runningTasks")}</span>
-                <span className="text-base font-bold text-sky-400">
+                <span className="text-base font-bold text-sky-700 dark:text-sky-400">
                   {loadingActivity ? "—" : recentTasks.filter(u => {
                     const s = u.task.status;
                     return s === 'running' || s === 'initializing' || s === 'planning' || s === 'indexing' || s === 'analyzing' || s === 'verifying' || s === 'reporting';
@@ -492,7 +535,7 @@ export default function Dashboard() {
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-base text-muted-foreground">{translate("dashboard:openIssues")}</span>
-                <span className="text-base font-bold text-amber-400">
+                <span className="text-base font-bold text-amber-700 dark:text-amber-400">
                   {stats ? stats.total_issues - stats.resolved_issues : pendingStat}
                 </span>
               </div>
@@ -501,7 +544,7 @@ export default function Dashboard() {
                   <Shield className="w-4 h-4" />
                   {translate("common:auditRules")}
                 </span>
-                <span className="text-base font-bold text-violet-400">
+                <span className="text-base font-bold text-violet-600 dark:text-violet-400">
                   {loadingRules ? "—" : `${ruleStats?.enabled ?? 0}/${ruleStats?.total ?? 0}`}
                 </span>
               </div>
@@ -510,7 +553,7 @@ export default function Dashboard() {
                   <MessageSquare className="w-4 h-4" />
                   {translate("common:promptTemplate")}
                 </span>
-                <span className="text-base font-bold text-emerald-400">
+                <span className="text-base font-bold text-emerald-700 dark:text-emerald-400">
                   {loadingTemplates ? "—" : `${templateStats?.active ?? 0}/${templateStats?.total ?? 0}`}
                 </span>
               </div>
@@ -520,7 +563,7 @@ export default function Dashboard() {
           {/* Recent Activity */}
           <div className="cyber-card p-4">
             <div className="section-header">
-              <Terminal className="w-5 h-5 text-amber-400" />
+              <Terminal className="w-5 h-5 text-amber-700 dark:text-amber-400" />
               <h3 className="section-title">{translate("dashboard:recentActivity")}</h3>
             </div>
             <div className="space-y-2">

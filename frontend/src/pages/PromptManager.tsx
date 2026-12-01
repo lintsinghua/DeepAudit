@@ -215,9 +215,9 @@ export default function PromptManager() {
           <div className="flex items-center justify-between">
             <div>
               <p className="stat-label">{translate("rulesPrompts:systemTemplates")}</p>
-              <p className="stat-value text-sky-400">{templates.filter(t => t.is_system).length}</p>
+              <p className="stat-value text-sky-600 dark:text-sky-400">{templates.filter(t => t.is_system).length}</p>
             </div>
-            <div className="stat-icon text-sky-400">
+            <div className="stat-icon text-sky-600 dark:text-sky-400">
               <Shield className="w-6 h-6" />
             </div>
           </div>
@@ -227,9 +227,9 @@ export default function PromptManager() {
           <div className="flex items-center justify-between">
             <div>
               <p className="stat-label">{translate("rulesPrompts:customTemplates")}</p>
-              <p className="stat-value text-emerald-400">{templates.filter(t => !t.is_system).length}</p>
+              <p className="stat-value text-emerald-600 dark:text-emerald-400">{templates.filter(t => !t.is_system).length}</p>
             </div>
-            <div className="stat-icon text-emerald-400">
+            <div className="stat-icon text-emerald-600 dark:text-emerald-400">
               <Sparkles className="w-6 h-6" />
             </div>
           </div>
@@ -239,9 +239,9 @@ export default function PromptManager() {
           <div className="flex items-center justify-between">
             <div>
               <p className="stat-label">{translate("rulesPrompts:enabled")}</p>
-              <p className="stat-value text-amber-400">{templates.filter(t => t.is_active).length}</p>
+              <p className="stat-value text-amber-600 dark:text-amber-400">{templates.filter(t => t.is_active).length}</p>
             </div>
-            <div className="stat-icon text-amber-400">
+            <div className="stat-icon text-amber-600 dark:text-amber-400">
               <Activity className="w-6 h-6" />
             </div>
           </div>
@@ -304,11 +304,13 @@ export default function PromptManager() {
                 {/* Template Content Preview */}
                 <div className="p-4">
                   <div
-                    className="text-xs text-emerald-400 line-clamp-3 cyber-bg-elevated p-3 border border-border font-mono mb-4 cursor-pointer hover:border-border transition-colors rounded"
+                    className="cyber-bg-elevated p-3 border border-border font-mono mb-4 cursor-pointer hover:border-primary/40 transition-colors rounded"
                     onClick={() => openViewDialog(template)}
                     title={translate("rulesPrompts:clickToViewFullContent")}
                   >
-                    {template.content_zh || template.content_en || translate("rulesPrompts:noContent")}
+                    <p className="text-xs leading-relaxed text-slate-800 dark:text-emerald-400 line-clamp-3 break-words">
+                      {template.content_zh || template.content_en || translate("rulesPrompts:noContent")}
+                    </p>
                   </div>
                   <div className="flex items-center justify-between">
                     <div className="flex gap-1">
@@ -363,7 +365,7 @@ export default function PromptManager() {
               </div>
             </DialogTitle>
           </DialogHeader>
-          <div className="flex-1 overflow-y-auto p-6 space-y-4">
+          <div className="flex-1 min-h-0 overflow-y-auto p-6 space-y-4">
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
                 <Label className="text-xs font-bold text-muted-foreground uppercase">{translate("rulesPrompts:templateName")}</Label>
@@ -385,18 +387,18 @@ export default function PromptManager() {
             </div>
             <Tabs defaultValue="zh" className="w-full">
               <TabsList className="grid w-full grid-cols-2 bg-muted border border-border p-1 h-auto gap-1 rounded">
-                <TabsTrigger value="zh" className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
+                <TabsTrigger value="zh" className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
                   {translate("rulesPrompts:chinesePrompt")}
                 </TabsTrigger>
-                <TabsTrigger value="en" className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
+                <TabsTrigger value="en" className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
                   {translate("rulesPrompts:englishPrompt")}
                 </TabsTrigger>
               </TabsList>
               <TabsContent value="zh" className="mt-4">
-                <Textarea value={form.content_zh} onChange={e => setForm({ ...form, content_zh: e.target.value })} placeholder={translate("rulesPrompts:enterAPromptInChinese")} rows={12} className="cyber-input font-mono text-sm text-emerald-400" />
+                <Textarea value={form.content_zh} onChange={e => setForm({ ...form, content_zh: e.target.value })} placeholder={translate("rulesPrompts:enterAPromptInChinese")} rows={12} className="cyber-input font-mono text-sm text-slate-800 dark:text-emerald-400" />
               </TabsContent>
               <TabsContent value="en" className="mt-4">
-                <Textarea value={form.content_en} onChange={e => setForm({ ...form, content_en: e.target.value })} placeholder={translate("common:uiEnterEnglishPromptContent")} rows={12} className="cyber-input font-mono text-sm text-emerald-400" />
+                <Textarea value={form.content_en} onChange={e => setForm({ ...form, content_en: e.target.value })} placeholder={translate("common:uiEnterEnglishPromptContent")} rows={12} className="cyber-input font-mono text-sm text-slate-800 dark:text-emerald-400" />
               </TabsContent>
             </Tabs>
             <div className="flex items-center gap-2">
@@ -417,7 +419,7 @@ export default function PromptManager() {
           <DialogHeader className="px-6 py-4 border-b border-border flex-shrink-0 bg-muted">
             <DialogTitle className="flex items-center gap-3 font-mono text-foreground">
               <div className="p-2 bg-violet-500/20 rounded border border-violet-500/30">
-                <Sparkles className="w-5 h-5 text-violet-400" />
+                <Sparkles className="w-5 h-5 text-violet-700 dark:text-violet-400" />
               </div>
               <div>
                 <span className="text-base font-bold uppercase tracking-wider">
@@ -427,7 +429,7 @@ export default function PromptManager() {
               </div>
             </DialogTitle>
           </DialogHeader>
-          <div className="flex-1 overflow-y-auto p-6 grid grid-cols-2 gap-6">
+          <div className="flex-1 min-h-0 overflow-y-auto p-6 grid grid-cols-2 gap-6">
             {/* Left: Input */}
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-3">
@@ -459,7 +461,7 @@ export default function PromptManager() {
               </div>
               <div className="space-y-2">
                 <Label className="text-xs font-bold text-muted-foreground uppercase">{translate("rulesPrompts:testCode")}</Label>
-                <Textarea value={testForm.code} onChange={e => setTestForm({ ...testForm, code: e.target.value })} rows={10} className="cyber-input font-mono text-sm text-emerald-400" />
+                <Textarea value={testForm.code} onChange={e => setTestForm({ ...testForm, code: e.target.value })} rows={10} className="cyber-input font-mono text-sm text-slate-800 dark:text-emerald-400" />
               </div>
               <Button onClick={handleTest} disabled={testing} className="w-full cyber-btn-primary h-12">
                 {testing ? (<><Loader2 className="w-4 h-4 mr-2 animate-spin" />{translate("common:analyzingProgress")}</>) : (<><Play className="w-4 h-4 mr-2" />{translate("rulesPrompts:runTest")}</>)}
@@ -474,7 +476,7 @@ export default function PromptManager() {
                     <div className="flex flex-col h-full">
                       {/* Success Header */}
                       <div className="flex items-center justify-between p-3 bg-emerald-500/10 border-b border-emerald-500/30">
-                        <div className="flex items-center gap-2 text-emerald-400 font-bold">
+                        <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400 font-bold">
                           <Check className="w-5 h-5" />
                           <span className="uppercase text-sm">{translate("rulesPrompts:analysisComplete")}</span>
                         </div>
@@ -488,8 +490,8 @@ export default function PromptManager() {
                         <div className="p-3 bg-muted border-b border-border flex items-center justify-between">
                           <span className="text-xs font-bold uppercase text-muted-foreground">{translate("common:qualityScore")}</span>
                           <div className="flex items-center gap-2">
-                            <div className={`text-2xl font-bold ${testResult.result.quality_score >= 80 ? 'text-emerald-400' :
-                              testResult.result.quality_score >= 60 ? 'text-amber-400' : 'text-rose-400'
+                            <div className={`text-2xl font-bold ${testResult.result.quality_score >= 80 ? 'text-emerald-700 dark:text-emerald-400' :
+                              testResult.result.quality_score >= 60 ? 'text-amber-700 dark:text-amber-400' : 'text-rose-700 dark:text-rose-400'
                               }`}>
                               {testResult.result.quality_score}
                             </div>
@@ -510,9 +512,9 @@ export default function PromptManager() {
                             </div>
                             {testResult.result.issues.map((issue: any, idx: number) => (
                               <div key={idx} className="cyber-card p-0 overflow-hidden">
-                                <div className={`px-3 py-2 border-b border-border flex items-center justify-between ${issue.severity === 'critical' ? 'bg-rose-500/20 text-rose-400' :
-                                  issue.severity === 'high' ? 'bg-orange-500/20 text-orange-400' :
-                                    issue.severity === 'medium' ? 'bg-amber-500/20 text-amber-400' : 'bg-sky-500/20 text-sky-400'
+                                <div className={`px-3 py-2 border-b border-border flex items-center justify-between ${issue.severity === 'critical' ? 'bg-rose-500/20 text-rose-700 dark:text-rose-400' :
+                                  issue.severity === 'high' ? 'bg-orange-500/20 text-orange-700 dark:text-orange-400' :
+                                    issue.severity === 'medium' ? 'bg-amber-500/20 text-amber-700 dark:text-amber-400' : 'bg-sky-500/20 text-sky-700 dark:text-sky-400'
                                   }`}>
                                   <span className="font-bold text-xs uppercase">{issue.severity}</span>
                                   {issue.line && <span className="text-xs opacity-80">{translate("common:lines")} {issue.line}</span>}
@@ -524,7 +526,7 @@ export default function PromptManager() {
                                   )}
                                   {issue.suggestion && (
                                     <div className="mt-2 p-2 bg-sky-500/10 border-l-2 border-sky-500 rounded-r">
-                                      <p className="text-xs text-sky-300">
+                                      <p className="text-xs text-sky-700 dark:text-sky-300">
                                         <span className="font-bold">{translate("rulesPrompts:suggestion")} </span>
                                         {issue.suggestion}
                                       </p>
@@ -537,9 +539,9 @@ export default function PromptManager() {
                         ) : (
                           <div className="text-center py-8">
                             <div className="w-12 h-12 bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center mx-auto mb-3 rounded">
-                              <Check className="w-6 h-6 text-emerald-400" />
+                              <Check className="w-6 h-6 text-emerald-700 dark:text-emerald-400" />
                             </div>
-                            <p className="font-bold text-emerald-400 uppercase text-sm">{translate("common:noIssuesFound")}</p>
+                            <p className="font-bold text-emerald-700 dark:text-emerald-400 uppercase text-sm">{translate("common:noIssuesFound")}</p>
                             <p className="text-xs text-muted-foreground mt-1">{translate("rulesPrompts:codeQualityLooksGood")}</p>
                           </div>
                         )}
@@ -549,7 +551,7 @@ export default function PromptManager() {
                     <div className="flex flex-col h-full">
                       {/* Error Header */}
                       <div className="flex items-center justify-between p-3 bg-rose-500/10 border-b border-rose-500/30">
-                        <div className="flex items-center gap-2 text-rose-400 font-bold">
+                        <div className="flex items-center gap-2 text-rose-700 dark:text-rose-400 font-bold">
                           <AlertTriangle className="w-5 h-5" />
                           <span className="uppercase text-sm">{translate("rulesPrompts:testFailed")}</span>
                         </div>
@@ -562,7 +564,7 @@ export default function PromptManager() {
                       {/* Error Details */}
                       <div className="flex-1 p-4">
                         <div className="bg-rose-500/10 border border-rose-500/30 p-4 h-full overflow-auto rounded">
-                          <pre className="text-sm text-rose-400 font-mono whitespace-pre-wrap break-words">
+                          <pre className="text-sm text-rose-700 dark:text-rose-400 font-mono whitespace-pre-wrap break-words">
                             {testResult.error || translate("common:unknownError")}
                           </pre>
                         </div>
@@ -603,7 +605,7 @@ export default function PromptManager() {
               </div>
             </DialogTitle>
           </DialogHeader>
-          <div className="flex-1 overflow-y-auto p-6 space-y-4">
+          <div className="flex-1 min-h-0 overflow-y-auto p-6 space-y-4">
             <div className="flex flex-wrap gap-2 mb-4">
               {viewTemplate?.is_system && <Badge className="cyber-badge-info">{translate("rulesPrompts:systemTemplates")}</Badge>}
               {viewTemplate?.is_default && <Badge className="cyber-badge-success">{translate("rulesPrompts:default")}</Badge>}
@@ -617,20 +619,20 @@ export default function PromptManager() {
 
             <Tabs defaultValue="zh" className="w-full">
               <TabsList className="grid w-full grid-cols-2 bg-muted border border-border p-1 h-auto gap-1 rounded">
-                <TabsTrigger value="zh" className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
+                <TabsTrigger value="zh" className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
                   {translate("rulesPrompts:chinesePrompt")}
                 </TabsTrigger>
-                <TabsTrigger value="en" className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
+                <TabsTrigger value="en" className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
                   {translate("rulesPrompts:englishPrompt")}
                 </TabsTrigger>
               </TabsList>
               <TabsContent value="zh" className="mt-4">
-                <div className="cyber-bg-elevated text-emerald-400 p-4 border border-border font-mono text-sm whitespace-pre-wrap max-h-[500px] overflow-y-auto rounded">
+                <div className="cyber-bg-elevated text-slate-800 dark:text-emerald-400 p-4 border border-border font-mono text-sm whitespace-pre-wrap max-h-[500px] overflow-y-auto rounded">
                   {viewTemplate?.content_zh || translate("rulesPrompts:noChineseContent")}
                 </div>
               </TabsContent>
               <TabsContent value="en" className="mt-4">
-                <div className="cyber-bg-elevated text-emerald-400 p-4 border border-border font-mono text-sm whitespace-pre-wrap max-h-[500px] overflow-y-auto rounded">
+                <div className="cyber-bg-elevated text-slate-800 dark:text-emerald-400 p-4 border border-border font-mono text-sm whitespace-pre-wrap max-h-[500px] overflow-y-auto rounded">
                   {viewTemplate?.content_en || '(No English content)'}
                 </div>
               </TabsContent>

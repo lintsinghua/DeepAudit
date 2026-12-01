@@ -60,6 +60,7 @@ export default function ProjectDetail() {
   const [showCreateTaskDialog, setShowCreateTaskDialog] = useState(false);
   const [showTerminalDialog, setShowTerminalDialog] = useState(false);
   const [currentTaskId, setCurrentTaskId] = useState<string | null>(null);
+  const currentTaskType = project?.source_type === "zip" ? "zip" : "repository";
   const [editForm, setEditForm] = useState<CreateProjectForm>({
     name: "",
     description: "",
@@ -507,9 +508,9 @@ export default function ProjectDetail() {
 
   const getStatusIcon = (status: string) => {
     switch (status) {
-      case 'completed': return <CheckCircle className="w-4 h-4 text-emerald-400" />;
-      case 'running': return <Activity className="w-4 h-4 text-sky-400" />;
-      case 'failed': return <AlertTriangle className="w-4 h-4 text-rose-400" />;
+      case 'completed': return <CheckCircle className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />;
+      case 'running': return <Activity className="w-4 h-4 text-sky-700 dark:text-sky-400" />;
+      case 'failed': return <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400" />;
       case 'cancelled': return <XCircle className="w-4 h-4 text-muted-foreground" />;
       default: return <Clock className="w-4 h-4 text-muted-foreground" />;
     }
@@ -557,7 +558,7 @@ export default function ProjectDetail() {
     return (
       <div className="flex items-center justify-center min-h-[60vh]">
         <div className="cyber-card p-8 text-center">
-          <AlertTriangle className="w-16 h-16 text-rose-400 mx-auto mb-4" />
+          <AlertTriangle className="w-16 h-16 text-rose-600 dark:text-rose-400 mx-auto mb-4" />
           <h2 className="text-2xl font-bold text-foreground mb-2 uppercase">{translate("projects:projectNotFound")}</h2>
           <p className="text-muted-foreground mb-4 font-mono">{translate("projects:checkTheProjectId")}</p>
           <Link to="/projects">
@@ -610,10 +611,10 @@ export default function ProjectDetail() {
       {/* 主要内容 */}
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full relative z-10">
         <TabsList className="grid w-full grid-cols-4 bg-muted border border-border p-1 h-auto gap-1 rounded">
-          <TabsTrigger value="overview" className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm">{translate("common:projectOverview")}</TabsTrigger>
-          <TabsTrigger value="tasks" className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm">{translate("common:auditTasks")}</TabsTrigger>
-          <TabsTrigger value="issues" className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm">{translate("projects:issueManagement")}</TabsTrigger>
-          <TabsTrigger value="settings" className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm">{translate("projects:projectSettings")}</TabsTrigger>
+          <TabsTrigger value="overview" className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm">{translate("common:projectOverview")}</TabsTrigger>
+          <TabsTrigger value="tasks" className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm">{translate("common:auditTasks")}</TabsTrigger>
+          <TabsTrigger value="issues" className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm">{translate("projects:issueManagement")}</TabsTrigger>
+          <TabsTrigger value="settings" className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm">{translate("projects:projectSettings")}</TabsTrigger>
         </TabsList>
 
         <TabsContent value="overview" className="flex flex-col gap-6 mt-6">
@@ -693,7 +694,7 @@ export default function ProjectDetail() {
             {/* 最近活动 */}
             <div className="cyber-card p-4">
               <div className="section-header">
-                <Clock className="w-5 h-5 text-emerald-400" />
+                <Clock className="w-5 h-5 text-emerald-700 dark:text-emerald-400" />
                 <h3 className="section-title">{translate("projects:recentActivity")}</h3>
               </div>
               <div>
@@ -857,10 +858,10 @@ export default function ProjectDetail() {
                 <div className="border-t border-border pt-4">
                   <div className="bg-amber-500/10 border border-amber-500/30 p-4 rounded">
                     <div className="flex items-start space-x-3">
-                      <Upload className="w-5 h-5 text-amber-400 mt-0.5" />
+                      <Upload className="w-5 h-5 text-amber-700 dark:text-amber-400 mt-0.5" />
                       <div className="text-sm font-mono">
-                        <p className="font-bold text-amber-300 mb-1 uppercase">{translate("projects:zipProject")}</p>
-                        <p className="text-amber-400/80 text-xs">
+                        <p className="font-bold text-amber-800 dark:text-amber-300 mb-1 uppercase">{translate("projects:zipProject")}</p>
+                        <p className="text-amber-700 dark:text-amber-400/90 text-xs">
                           {translate("projects:thisProjectWasCreatedFromAZipFileUpload")}
                         </p>
                       </div>
@@ -923,7 +924,7 @@ export default function ProjectDetail() {
         open={showTerminalDialog}
         onOpenChange={setShowTerminalDialog}
         taskId={currentTaskId}
-        taskType="repository"
+        taskType={currentTaskType}
       />
     </div>
   );

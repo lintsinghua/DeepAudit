@@ -449,7 +449,7 @@ export default function AuditRules() {
               <span className="text-base font-bold uppercase tracking-wider">{translate("rulesPrompts:newRuleSet")}</span>
             </DialogTitle>
           </DialogHeader>
-          <div className="flex-1 overflow-y-auto p-6 space-y-4">
+          <div className="flex-1 min-h-0 overflow-y-auto p-6 space-y-4">
             <div className="space-y-2">
               <Label className="text-xs font-bold text-muted-foreground uppercase">{translate("rulesPrompts:name")}</Label>
               <Input value={ruleSetForm.name} onChange={e => setRuleSetForm({ ...ruleSetForm, name: e.target.value })} placeholder={translate("rulesPrompts:ruleSetName")} className="cyber-input" />
@@ -497,7 +497,7 @@ export default function AuditRules() {
               <span className="text-base font-bold uppercase tracking-wider">{translate("rulesPrompts:editRuleSet")}</span>
             </DialogTitle>
           </DialogHeader>
-          <div className="flex-1 overflow-y-auto p-6 space-y-4">
+          <div className="flex-1 min-h-0 overflow-y-auto p-6 space-y-4">
             <div className="space-y-2">
               <Label className="text-xs font-bold text-muted-foreground uppercase">{translate("rulesPrompts:nameLabel")}</Label>
               <Input value={ruleSetForm.name} onChange={e => setRuleSetForm({ ...ruleSetForm, name: e.target.value })} className="cyber-input" />
@@ -541,7 +541,7 @@ export default function AuditRules() {
               <span className="text-base font-bold uppercase tracking-wider">{selectedRule ? translate("rulesPrompts:editRule") : translate("rulesPrompts:addRule")}</span>
             </DialogTitle>
           </DialogHeader>
-          <div className="flex-1 overflow-y-auto p-6 space-y-4">
+          <div className="flex-1 min-h-0 overflow-y-auto p-6 space-y-4">
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
                 <Label className="text-xs font-bold text-muted-foreground uppercase">{translate("rulesPrompts:ruleId")}</Label>
@@ -606,7 +606,7 @@ export default function AuditRules() {
               </div>
             </DialogTitle>
           </DialogHeader>
-          <div className="flex-1 overflow-y-auto p-6">
+          <div className="flex-1 min-h-0 overflow-y-auto p-6">
             <Textarea value={importJson} onChange={e => setImportJson(e.target.value)} placeholder='{"name": "...", "rules": [...]}' rows={15} className="cyber-input font-mono text-sm text-emerald-400" />
           </div>
           <DialogFooter className="flex-shrink-0 flex justify-end gap-3 px-6 py-4 bg-muted border-t border-border">

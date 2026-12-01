@@ -80,10 +80,10 @@ function IssuesList({ issues, onStatusChange }: { issues: AuditIssue[]; onStatus
     <div key={issue.id || index} className="cyber-card p-4 hover:border-border transition-all group">
       <div className="flex items-start justify-between mb-3">
         <div className="flex items-start space-x-3">
-          <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${issue.severity === 'critical' ? 'bg-rose-500/20 text-rose-400' :
-              issue.severity === 'high' ? 'bg-orange-500/20 text-orange-400' :
-                issue.severity === 'medium' ? 'bg-amber-500/20 text-amber-400' :
-                  'bg-sky-500/20 text-sky-400'
+          <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${issue.severity === 'critical' ? 'bg-rose-500/20 text-rose-700 dark:text-rose-400' :
+              issue.severity === 'high' ? 'bg-orange-500/20 text-orange-700 dark:text-orange-400' :
+                issue.severity === 'medium' ? 'bg-amber-500/20 text-amber-700 dark:text-amber-400' :
+                  'bg-sky-500/20 text-sky-700 dark:text-sky-400'
             }`}>
             {getTypeIcon(issue.issue_type)}
           </div>
@@ -257,7 +257,7 @@ function IssuesList({ issues, onStatusChange }: { issues: AuditIssue[]; onStatus
   return (
     <Tabs defaultValue="all" className="w-full">
       <TabsList className="grid w-full grid-cols-5 bg-muted border border-border p-1 h-auto gap-1 rounded">
-        <TabsTrigger value="all" className="data-[state=active]:bg-primary data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
+        <TabsTrigger value="all" className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
           {translate("audit:allIssuesTab")}{issues.length})
         </TabsTrigger>
         <TabsTrigger value="critical" className="data-[state=active]:bg-rose-500 data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
@@ -283,7 +283,7 @@ function IssuesList({ issues, onStatusChange }: { issues: AuditIssue[]; onStatus
           criticalIssues.map((issue, index) => renderIssue(issue, index))
         ) : (
           <div className="cyber-card p-12 text-center border-dashed">
-            <CheckCircle className="w-16 h-16 text-emerald-400 mx-auto mb-4" />
+            <CheckCircle className="w-16 h-16 text-emerald-600 dark:text-emerald-400 mx-auto mb-4" />
             <h3 className="text-lg font-bold text-foreground uppercase mb-2">{translate("audit:noCriticalIssuesFound")}</h3>
             <p className="text-muted-foreground font-mono">{translate("audit:theCodePassedCriticalSeverityChecks")}</p>
           </div>
@@ -295,7 +295,7 @@ function IssuesList({ issues, onStatusChange }: { issues: AuditIssue[]; onStatus
           highIssues.map((issue, index) => renderIssue(issue, index))
         ) : (
           <div className="cyber-card p-12 text-center border-dashed">
-            <CheckCircle className="w-16 h-16 text-emerald-400 mx-auto mb-4" />
+            <CheckCircle className="w-16 h-16 text-emerald-600 dark:text-emerald-400 mx-auto mb-4" />
             <h3 className="text-lg font-bold text-foreground uppercase mb-2">{translate("audit:noHighPriorityIssuesFound")}</h3>
             <p className="text-muted-foreground font-mono">{translate("audit:theCodePassedHighPriorityChecks")}</p>
           </div>
@@ -307,7 +307,7 @@ function IssuesList({ issues, onStatusChange }: { issues: AuditIssue[]; onStatus
           mediumIssues.map((issue, index) => renderIssue(issue, index))
         ) : (
           <div className="cyber-card p-12 text-center border-dashed">
-            <CheckCircle className="w-16 h-16 text-emerald-400 mx-auto mb-4" />
+            <CheckCircle className="w-16 h-16 text-emerald-600 dark:text-emerald-400 mx-auto mb-4" />
             <h3 className="text-lg font-bold text-foreground uppercase mb-2">{translate("audit:noMediumPriorityIssuesFound")}</h3>
             <p className="text-muted-foreground font-mono">{translate("audit:theCodePassedMediumPriorityChecks")}</p>
           </div>
@@ -319,7 +319,7 @@ function IssuesList({ issues, onStatusChange }: { issues: AuditIssue[]; onStatus
           lowIssues.map((issue, index) => renderIssue(issue, index))
         ) : (
           <div className="cyber-card p-12 text-center border-dashed">
-            <CheckCircle className="w-16 h-16 text-emerald-400 mx-auto mb-4" />
+            <CheckCircle className="w-16 h-16 text-emerald-600 dark:text-emerald-400 mx-auto mb-4" />
             <h3 className="text-lg font-bold text-foreground uppercase mb-2">{translate("audit:noLowPriorityIssuesFound")}</h3>
             <p className="text-muted-foreground font-mono">{translate("audit:theCodePassedLowPriorityChecks")}</p>
           </div>
@@ -474,9 +474,9 @@ export default function TaskDetail() {
 
   const getStatusIcon = (status: string) => {
     switch (status) {
-      case 'completed': return <CheckCircle className="w-4 h-4 text-emerald-400" />;
-      case 'running': return <Activity className="w-4 h-4 text-sky-400" />;
-      case 'failed': return <AlertTriangle className="w-4 h-4 text-rose-400" />;
+      case 'completed': return <CheckCircle className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />;
+      case 'running': return <Activity className="w-4 h-4 text-sky-700 dark:text-sky-400" />;
+      case 'failed': return <AlertTriangle className="w-4 h-4 text-rose-700 dark:text-rose-400" />;
       case 'cancelled': return <XCircle className="w-4 h-4 text-muted-foreground" />;
       default: return <Clock className="w-4 h-4 text-muted-foreground" />;
     }
@@ -514,7 +514,7 @@ export default function TaskDetail() {
           </Link>
         </div>
         <div className="cyber-card p-16 text-center">
-          <AlertTriangle className="w-16 h-16 text-rose-400 mx-auto mb-4" />
+          <AlertTriangle className="w-16 h-16 text-rose-700 dark:text-rose-400 mx-auto mb-4" />
           <h3 className="text-xl font-bold text-foreground uppercase mb-2">{translate("audit:taskNotFound")}</h3>
           <p className="text-muted-foreground font-mono">{translate("audit:checkTheTaskId")}</p>
         </div>
@@ -584,9 +584,9 @@ export default function TaskDetail() {
           <div className="flex items-center justify-between">
             <div>
               <p className="stat-label">{translate("common:issuesFound")}</p>
-              <p className="stat-value text-amber-400">{task.issues_count}</p>
+              <p className="stat-value text-amber-600 dark:text-amber-400">{task.issues_count}</p>
             </div>
-            <div className="stat-icon text-amber-400">
+            <div className="stat-icon text-amber-600 dark:text-amber-400">
               <Bug className="w-6 h-6" />
             </div>
           </div>
@@ -596,9 +596,9 @@ export default function TaskDetail() {
           <div className="flex items-center justify-between">
             <div>
               <p className="stat-label">{translate("common:qualityScore")}</p>
-              <p className="stat-value text-emerald-400">{task.quality_score.toFixed(1)}</p>
+              <p className="stat-value text-emerald-600 dark:text-emerald-400">{task.quality_score.toFixed(1)}</p>
             </div>
-            <div className="stat-icon text-emerald-400">
+            <div className="stat-icon text-emerald-600 dark:text-emerald-400">
               <TrendingUp className="w-6 h-6" />
             </div>
           </div>
@@ -608,9 +608,9 @@ export default function TaskDetail() {
           <div className="flex items-center justify-between">
             <div>
               <p className="stat-label">{translate("common:linesOfCode")}</p>
-              <p className="stat-value text-violet-400">{task.total_lines.toLocaleString()}</p>
+              <p className="stat-value text-violet-600 dark:text-violet-400">{task.total_lines.toLocaleString()}</p>
             </div>
-            <div className="stat-icon text-violet-400">
+            <div className="stat-icon text-violet-600 dark:text-violet-400">
               <FileText className="w-6 h-6" />
             </div>
           </div>
@@ -754,7 +754,7 @@ export default function TaskDetail() {
       {issues.length > 0 && (
         <div className="cyber-card p-0 relative z-10">
           <div className="cyber-card-header">
-            <Bug className="w-5 h-5 text-amber-400" />
+            <Bug className="w-5 h-5 text-amber-600 dark:text-amber-400" />
             <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">{translate("audit:issuesHeading")}{issues.length})</h3>
           </div>
           <div className="p-6">

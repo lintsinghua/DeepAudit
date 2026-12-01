@@ -1,5 +1,6 @@
 import PageMeta from "@/components/layout/PageMeta";
-import { Suspense, useState } from "react";
+import { Suspense, useState, type CSSProperties } from "react";
+import { useTheme } from "next-themes";
 import { useTranslation } from "react-i18next";
 import { BrowserRouter, Routes, Route, Outlet } from "react-router-dom";
 import { Toaster } from "sonner";
@@ -10,6 +11,26 @@ import { ProtectedRoute } from "./ProtectedRoute";
 import Login from "@/pages/Login";
 import Register from "@/pages/Register";
 import NotFound from "@/pages/NotFound";
+
+function ThemeToaster() {
+  const { resolvedTheme } = useTheme();
+  return (
+    <Toaster
+      theme={resolvedTheme === "light" || resolvedTheme === "dark" ? resolvedTheme : "system"}
+      position="bottom-right"
+      richColors
+      toastOptions={{
+        className: "font-mono",
+        style: {
+          "--normal-bg": "var(--cyber-bg-elevated)",
+          "--normal-text": "var(--cyber-text)",
+          "--normal-border": "var(--cyber-border)",
+          "--border-radius": "var(--radius)",
+        } as CSSProperties,
+      }}
+    />
+  );
+}
 
 function AppLayout() {
   const { t: translate } = useTranslation();
@@ -34,7 +55,7 @@ function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
-        <Toaster position="top-right" />
+        <ThemeToaster />
         <Routes>
           {/* Public Routes */}
           <Route path="/login" element={<><PageMeta titleKey="common:loginTitle" /><Login /></>} />

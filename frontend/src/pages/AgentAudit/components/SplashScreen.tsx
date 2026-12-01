@@ -267,12 +267,12 @@ export function SplashScreen({ onComplete }: SplashScreenProps) {
             <div className="flex items-center justify-center gap-3 text-gray-500 dark:text-gray-400 text-sm tracking-[0.3em] uppercase mt-4">
               <div className="w-12 h-px bg-gradient-to-r from-transparent via-primary/40 dark:via-cyan-500/50 to-transparent" />
               <Shield className="w-4 h-4 text-primary/70 dark:text-cyan-500/70" />
-              <span className="dark:cyber-text">Autonomous Security Agent</span>
+              <span className="text-slate-600 dark:text-foreground">Autonomous Security Agent</span>
               <Shield className="w-4 h-4 text-primary/70 dark:text-cyan-500/70" />
               <div className="w-12 h-px bg-gradient-to-r from-transparent via-primary/40 dark:via-cyan-500/50 to-transparent" />
             </div>
             {/* Version tag */}
-            <div className="mt-2 text-[11px] font-mono text-primary/60 tracking-widest">
+            <div className="mt-2 text-[11px] font-mono text-primary/90 dark:text-primary/70 font-medium tracking-widest">
               [ v{version} // 6-PHASE_AGENT_CORE ]
             </div>
           </div>
@@ -316,11 +316,11 @@ export function SplashScreen({ onComplete }: SplashScreenProps) {
                 <div
                   key={`boot-${entry.type}`}
                   className={`mb-2 flex items-center gap-2 ${
-                    entry.type === "ready" ? "text-emerald-600 dark:text-emerald-400" :
+                    entry.type === "ready" ? "text-emerald-700 dark:text-emerald-400" :
                     entry.type === "init" ? "text-primary" :
-                    entry.type === "index" ? "text-violet-600 dark:text-violet-400" :
-                    entry.type === "sast" ? "text-amber-600 dark:text-amber-400" :
-                    entry.type === "sync" ? "text-cyan-600 dark:text-cyan-400" :
+                    entry.type === "index" ? "text-violet-700 dark:text-violet-400" :
+                    entry.type === "sast" ? "text-amber-700 dark:text-amber-400" :
+                    entry.type === "sync" ? "text-cyan-700 dark:text-cyan-400" :
                     "text-gray-500"
                   }`}
                   style={{
@@ -365,7 +365,7 @@ export function SplashScreen({ onComplete }: SplashScreenProps) {
                     </button>
                     <span>to initialize security scan protocol</span>
                   </div>
-                  <div className="text-gray-400 dark:text-gray-500 text-xs pl-6 mt-1.5">
+                  <div className="text-slate-600 dark:text-gray-400 text-xs pl-6 mt-1.5">
                     [ Type &apos;help&apos; for commands, or &apos;tasks&apos; for recent audits ]
                   </div>
                 </div>
@@ -381,7 +381,7 @@ export function SplashScreen({ onComplete }: SplashScreenProps) {
                   {entry.output && (
                     <div
                       className={`ml-4 mt-1 whitespace-pre-wrap text-xs ${
-                        entry.isError ? "text-red-400" : "text-muted-foreground"
+                        entry.isError ? "text-red-600 dark:text-red-400" : "text-muted-foreground"
                       }`}
                     >
                       {entry.output}
