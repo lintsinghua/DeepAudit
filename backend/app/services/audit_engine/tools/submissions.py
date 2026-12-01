@@ -228,7 +228,7 @@ class SubmitArtifactTool(AuditTool[Submission]):
         finding = CandidateFinding(
             **payload.model_dump(include=_CANDIDATE_FIELDS), author_agent_id=self.ctx.agent_id
         )
-        passed, errors, repairs = await asyncio.to_thread(self.ctx.hard_gate.validate, finding)
+        passed, errors, repairs = await asyncio.to_thread(self.ctx.hard_gate.validate_aligned, finding)
         if not passed:
             return ToolExecutionResult.failure(
                 "hard_gate_failed",
@@ -238,7 +238,7 @@ class SubmitArtifactTool(AuditTool[Submission]):
             )
         for step in finding.evidence_chain:
             if step.step in repairs:
-                step.code_snippet = repairs[step.step]
+                step.line_start, step.line_end, step.code_snippet = repairs[step.step]
         async with self.write_lock:
             existing = await self.board.get_finding(finding.finding_id)
             if existing and existing.evidence_chain == finding.evidence_chain:

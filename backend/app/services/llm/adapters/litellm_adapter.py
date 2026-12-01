@@ -24,7 +24,7 @@ from ..types import (
     LLMProvider,
     LLMError,
     DEFAULT_BASE_URLS,
-    is_allowlisted_endpoint, parse_custom_headers, validate_outbound_endpoint_ip,
+    is_allowlisted_endpoint, parse_custom_headers, trusted_model_endpoint, validate_outbound_endpoint_ip,
 )
 from ..prompt_cache import prompt_cache_manager, estimate_tokens
 
@@ -259,7 +259,7 @@ class LiteLLMAdapter(BaseLLMAdapter):
     async def complete(self, request: LLMRequest) -> LLMResponse:
         """使用 LiteLLM 发送请求"""
         try:
-            await self.validate_config()
+            self._validate_request_config()
             return await self.retry(lambda: self._send_request(request))
         except Exception as error:
             self.handle_error(error, f"LiteLLM ({self.config.provider.value}) API调用失败")
@@ -371,7 +371,7 @@ class LiteLLMAdapter(BaseLLMAdapter):
         import litellm
         from openai import AsyncStream
 
-        await self.validate_config()
+        self._validate_request_config()
         litellm.cache = None
         litellm.drop_params = True
         kwargs = self._request_kwargs(request)
@@ -407,8 +407,8 @@ class LiteLLMAdapter(BaseLLMAdapter):
         try:
             first_timeout = self.config.llm_first_token_timeout
             deadline = asyncio.get_running_loop().time() + first_timeout if first_timeout is not None else None
-            client = self._request_client()
             async with asyncio.timeout_at(deadline):
+                client = self._request_client()
                 response = await litellm.acompletion(client=client, **kwargs)
                 # Deferred native streams otherwise switch to LiteLLM's shared HTTP client.
                 if (self._api_base and not is_allowlisted_endpoint(self._api_base)
@@ -585,11 +585,18 @@ class LiteLLMAdapter(BaseLLMAdapter):
                 await close()
 
     async def validate_config(self) -> bool:
-        """验证配置"""
-        if self.config.provider in {LLMProvider.OPENAI_COMPATIBLE, LLMProvider.AZURE} and not self._api_base:
-            raise LLMError("该提供商需要配置 Base URL", self.config.provider)
+        """Explicit preflight, including DNS for custom endpoints."""
+        self._validate_request_config()
         if self._api_base and not is_allowlisted_endpoint(self._api_base):
             await asyncio.to_thread(validate_outbound_endpoint_ip, self._api_base)
+        return True
+
+    def _validate_request_config(self) -> bool:
+        """Actual requests resolve and pin the destination in the HTTP request hook."""
+        if self.config.provider in {LLMProvider.OPENAI_COMPATIBLE, LLMProvider.AZURE} and not self._api_base:
+            raise LLMError("该提供商需要配置 Base URL", self.config.provider)
+        if self._api_base:
+            trusted_model_endpoint(self._api_base)
         # LiteLLM treats this prefix as a reference to a process secret.
         if self.config.api_key and self.config.api_key.startswith("os.environ/"):
             raise LLMError("API Key 必须是密钥值", self.config.provider)

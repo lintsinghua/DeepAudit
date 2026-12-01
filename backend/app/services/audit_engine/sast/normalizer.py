@@ -189,18 +189,14 @@ def normalize_osv(report) -> list[SastSignal]:
                 details = vuln.get("database_specific", {})
                 severity = groups.get(advisory) or details.get("severity")
                 message = vuln.get("summary") or advisory
-                signals.append(
-                    make_signal(
-                        "osv-scanner",
-                        advisory,
-                        path,
-                        1,
-                        1,
-                        f"{dep['name']} {dep.get('version', '')}: {message}",
-                        severity,
-                        details.get("cwe_ids"),
-                    )
+                signal = make_signal(
+                    "osv-scanner", advisory, path, 1, 1,
+                    f"{dep['name']} {dep.get('version', '')}: {message}", severity, details.get("cwe_ids"),
                 )
+                identity = json.dumps([signal.tool_name, signal.file_path, dep.get("ecosystem"),
+                                       dep["name"], dep.get("version"), advisory], ensure_ascii=False)
+                signal.signal_id = signal.cluster_key = sha256(identity.encode()).hexdigest()
+                signals.append(signal)
     return signals
 
 
@@ -381,7 +377,8 @@ def deduplicate_signals(signals: Iterable[SastSignal]) -> list[SastSignal]:
     """Merge a line bucket and any overlapping spans crossing its boundary."""
     families = defaultdict(list)
     for item in signals:
-        families[(item.file_path, item.cwe_id or item.rule_id.casefold())].append(item)
+        family = item.signal_id if item.tool_name == "osv-scanner" else item.cwe_id or item.rule_id.casefold()
+        families[(item.file_path, item.tool_name == "osv-scanner", family)].append(item)
     result = []
     for items in families.values():
         group = []

@@ -18,6 +18,8 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Literal
 
+from app.utils.async_utils import prepare_in_thread
+
 from ._detection import is_entrypoint
 from ._resolution import Resolver, family
 from .languages import LANGUAGE_BY_SUFFIX, ExtractedFile, SourceExtractor
@@ -146,7 +148,7 @@ class CodeIndex:
     database can be reopened for queries by passing the same repo_root and db_path.
     """
 
-    def __init__(self, repo_root: str | Path, db_path: str | Path | None = None):
+    def __init__(self, repo_root: str | Path, db_path: str | Path | None = None, *, read_only=False):
         self.repo_root = Path(repo_root).resolve(strict=True)
         if not self.repo_root.is_dir():
             raise NotADirectoryError(self.repo_root)
@@ -156,11 +158,25 @@ class CodeIndex:
         self.db_path = (
             Path(self._temp.name, ".audit_index.sqlite") if self._temp else Path(db_path).resolve()
         )
-        self._db = sqlite3.connect(self.db_path, timeout=30)
+        self._db = sqlite3.connect(
+            self.db_path.as_uri() + "?mode=ro" if read_only else self.db_path,
+            uri=read_only, timeout=30,
+        )
         self._db.row_factory = sqlite3.Row
-        self._db.execute("PRAGMA journal_mode=WAL")
-        self._db.execute("PRAGMA temp_store=FILE")
-        self._db.executescript(SCHEMA)
+        if not read_only:
+            self._db.execute("PRAGMA journal_mode=WAL")
+            self._db.execute("PRAGMA temp_store=FILE")
+            self._db.executescript(SCHEMA)
+
+    async def read_in_thread(self, query, *args, **kwargs):
+        """Give each off-loop query its own read transaction and join it before teardown."""
+        def read(*, cancel_check):
+            with CodeIndex(self.repo_root, self.db_path, read_only=True) as reader:
+                reader._db.set_progress_handler(cancel_check, 1000)
+                reader._db.execute("BEGIN")
+                return query(reader, *args, **kwargs)
+
+        return await prepare_in_thread(read)
 
     def close(self) -> None:
         self._db.close()

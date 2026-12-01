@@ -25,6 +25,7 @@ class AuditPipelineConfig(BaseModel):
 
     project_root: DirectoryPath
     task_id: str = Field(default_factory=lambda: str(uuid4()), min_length=1)
+    run_id: str | None = None
     task_dir: Path | None = Field(
         None, description="Optional task-owned directory for retained tool artifacts."
     )

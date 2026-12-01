@@ -31,7 +31,10 @@ def model_http_client(base_url: Optional[str], timeout) -> httpx.AsyncClient:
             raise ValueError("模型请求地址与配置不匹配")
         host = url.raw_host.decode("ascii")
         port = url.port or (443 if url.scheme == "https" else 80)
-        addresses = await asyncio.to_thread(resolve_public_endpoint, host, port)
+        # HTTPX's connect timeout starts after request hooks. Bound DNS here as
+        # well; streaming callers also carry their absolute first-token deadline.
+        async with asyncio.timeout(request.extensions.get("timeout", {}).get("connect")):
+            addresses = await asyncio.to_thread(resolve_public_endpoint, host, port)
         request.extensions["sni_hostname"] = host
         request.url = url.copy_with(host=addresses[0])
 

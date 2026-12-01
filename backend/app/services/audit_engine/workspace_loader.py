@@ -12,6 +12,7 @@ import tempfile
 import zipfile
 from base64 import b64encode
 from collections.abc import Callable
+from hashlib import sha256
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import quote, unquote, urlparse
@@ -24,6 +25,45 @@ from app.utils.git_transport import git_http_client, validate_git_url
 from app.utils.repo_utils import parse_repository_url
 
 logger = logging.getLogger(__name__)
+
+
+def _extract_workspace(archive, destination, with_fingerprint, *, cancel_check):
+    digest = sha256()
+    if with_fingerprint:
+        archive.seek(0)
+        while chunk := archive.read(1024 * 1024):
+            if cancel_check():
+                raise asyncio.CancelledError
+            digest.update(chunk)
+        archive.seek(0)
+    with zipfile.ZipFile(archive, "r") as zip_ref:
+        extract_zip(zip_ref, destination, cancel_check=cancel_check)
+    return digest.hexdigest() if with_fingerprint else None
+
+
+def workspace_fingerprint(root: Path) -> str:
+    """Identify a checkout, or the contents of a directory supplied by a custom loader."""
+    if (root / ".git").exists():
+        head = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "HEAD"],
+                              check=True, capture_output=True, text=True, timeout=10).stdout.strip()
+        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head):
+            raise ValueError("Invalid Git HEAD")
+        return head
+    digest = sha256()
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink():
+            content = sha256(os.fsencode(os.readlink(path))).digest()
+            kind = b"link"
+        elif path.is_file():
+            file_hash = sha256()
+            with path.open("rb") as stream:
+                while chunk := stream.read(1024 * 1024):
+                    file_hash.update(chunk)
+            content, kind = file_hash.digest(), b"file"
+        else:
+            continue
+        digest.update(kind + b"\0" + os.fsencode(path.relative_to(root)) + b"\0" + content)
+    return digest.hexdigest()
 
 
 def validate_branch_name(branch: str) -> bool:
@@ -48,18 +88,21 @@ async def load_project_workspace(
     ssh_private_key: Optional[str] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
     git_clone_fn: Callable[..., subprocess.CompletedProcess] = run_git_clone,
-) -> str:
+    with_fingerprint: bool = False,
+    workspace_id: str | None = None,
+) -> str | tuple[str, str]:
     """Materialize a project's ZIP archive or Git repository into an isolated task directory."""
 
     def check_cancelled() -> None:
         if cancel_check and cancel_check():
             raise asyncio.CancelledError("任务已取消")
 
-    base_path = f"/tmp/deepaudit/{task_id}"
+    base_path = f"/tmp/deepaudit/{workspace_id or task_id}"
     if os.path.exists(base_path):
         shutil.rmtree(base_path)
     os.makedirs(base_path, exist_ok=True)
     check_cancelled()
+    fingerprint = None
 
     if project.source_type == "zip":
         from app.services.zip_storage import open_project_zip
@@ -67,8 +110,8 @@ async def load_project_workspace(
         try:
             check_cancelled()
             async with open_project_zip(project.id, project.owner_id) as archive:
-                with zipfile.ZipFile(archive, "r") as zip_ref:
-                    await prepare_in_thread(extract_zip, zip_ref, base_path)
+                fingerprint = await prepare_in_thread(_extract_workspace, archive, base_path, with_fingerprint,
+                                                      cancel_check=cancel_check)
             logger.info("Extracted ZIP project %s to %s", project.id, base_path)
         except FileNotFoundError:
             raise RuntimeError(f"项目 ZIP 文件不存在: {project.id}") from None
@@ -111,8 +154,9 @@ async def load_project_workspace(
         download_success = False
         last_error = ""
 
-        # Strategy 1: direct archive download (fast, avoids git overhead)
-        if repo_info and repo_type in ("github", "gitlab"):
+        # Pinned repository audits need the commit of the actual checkout. A branch
+        # archive has no Git object database and its ZIP encoding can change.
+        if not with_fingerprint and repo_info and repo_type in ("github", "gitlab"):
             for branch in branches_to_try:
                 check_cancelled()
                 if os.path.exists(base_path) and os.listdir(base_path):
@@ -166,8 +210,8 @@ async def load_project_workspace(
                             await resp.aclose()
 
                     check_cancelled()
-                    with zipfile.ZipFile(zip_temp_path, "r") as zip_ref:
-                        await prepare_in_thread(extract_zip, zip_ref, base_path)
+                    with open(zip_temp_path, "rb") as archive:
+                        await prepare_in_thread(_extract_workspace, archive, base_path, False, cancel_check=cancel_check)
                     download_success = True
                     break
                 except (ArchiveError, asyncio.CancelledError):
@@ -182,8 +226,8 @@ async def load_project_workspace(
         # Strategy 2: shallow git clone with origin-scoped auth headers
         if not download_success:
             try:
-                git_check = subprocess.run(
-                    ["git", "--version"], capture_output=True, text=True, timeout=10
+                git_check = await asyncio.to_thread(
+                    subprocess.run, ["git", "--version"], capture_output=True, text=True, timeout=10
                 )
                 if git_check.returncode != 0:
                     raise RuntimeError("Git 未安装，无法克隆仓库。")
@@ -294,6 +338,8 @@ async def load_project_workspace(
         if not os.path.islink(single_item) and os.path.isdir(single_item):
             base_path = single_item
 
+    if with_fingerprint:
+        return base_path, fingerprint or await asyncio.to_thread(workspace_fingerprint, Path(base_path))
     return base_path
 
 

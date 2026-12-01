@@ -6,14 +6,16 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator, Callable, Sequence
+from contextvars import ContextVar
 from datetime import datetime, timezone
+from functools import partial
 from typing import Any, Literal, Optional
 from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import Response, StreamingResponse
 from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import Select, case, func, null, select, true, tuple_
+from sqlalchemy import Select, case, func, null, select, true, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
@@ -46,11 +48,12 @@ from app.services.audit_engine.persistence import (
     build_markdown_report,
     get_task_bus,
     is_task_cancelled,
+    locked_run_task,
     request_task_cancel,
     run_v2_task_worker,
     runtime_event_to_sse_dict,
     task_timeout_seconds,
-    worker_instance_id,
+    worker_identity,
 )
 from app.services.audit_engine.workspace_loader import (
     load_project_workspace,
@@ -63,6 +66,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 _EVENT_REPLAY_BATCH_SIZE = 500
+_scheduled_run_id: ContextVar[str | None] = ContextVar("scheduled_audit_run_id", default=None)
 
 _TERMINAL_TASK_STATUSES = {
     AgentTaskStatus.COMPLETED,
@@ -372,7 +376,9 @@ async def _get_project_root(
     ssh_private_key: Optional[str] = None,
     event_emitter: Optional[Any] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
-) -> str:
+    with_fingerprint: bool = False,
+    workspace_id: str | None = None,
+) -> str | tuple[str, str]:
     """Resolve and stage a project workspace cleanly (tested directly by security regressions)."""
     del event_emitter
     return await load_project_workspace(
@@ -385,6 +391,8 @@ async def _get_project_root(
         ssh_private_key=ssh_private_key,
         cancel_check=cancel_check or (lambda: is_task_cancelled(task_id)),
         git_clone_fn=run_git_clone,
+        with_fingerprint=with_fingerprint,
+        workspace_id=workspace_id,
     )
 
 
@@ -392,8 +400,10 @@ async def _run_agent_task(task_id: str, timeout_seconds: float | None, *, resume
                           checkpoint_id: Optional[str] = None) -> None:
     """Thin hook for task execution (patchable by unit/reliability tests)."""
     del timeout_seconds
-    await run_v2_task_worker(task_id, async_session_factory, workspace_loader=_get_project_root,
-                             resume=resume, checkpoint_id=checkpoint_id)
+    run_id = _scheduled_run_id.get() or str(uuid4())
+    loader = partial(_get_project_root, workspace_id=run_id, with_fingerprint=True)
+    await run_v2_task_worker(task_id, async_session_factory, workspace_loader=loader, resume=resume,
+                             checkpoint_id=checkpoint_id, scheduled_run_id=run_id)
 
 
 async def _execute_agent_task(task_id: str, *, resume: bool = False, checkpoint_id: Optional[str] = None) -> None:
@@ -404,40 +414,31 @@ async def _execute_agent_task(task_id: str, *, resume: bool = False, checkpoint_
             return
         timeout_seconds = task_timeout_seconds(task)
 
-    active = _running_asyncio_tasks.get(task_id)
-    if active is not None and not active.done():
-        return
-    _cancel_events.setdefault(task_id, asyncio.Event())
     options = {"resume": True, "checkpoint_id": checkpoint_id} if resume else {}
-    worker = asyncio.create_task(_run_agent_task(task_id, timeout_seconds, **options))
-    _running_asyncio_tasks[task_id] = worker
+    run_id = str(uuid4())
+    token = _scheduled_run_id.set(run_id)
+    try:
+        worker = asyncio.create_task(_run_agent_task(task_id, timeout_seconds, **options))
+    finally:
+        _scheduled_run_id.reset(token)
     try:
         done, _ = await asyncio.wait((worker,), timeout=timeout_seconds)
         if done:
             worker.result()
             return
-        ev = _cancel_events.get(task_id)
-        if ev is not None:
-            ev.set()
-        worker.cancel()
-        await asyncio.gather(worker, return_exceptions=True)
         async with async_session_factory() as db:
-            current_status = await db.scalar(
-                select(AgentTask.status).where(AgentTask.id == task_id)
-            )
-            if current_status not in _TERMINAL_TASK_STATUSES:
-                task = await db.get(AgentTask, task_id)
-                if task is not None:
-                    task.status = AgentTaskStatus.FAILED
-                    task.error_message = f"任务执行超过 {int(timeout_seconds)} 秒上限"
-                    task.completed_at = datetime.now(timezone.utc)
-                    await db.commit()
+            task = await locked_run_task(db, task_id, run_id)
+            if task is not None:
+                task.status = AgentTaskStatus.FAILED
+                task.error_message = f"任务执行超过 {int(timeout_seconds)} 秒上限"
+                task.completed_at = datetime.now(timezone.utc)
+                await db.commit()
     except asyncio.CancelledError:
-        worker.cancel()
-        await asyncio.gather(worker, return_exceptions=True)
+        pass
     finally:
-        if _running_asyncio_tasks.get(task_id) is worker:
-            _running_asyncio_tasks.pop(task_id, None)
+        if not worker.done():
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
 
 
 async def _get_authorized_task(
@@ -708,8 +709,7 @@ async def resume_agent_task(
     task, _ = await _get_authorized_task(db, task_id, current_user, for_update=True)
     if task.engine_version != "v2":
         raise HTTPException(status_code=400, detail="历史 v1 审计任务为只读记录")
-    worker = _running_asyncio_tasks.get(task_id)
-    if task.status == AgentTaskStatus.RUNNING or (worker is not None and not worker.done()):
+    if task.status == AgentTaskStatus.RUNNING:
         return {"message": "任务已在运行中", "task_id": task_id}
     plan = task.audit_plan or {}
     if task.status == AgentTaskStatus.COMPLETED:
@@ -731,10 +731,11 @@ async def resume_agent_task(
         if not exists:
             raise HTTPException(status_code=404, detail="检查点不存在")
     spent = task.tokens_used or 0
+    budget = task.token_budget
     if "token_budget" in body.model_fields_set:
-        task.token_budget = body.token_budget or None
+        budget = body.token_budget or None
     elif body.additional_token_budget is not None:
-        task.token_budget = spent + body.additional_token_budget
+        budget = spent + body.additional_token_budget
     elif task.token_budget and task.status == AgentTaskStatus.COMPLETED:
         # The public status also represents partial and budget-exhausted runs.
         outcome = await db.scalar(select(AgentTreeNode.status).where(
@@ -743,17 +744,19 @@ async def resume_agent_task(
         if outcome == "budget_exhausted" or (
             outcome is None and (task.error_message or "").startswith("Token 预算已耗尽")
         ):
-            task.token_budget = spent + 20_000_000
-    if "timeout_seconds" in body.model_fields_set:
-        task.timeout_seconds = body.timeout_seconds or None
-    task.error_message = task.completed_at = None
-    task.status = AgentTaskStatus.RUNNING
-    task.audit_plan = {**plan, "auto_retry_count": 0, "worker_instance": worker_instance_id(),
-                       "run_started_at": datetime.now(timezone.utc).isoformat()}
+            budget = spent + 20_000_000
+    queued = {**plan, **worker_identity(), "auto_retry_count": 0, "run_id": None,
+              "run_started_at": datetime.now(timezone.utc).isoformat(), "resume_requested": True,
+              "requested_checkpoint_id": body.checkpoint_id}
+    result = await db.execute(update(AgentTask).where(AgentTask.id == task_id, AgentTask.status == task.status).values(
+        status=AgentTaskStatus.RUNNING, error_message=None, completed_at=None, audit_plan=queued, token_budget=budget,
+        timeout_seconds=(body.timeout_seconds or None) if "timeout_seconds" in body.model_fields_set else task.timeout_seconds,
+    ))
+    if result.rowcount != 1:
+        return {"message": "任务状态已更新", "task_id": task_id}
     await db.commit()
-    _cancel_events.pop(task_id, None)
     background_tasks.add_task(_execute_agent_task, task_id, resume=True, checkpoint_id=body.checkpoint_id)
-    return {"message": "已从最近检查点恢复任务", "task_id": task_id, "token_budget": task.token_budget}
+    return {"message": "已从最近检查点恢复任务", "task_id": task_id, "token_budget": budget}
 
 
 @router.post("/{task_id}/cancel")
@@ -762,12 +765,14 @@ async def cancel_agent_task(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
 ) -> dict[str, str]:
-    task, _ = await _get_authorized_task(db, task_id, current_user)
-    request_task_cancel(task_id)
-    if task.status not in _TERMINAL_TASK_STATUSES:
-        task.status = AgentTaskStatus.CANCELLED
-        task.completed_at = datetime.now(timezone.utc)
-        await db.commit()
+    task, _ = await _get_authorized_task(db, task_id, current_user, for_update=True)
+    local_cancel = _cancel_events.get(task_id)
+    result = await db.execute(update(AgentTask).where(
+        AgentTask.id == task.id, AgentTask.status.not_in(_TERMINAL_TASK_STATUSES),
+    ).values(status=AgentTaskStatus.CANCELLED, completed_at=datetime.now(timezone.utc)))
+    await db.commit()
+    if result.rowcount and local_cancel is not None and _cancel_events.get(task_id) is local_cancel:
+        request_task_cancel(task_id)
     return {"message": "任务已取消", "task_id": task_id}
 
 

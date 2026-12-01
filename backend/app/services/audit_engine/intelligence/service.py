@@ -83,7 +83,7 @@ class CodeIntelligenceService:
         if mode == "rg":
             return await self.search.rg_search(query, max_results=max_results, **options)
         if mode == "fts":
-            return self.index.fts_search(query, limit=max_results, **options)
+            return await self.index.read_in_thread(CodeIndex.fts_search, query, limit=max_results, **options)
         raise ValueError(f"Unknown search mode: {mode}")
 
     async def ast_search(
@@ -165,7 +165,7 @@ class CodeIntelligenceService:
                 break
         return enriched, result
 
-    def _implementations(self, path, definitions, limit):
+    async def _implementations(self, path, definitions, limit):
         if not definitions:
             return []
         target = definitions[0]
@@ -175,7 +175,7 @@ class CodeIntelligenceService:
             base = re.compile(r"\b" + re.escape(target.name) + r"\b")
             return [
                 asdict(s)
-                for s in self.index.fts_search(target.name, language, limit=max(100, limit))
+                for s in await self.code_search(target.name, "fts", language=language, max_results=max(100, limit))
                 if s.kind in {"class", "struct"}
                 and s.name != target.name
                 and base.search(s.signature)
@@ -239,7 +239,7 @@ class CodeIntelligenceService:
         if action == "goto_definition":
             result = [asdict(s) for s in definitions[:limit]]
         elif action == "find_implementations":
-            result = self._implementations(path, definitions, limit)
+            result = await self._implementations(path, definitions, limit)
         elif action == "call_hierarchy":
             result = self.index.get_call_hierarchy(
                 target.symbol_id if target else symbol_name or "",

@@ -387,7 +387,8 @@ def test_hard_gate_empty_chain_multiple_errors_and_revalidation():
         for s in chain
     ]
     passed, errors, _ = gate.validate(finding)
-    assert not passed and len(errors) == 6
+    assert not passed and sum("snippet" in error for error in errors) == 3
+    assert "Primary location is not covered by an evidence step" in errors
     finding.evidence_chain = chain
     assert gate.validate(finding)[:2] == (True, []) and not finding.hard_gate_errors
 
@@ -418,7 +419,7 @@ def test_hard_gate_rejects_escape_and_symlink_to_external_file(tmp_path):
 
 def test_hard_gate_accepts_three_line_drift_and_trimmed_comments(tmp_path):
     path = tmp_path / "a.py"
-    path.write_text("def qualified():\n    pass\n\n\n\nx = f(1)  # first\ny = g(x)  # second\n")
+    path.write_text("def qualified():\n    pass\n\n\n\n    x = f(1)  # first\n    y = g(x)  # second\n")
     step = EvidenceStep(
         step=1,
         role="source",
@@ -430,11 +431,11 @@ def test_hard_gate_accepts_three_line_drift_and_trimmed_comments(tmp_path):
         explanation="Context.",
     )
     finding = candidate().model_copy(
-        update={"file_path": "a.py", "line_start": 3, "line_end": 4, "evidence_chain": [step]}
+        update={"file_path": "a.py", "line_start": 6, "line_end": 7, "evidence_chain": [step]}
     )
     gate = HardGateValidator(tmp_path)
     passed, errors, repaired = gate.validate(finding)
-    assert passed and not errors and repaired[1] == "x = f(1)  # first\ny = g(x)  # second"
+    assert passed and not errors and repaired[1] == "    x = f(1)  # first\n    y = g(x)  # second"
     path.write_text("# x = f(1)\n# y = g(x)\n\n\n\n\n\n")
     assert not gate.validate(finding)[0]
 
