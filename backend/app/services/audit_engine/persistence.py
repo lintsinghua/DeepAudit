@@ -35,8 +35,9 @@ from app.models.agent_task import (
 from app.models.project import Project
 from app.models.user import User
 from app.models.user_config import UserConfig
-from app.services.llm import LLMService
+from app.services.llm import LLMError, LLMService
 from app.services.llm.factory import LLMFactory
+from app.services.llm.types import FatalLLMError
 from app.utils.repo_utils import repository_token
 
 from .agents.budget import AuditTokenBudget
@@ -150,18 +151,22 @@ async def locked_run_task(db, task_id, run_id, statuses=(AgentTaskStatus.RUNNING
     return await _lock_task_row(db, task_id, _run_match(task_id, run_id, statuses))
 
 
+class _InactiveRun(asyncio.CancelledError):
+    """The database rejected this worker's write after cancellation or a new claim."""
+
+
 async def _checkpoint_task(db, task_id, run_id, status):
     if run_id is None:
         task = await _lock_task_row(db, task_id, (AgentTask.id == task_id,))
         if task and (task.audit_plan or {}).get("run_id"):
-            raise asyncio.CancelledError
+            raise _InactiveRun
         if task and task.status == AgentTaskStatus.CANCELLED and status != "cancelled":
-            raise asyncio.CancelledError
+            raise _InactiveRun
         return task
     allowed = (AgentTaskStatus.RUNNING, status) if status in {"cancelled", "failed"} else (AgentTaskStatus.RUNNING,)
     task = await locked_run_task(db, task_id, run_id, allowed)
     if task is None:
-        raise asyncio.CancelledError
+        raise _InactiveRun
     return task
 
 
@@ -448,7 +453,7 @@ async def persist_runtime_event(session_factory: Callable, event: RuntimeEvent, 
                     *_run_match(event.task_id, run_id, statuses)).with_for_update(read=True)
                 written = await db.scalar(insert(table).from_select(list(values), owned).returning(table.c.id))
                 if written is None and not terminal:
-                    raise asyncio.CancelledError
+                    raise _InactiveRun
             await db.commit()
     except Exception:
         logger.exception("Failed to persist runtime event %s for task %s", event.event_type, event.task_id)
@@ -1105,7 +1110,7 @@ async def run_v2_task_worker(
     async def sink(event: RuntimeEvent) -> None:
         try:
             await persist_runtime_event(session_factory, event, run_id=run_id)
-        except asyncio.CancelledError:
+        except _InactiveRun:
             cancel_event.set()
             raise
 
@@ -1166,7 +1171,7 @@ async def run_v2_task_worker(
                 snapshot = snapshot.model_copy(update={"status": "running"})
             try:
                 await persist_checkpoint(session_factory, task_id, record, snapshot=snapshot, run_id=run_id)
-            except asyncio.CancelledError:
+            except _InactiveRun:
                 cancel_event.set()
                 raise
 
@@ -1215,6 +1220,10 @@ async def run_v2_task_worker(
             except Exception as exc:
                 if cancel_event.is_set():
                     raise asyncio.CancelledError from exc
+                if isinstance(exc, LLMError):
+                    fatal = FatalLLMError.from_provider(exc, llm_service.config)
+                    if fatal is not None:
+                        raise fatal from None
                 if auto_retry_count >= 1 or not is_recoverable_error(exc):
                     raise
                 auto_retry_count = 1

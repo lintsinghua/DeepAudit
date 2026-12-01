@@ -36,11 +36,12 @@ from app.services.audit_engine.blackboard import AuditBlackboard, AuditSlice, Ha
 from app.services.audit_engine.intelligence import CodeIndex, CodeIntelligenceService
 from app.services.audit_engine.pipeline import AuditCoverage, AuditPipelineResult, AuditUsage
 from app.services.audit_engine.runtime import RuntimeEvent
+from app.services.audit_engine.sandbox import PersistentSandbox
 from app.services.audit_engine.sandbox import _exec_supervisor as supervisor
 from app.services.audit_engine.sast.normalizer import deduplicate_signals, normalize_osv
 from app.services.audit_engine.tools.registry import AuditToolContext
 from app.services.audit_engine.tools.submissions import FindingInput, SubmitArtifactTool
-from app.services.llm import LLMConfig, LLMMessage, LLMProvider, LLMRequest
+from app.services.llm import LLMConfig, LLMError, LLMMessage, LLMProvider, LLMRequest
 from app.services.llm.adapters import LiteLLMAdapter
 from audit_engine.test_pipeline import ScriptedLLM, plan, submit
 
@@ -71,6 +72,55 @@ def snapshot(notes=None, status="running"):
 def slice_for(key):
     return AuditSlice(slice_id=key, slice_type="entrypoint_module", priority="P1", title=key,
                       target_files=[f"{key}.py"])
+
+
+async def test_fatal_llm_error_stops_queued_slices_without_retry(sessions, tmp_path, monkeypatch):
+    root = tmp_path / "source"
+    root.mkdir()
+    slices = [slice_for(f"file_{i}") for i in range(8)]
+    for item in slices:
+        (root / item.target_files[0]).write_text("def example():\n    return 1\n")
+
+    started = []
+    sibling_started, sibling_cancelled = asyncio.Event(), asyncio.Event()
+
+    async def script(system, task, turn, history):
+        if "slice" not in task:
+            return [plan(s.model_dump() for s in slices)]
+        started.append(task["slice"]["slice_id"])
+        if len(started) == 1:
+            await sibling_started.wait()
+            raise LLMError("Request rejected", status_code=401, api_response="API key expired.")
+        sibling_started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            sibling_cancelled.set()
+            raise
+
+    service = ScriptedLLM(script)
+    monkeypatch.setattr(persistence, "LLMService", lambda user_config: service)
+    monkeypatch.setattr(PersistentSandbox, "start", AsyncMock(side_effect=OSError("source index only")))
+    async with sessions() as db:
+        task = await db.get(tables.AgentTask, "task")
+        task.max_concurrency = 2
+        await db.commit()
+
+    loader = AsyncMock(return_value=(root, "a" * 64))
+    async with asyncio.timeout(10):
+        await persistence.run_v2_task_worker("task", sessions, workspace_loader=loader)
+    loader.assert_awaited_once()
+    assert len(started) == 2 and sibling_cancelled.is_set()
+    async with sessions() as db:
+        task = await db.get(tables.AgentTask, "task")
+        assert task.status == tables.AgentTaskStatus.FAILED
+        assert task.audit_plan["auto_retry_count"] == 0
+        assert "401" in task.error_message and "API key expired." in task.error_message
+        assert Counter(await db.scalars(select(tables.AuditSlice.status))) == {"failed": 1, "pending": 7}
+        events = (await db.scalars(select(tables.AgentEvent).order_by(tables.AgentEvent.sequence))).all()
+        assert events[-1].event_type == "error" and events[-1].payload["status"] == "failed"
+        assert events[-1].message == task.error_message
+        assert all(e.event_type != "task_complete" and "自动断点重试" not in e.message for e in events)
 
 
 async def test_notes_only_write_changed_rows_and_keep_duplicate_rules(sessions):

@@ -18,6 +18,7 @@ from typing import Literal
 from docker.errors import DockerException
 
 from app.services.llm import LLMService
+from app.services.llm.types import FatalLLMError
 from app.utils.async_utils import prepare_in_thread
 
 from ..blackboard import AuditBlackboard, AuditSlice, CustomTaintSpec, HardGateValidator, SastSignal
@@ -443,6 +444,8 @@ class AuditOrchestrator:
         iterations=50,
         resume_checkpoint: dict | None = None,
     ):
+        if self.gateway.fatal_error is not None:
+            raise self.gateway.fatal_error
         if self.budget_limited or self.cancel.is_set():
             return
         if resume_checkpoint:
@@ -646,7 +649,8 @@ class AuditOrchestrator:
             await save(checkpoint)
             state = checkpoint["state"]
             if (result.status in {"failed", "max_iterations"} and not attempt and self.config.max_auto_retries >= 1
-                    and not self.cancel.is_set() and not self.budget_limited and not state["in_flight_write"]
+                    and not self.cancel.is_set() and self.gateway.fatal_error is None
+                    and not self.budget_limited and not state["in_flight_write"]
                     and state.get("retryable", True) and is_recoverable_error(result.error or "")):
                 attempt = 1
                 await save({**checkpoint, "auto_retry_count": attempt})
@@ -654,6 +658,8 @@ class AuditOrchestrator:
                 result = await execute(checkpoint)
             node.status = result.status
             node.result_summary = result.error or result.final_text
+            if result.status == "failed" and self.gateway.fatal_error is not None:
+                raise self.gateway.fatal_error
             artifacts = result.submitted_artifacts
             required = {
                 "architect": "architecture_plan",
@@ -787,13 +793,19 @@ class AuditOrchestrator:
         async def bounded(first):
             async with self.slots:
                 for item in chain((first,), queue):
-                    if self.cancel.is_set() or self.budget_limited:
+                    if self.cancel.is_set() or self.budget_limited or self.gateway.fatal_error is not None:
                         return
                     await work(item)
 
-        async with asyncio.TaskGroup() as group:
-            for item in islice(queue, self.config.max_concurrency):
-                group.create_task(bounded(item))
+        try:
+            async with asyncio.TaskGroup() as group:
+                for item in islice(queue, self.config.max_concurrency):
+                    group.create_task(bounded(item))
+        except ExceptionGroup:
+            # TaskGroup has cancelled and joined the siblings. Report the first provider failure.
+            if self.gateway.fatal_error is not None:
+                raise self.gateway.fatal_error from None
+            raise
 
     async def _packet(self, items):
         """Keep large assignments accessible through the existing paginated artifact tool."""
@@ -1046,7 +1058,8 @@ class AuditOrchestrator:
                 raise
             except Exception as exc:
                 self.status, self.error = "failed", str(exc) or type(exc).__name__
-                await self._event("error", self.error)
+                if not (self.config.raise_on_error and isinstance(exc, FatalLLMError)):
+                    await self._event("error", self.error)
                 if self.config.raise_on_error:
                     raise
             finally:

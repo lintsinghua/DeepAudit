@@ -10,7 +10,7 @@ from app.services.llm.service import LLMService, _clean_api_key
 from app.services.llm.factory import LLMFactory, NATIVE_ONLY_PROVIDERS
 from app.services.llm.types import (
     DEFAULT_BASE_URLS, LLMMessage, LLMProvider, LLMRequest, custom_endpoints_enabled,
-    parse_custom_headers, trusted_model_endpoint,
+    llm_error_status, parse_custom_headers, sanitized_llm_detail, trusted_model_endpoint,
 )
 from pydantic import field_validator, BaseModel
 import json
@@ -399,6 +399,7 @@ async def test_llm_connection(
         },
     }
 
+    secrets = (request.apiKey,)
     try:
         try:
             provider = LLMService._parse_provider(request.provider)
@@ -423,6 +424,7 @@ async def test_llm_connection(
             if value is not None:
                 effective[field] = value
         config = LLMService({"llmConfig": effective}).config
+        secrets = (config.api_key, *config.custom_headers.values())
         model = config.model
         test_max_tokens = config.max_tokens
         adapter = LLMFactory._instantiate_adapter(config)
@@ -480,16 +482,18 @@ async def test_llm_connection(
 
     except Exception as e:
         elapsed_time = time.time() - start_time
-        error_msg = str(e)
+        error_msg = sanitized_llm_detail(str(e), *secrets)
         error_type = type(e).__name__
+        detail = sanitized_llm_detail(getattr(e, "api_response", None), *secrets)
+        status = llm_error_status(e)
 
         debug_info["elapsed_time_ms"] = round(elapsed_time * 1000, 2)
         debug_info["error_type"] = error_type
         debug_info["error_message"] = error_msg
 
         # 提取 LLMError 中的 api_response
-        if hasattr(e, 'api_response') and e.api_response:
-            debug_info["api_response"] = e.api_response
+        if detail:
+            debug_info["api_response"] = detail
         if hasattr(e, 'status_code') and e.status_code:
             debug_info["status_code"] = e.status_code
 
@@ -499,12 +503,18 @@ async def test_llm_connection(
         friendly_message = error_msg
 
         # 优先检查余额不足（因为某些 API 用 429 表示余额不足）
-        if any(keyword in error_msg for keyword in ["余额不足", "资源包", "充值", "quota", "insufficient", "balance", "402"]):
+        if status == 402 or (status is None and "402" in error_msg):
             friendly_message = "账户余额不足或配额已用尽，请充值后重试"
             debug_info["error_category"] = "insufficient_balance"
-        elif "401" in error_msg or "invalid_api_key" in error_msg.lower() or "incorrect api key" in error_msg.lower():
+        elif status == 401 or (status is None and "401" in error_msg):
             friendly_message = "API Key 无效或已过期，请检查后重试"
             debug_info["error_category"] = "auth_invalid_key"
+        elif status == 403 or (status is None and "403" in error_msg):
+            friendly_message = "无权访问该模型，请检查 API Key 权限"
+            debug_info["error_category"] = "permission_denied"
+        elif status == 429 or (status is None and "429" in error_msg):
+            friendly_message = "API 请求频率超限，请稍后重试"
+            debug_info["error_category"] = "rate_limit"
         elif "authentication" in error_msg.lower():
             friendly_message = "认证失败，请检查 API Key 是否正确"
             debug_info["error_category"] = "auth_failed"
@@ -523,6 +533,8 @@ async def test_llm_connection(
         else:
             debug_info["error_category"] = "unknown"
 
+        if detail and detail not in friendly_message:
+            friendly_message += f"（上游返回: {detail}）"
         return LLMTestResponse(
             success=False,
             message=friendly_message,
