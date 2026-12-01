@@ -4,6 +4,14 @@ from typing import Dict
 from app.core.config import settings
 
 
+def repository_token(provider: str, other_config: dict, *, is_superuser: bool) -> str | None:
+    if provider not in ("github", "gitlab", "gitea"):
+        return None
+    return other_config.get(f"{provider}Token") or (
+        getattr(settings, f"{provider.upper()}_TOKEN") if is_superuser else None
+    )
+
+
 def trusted_repository_origin(url: str, repo_type: str) -> str:
     """将 HTTP 仓库及其凭据限定到部署者为该平台指定的来源。"""
     configured = {

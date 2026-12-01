@@ -5,7 +5,7 @@
 
 import { uiLocale } from "@/i18n";
 import { useTranslation } from "react-i18next";
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Dialog,
@@ -119,37 +119,44 @@ export default function CreateTaskDialog({
 
   const { projects, loading, loadProjects } = useProjects();
   const selectedProject = projects.find((p) => p.id === selectedProjectId);
-  const zipState = useZipFile(selectedProject, projects);
+  const zipState = useZipFile(open ? selectedProject : undefined, branch);
+  const repoId = open && selectedProject && isRepositoryProject(selectedProject) ? selectedProject.id : undefined;
+  const defaultBranch = selectedProject?.default_branch || "main";
+  const branchRequest = useRef(0);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    setSelectedFiles(undefined);
+    setShowFileSelection(false);
+  }, [selectedProjectId, branch, open]);
+
+  useLayoutEffect(() => {
+    const request = ++branchRequest.current;
+    setBranches([]);
+    setBranch(defaultBranch);
+    setLoadingBranches(!!repoId);
     const loadBranches = async () => {
-      const project = projects.find((p) => p.id === selectedProjectId);
-      if (!project || !isRepositoryProject(project)) {
-        setBranches([]);
-        return;
-      }
-
-      setLoadingBranches(true);
+      if (!repoId) return;
       try {
-        const result = await api.getProjectBranches(project.id);
+        const result = await api.getProjectBranches(repoId);
+        if (request !== branchRequest.current) return;
         if (result.error) {
           toast.error(translate("audit:couldNotLoadBranches", { error: result.error }));
         }
-        setBranches(result.branches);
-        if (result.default_branch) {
-          setBranch(result.default_branch);
-        }
+        setBranches(result.branches.length ? result.branches : [defaultBranch]);
+        setBranch(result.default_branch || result.branches[0] || defaultBranch);
       } catch (error) {
+        if (request !== branchRequest.current) return;
         const msg = error instanceof Error ? error.message : translate("common:unknownError");
         toast.error(translate("audit:branchLoadError", { msg }));
-        setBranches([project.default_branch || "main"]);
+        setBranches([defaultBranch]);
       } finally {
-        setLoadingBranches(false);
+        if (request === branchRequest.current) setLoadingBranches(false);
       }
     };
 
-    loadBranches();
-  }, [selectedProjectId, projects]);
+    void loadBranches();
+    return () => { branchRequest.current++; };
+  }, [repoId, defaultBranch]);
 
   const filteredProjects = useMemo(() => {
     if (!searchTerm) return projects;
@@ -170,18 +177,6 @@ export default function CreateTaskDialog({
         ]);
         setRuleSets(rulesRes.items);
         setPromptTemplates(promptsRes.items);
-        const defaultRuleSet = rulesRes.items.find((r: AuditRuleSet) => r.is_default);
-        if (defaultRuleSet) {
-          setSelectedRuleSetId(defaultRuleSet.id);
-        } else if (rulesRes.items.length > 0) {
-          setSelectedRuleSetId(rulesRes.items[0].id);
-        }
-        const defaultPrompt = promptsRes.items.find((p: PromptTemplate) => p.is_default);
-        if (defaultPrompt) {
-          setSelectedPromptTemplateId(defaultPrompt.id);
-        } else if (promptsRes.items.length > 0) {
-          setSelectedPromptTemplateId(promptsRes.items[0].id);
-        }
       } catch (error) {
         console.error("Could not load rule sets and prompts:", error);
       }
@@ -204,13 +199,17 @@ export default function CreateTaskDialog({
       setTaskName("");
       setTaskDescription("");
       setTargetVulnerabilities("");
+    }
+  }, [open, preselectedProjectId, loadProjects]);
+
+  useEffect(() => {
+    if (open) {
       const defaultRuleSet = ruleSets.find(r => r.is_default);
       setSelectedRuleSetId(defaultRuleSet?.id || ruleSets[0]?.id || "");
       const defaultPrompt = promptTemplates.find(p => p.is_default);
       setSelectedPromptTemplateId(defaultPrompt?.id || promptTemplates[0]?.id || "");
-      zipState.reset();
     }
-  }, [open, preselectedProjectId, ruleSets, promptTemplates]);
+  }, [open, ruleSets, promptTemplates]);
 
   const excludePatternsRef = useRef(excludePatterns);
   useEffect(() => {
@@ -226,6 +225,7 @@ export default function CreateTaskDialog({
       toast.error(translate("audit:selectAProject"));
       return;
     }
+    if (!canStart || creating || uploading) return;
 
     try {
       setCreating(true);
@@ -233,8 +233,7 @@ export default function CreateTaskDialog({
 
       if (auditMode === "agent") {
         if (isZipProject(selectedProject) && !zipState.useStoredZip && zipState.zipFile) {
-          await api.uploadProjectZip(selectedProject.id, zipState.zipFile);
-          zipState.switchToStored();
+          await zipState.uploadSelectedFile();
         }
         const vulnerabilities = [
           ...new Set(
@@ -331,7 +330,7 @@ export default function CreateTaskDialog({
   };
 
   const canStart = useMemo(() => {
-    if (!selectedProject) return false;
+    if (!selectedProject || loadingBranches || zipState.loading) return false;
     if (isZipProject(selectedProject)) {
       return (
         (zipState.useStoredZip && zipState.storedZipInfo?.has_file) ||
@@ -339,7 +338,7 @@ export default function CreateTaskDialog({
       );
     }
     return !!selectedProject.repository_url && !!branch.trim();
-  }, [selectedProject, zipState, branch]);
+  }, [selectedProject, zipState, branch, loadingBranches]);
 
   return (
     <>
@@ -450,15 +449,14 @@ export default function CreateTaskDialog({
                   </div>
                 ) : (
                   <ZipUploadCard
+                    key={selectedProjectId}
                     zipState={zipState}
                     onUpload={async () => {
                       if (!zipState.zipFile || !selectedProject) return;
                       setUploading(true);
                       try {
-                        await api.uploadProjectZip(selectedProject.id, zipState.zipFile);
+                        await zipState.uploadSelectedFile();
                         toast.success(translate("audit:fileUploaded"));
-                        zipState.switchToStored();
-                        loadProjects();
                       } catch (error) {
                         const msg = error instanceof Error ? error.message : translate("common:uploadFailed");
                         toast.error(msg);
@@ -625,7 +623,7 @@ export default function CreateTaskDialog({
                       const isZip = isZipProject(selectedProject);
                       const hasStoredZip = zipState.storedZipInfo?.has_file;
                       const useStored = zipState.useStoredZip;
-                      const canSelectFiles = isRepo || (isZip && useStored && hasStoredZip);
+                      const canSelectFiles = (isRepo && !loadingBranches) || (isZip && useStored && hasStoredZip);
 
                       return (
                         <div className="flex items-center justify-between p-3 border border-dashed border-border rounded bg-muted/50">
@@ -682,7 +680,7 @@ export default function CreateTaskDialog({
             </Button>
             <Button
               onClick={handleStartScan}
-              disabled={!canStart || creating}
+              disabled={!canStart || creating || uploading}
               className="px-5 h-10 cyber-btn-primary font-mono font-bold uppercase"
             >
               {creating ? (
@@ -707,6 +705,7 @@ export default function CreateTaskDialog({
       </Dialog>
 
       <FileSelectionDialog
+        key={JSON.stringify([selectedProjectId, branch])}
         open={showFileSelection}
         onOpenChange={setShowFileSelection}
         projectId={selectedProjectId}

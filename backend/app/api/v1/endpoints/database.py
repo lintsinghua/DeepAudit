@@ -11,6 +11,7 @@ from sqlalchemy.orm import selectinload
 from pydantic import BaseModel
 import json
 from datetime import datetime, timezone
+from uuid import uuid4
 
 from app.api import deps
 from app.db.session import get_db
@@ -20,7 +21,7 @@ from app.models.project import Project, ProjectMember
 from app.models.audit import AuditTask, AuditIssue
 from app.models.analysis import InstantAnalysis
 from app.models.user_config import UserConfig
-from app.services.zip_storage import is_valid_project_id
+from app.services.zip_storage import is_valid_project_id, stage_project_zip_deletions, zip_id_aliases_existing_files
 
 router = APIRouter()
 
@@ -233,14 +234,20 @@ async def import_database(
         }
         
         # 1. 导入项目（跳过已存在的）
+        new_projects = []
+        remapped_ids = {}
         if "projects" in data:
             for p_data in data["projects"]:
-                if p_data.get("id") is not None and not is_valid_project_id(p_data["id"]):
+                original_id = p_data.get("id")
+                if original_id is not None and not is_valid_project_id(original_id):
                     raise HTTPException(status_code=400, detail="无效的项目 ID")
-                existing = await db.get(Project, p_data.get("id"))
+                project_id = remapped_ids.get(original_id, original_id)
+                existing = await db.get(Project, project_id) if project_id is not None else None
                 if not existing:
+                    if project_id and zip_id_aliases_existing_files(project_id):
+                        project_id = remapped_ids[original_id] = str(uuid4())
                     project = Project(
-                        id=p_data.get("id"),
+                        id=project_id,
                         name=p_data.get("name"),
                         description=p_data.get("description"),
                         source_type=p_data.get("source_type", "repository"),
@@ -252,6 +259,7 @@ async def import_database(
                         is_active=p_data.get("is_active", True) if "is_active" in p_data else (p_data.get("status") != "inactive" if "status" in p_data else True),
                     )
                     db.add(project)
+                    new_projects.append(project)
                     imported_count["projects"] += 1
         
         await db.flush()
@@ -262,13 +270,14 @@ async def import_database(
                 existing = await db.get(AuditTask, t_data.get("id"))
                 if not existing:
                     # 检查项目是否存在
-                    project = await db.get(Project, t_data.get("project_id"))
+                    original_id = t_data.get("project_id")
+                    project = await db.get(Project, remapped_ids.get(original_id, original_id))
                     if project and project.owner_id != current_user.id:
                         raise HTTPException(status_code=403, detail="无权向此项目导入任务")
                     if project:
                         task = AuditTask(
                             id=t_data.get("id"),
-                            project_id=t_data.get("project_id"),
+                            project_id=project.id,
                             created_by=current_user.id,
                             task_type=t_data.get("task_type"),
                             status=t_data.get("status", "pending"),
@@ -371,8 +380,10 @@ async def import_database(
             
             imported_count["config"] = 1
         
-        await db.commit()
-        
+        # The flushed inserts reserve these IDs. The backup contains no ZIP bytes.
+        with stage_project_zip_deletions(project.id for project in new_projects):
+            await db.commit()
+
         return {
             "message": "数据导入成功",
             "imported": imported_count
@@ -434,8 +445,10 @@ async def clear_database(
         projects_result = await db.execute(
             select(Project)
             .where(Project.owner_id == current_user.id)
+            .with_for_update()
         )
         projects = projects_result.scalars().all()
+        project_ids = [project.id for project in projects]
         for project in projects:
             await db.delete(project)
         deleted_count["projects"] = len(projects)
@@ -469,8 +482,10 @@ async def clear_database(
         for member in members:
             await db.delete(member)
         
-        await db.commit()
-        
+        await db.flush()
+        with stage_project_zip_deletions(project_ids):
+            await db.commit()
+
         return {
             "message": "数据已清空",
             "deleted": deleted_count

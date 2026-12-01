@@ -31,9 +31,11 @@ from app.models.agent_task import (
     VerificationTier,
 )
 from app.models.project import Project
+from app.models.user import User
 from app.models.user_config import UserConfig
 from app.services.llm import LLMService
 from app.services.llm.factory import LLMFactory
+from app.utils.repo_utils import repository_token
 
 from .agents.budget import AuditTokenBudget
 from .blackboard import models as board_models
@@ -903,7 +905,14 @@ async def run_v2_task_worker(
     bus = TaskEventBus(task_id, sink=sink, initial_sequence=last_sequence or 0)
     _task_buses[task_id] = bus
 
-    adapter = None
+    owned_adapter = None
+
+    def task_adapter(config):
+        nonlocal owned_adapter
+        if owned_adapter is None:
+            owned_adapter = LLMFactory.create_adapter(config, use_cache=False)
+        return owned_adapter
+
     try:
         async with session_factory() as db:
             task = await db.get(AgentTask, task_id)
@@ -918,6 +927,9 @@ async def run_v2_task_worker(
                 task.completed_at = datetime.now(timezone.utc)
                 await db.commit()
                 return
+            is_superuser = (await db.scalar(select(User.is_superuser).where(User.id == task.created_by))) is True
+            if project.owner_id != task.created_by and not is_superuser:
+                raise ValueError("无权审计此项目")
             task.status = AgentTaskStatus.RUNNING
             task.current_phase = "baseline"
             now = datetime.now(timezone.utc)
@@ -950,6 +962,8 @@ async def run_v2_task_worker(
 
         user_bundle = await _load_user_config_bundle(session_factory, task_meta["created_by"])
         other_cfg = user_bundle.get("otherConfig", {})
+        llm_service = LLMService(user_config=user_bundle)
+        llm_service.adapter_factory = task_adapter
 
         # The orchestrator serializes each state sync with its journal callback. Commit
         # both in one transaction, so a resumed tool result always has its board writes.
@@ -979,13 +993,11 @@ async def run_v2_task_worker(
                     raise asyncio.CancelledError
                 project_root = await workspace_loader(
                     project, task_id, branch_name=task_meta["branch_name"],
-                    github_token=other_cfg.get("githubToken") or os.environ.get("GITHUB_TOKEN"),
-                    gitlab_token=other_cfg.get("gitlabToken") or os.environ.get("GITLAB_TOKEN"),
-                    gitea_token=other_cfg.get("giteaToken") or os.environ.get("GITEA_TOKEN"),
+                    github_token=repository_token("github", other_cfg, is_superuser=is_superuser),
+                    gitlab_token=repository_token("gitlab", other_cfg, is_superuser=is_superuser),
+                    gitea_token=repository_token("gitea", other_cfg, is_superuser=is_superuser),
                     cancel_check=cancel_event.is_set,
                 )
-                llm_service = LLMService(user_config=user_bundle)
-                adapter = LLMFactory.create_adapter(llm_service.config)
                 timeouts = llm_service.get_agent_timeout_config()
                 pipeline_cfg = AuditPipelineConfig(
                     agent_timeout_seconds=timeouts["sub_agent_timeout"],
@@ -1020,13 +1032,6 @@ async def run_v2_task_worker(
                 await bus.publish(RuntimeEvent(task_id=task_id, agent_id="orchestrator", agent_role="orchestrator",
                     phase="reporting", event_type="warning", message="任务发生异常中断，正在从最近检查点自动断点重试 (1/1)..."))
                 resume_state = await load_resume_state(session_factory, task_id)
-            finally:
-                if adapter is not None:
-                    try:
-                        await adapter.close()
-                    except Exception:
-                        logger.warning("Could not close the v2 model adapter for task %s", task_id, exc_info=True)
-                    adapter = None
     except asyncio.CancelledError:
         async with session_factory() as db:
             task = await db.get(AgentTask, task_id)
@@ -1080,9 +1085,15 @@ async def run_v2_task_worker(
             )
         )
     finally:
-        cleanup_workspace(task_id)
-        _task_buses.pop(task_id, None)
-        _cancel_events.pop(task_id, None)
+        try:
+            if owned_adapter is not None:
+                await owned_adapter.close()
+        except Exception:
+            logger.warning("Could not close the v2 model adapter for task %s", task_id, exc_info=True)
+        finally:
+            cleanup_workspace(task_id)
+            _task_buses.pop(task_id, None)
+            _cancel_events.pop(task_id, None)
 
 
 def build_json_report(

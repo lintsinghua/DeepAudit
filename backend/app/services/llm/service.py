@@ -5,12 +5,14 @@ LLM服务 - 代码分析核心服务
 
 import json
 import os
+from collections.abc import Callable
 from contextlib import aclosing
 from dataclasses import asdict
 import re
 import logging
 from typing import Dict, Any, Optional, List
 
+from .base_adapter import BaseLLMAdapter
 from .types import LLMConfig, LLMProvider, LLMMessage, LLMRequest, LLMUsage, LLMError, DEFAULT_MODELS, DEFAULT_BASE_URLS, operator_endpoints
 from .factory import LLMFactory, NATIVE_ONLY_PROVIDERS
 from app.core.config import settings
@@ -48,6 +50,7 @@ class LLMService:
         """
         self._config: Optional[LLMConfig] = None
         self._user_config = user_config or {}
+        self.adapter_factory: Callable[[LLMConfig], BaseLLMAdapter] = LLMFactory.create_adapter
 
     def get_agent_timeout_config(self) -> Dict[str, int]:
         """
@@ -365,7 +368,7 @@ Please analyze the following code:
 {code_with_lines}"""
         
         try:
-            adapter = LLMFactory.create_adapter(self.config)
+            adapter = self.adapter_factory(self.config)
             
             # 使用用户配置的 temperature（如果未设置则使用 config 中的默认值）
             request = LLMRequest(
@@ -436,7 +439,7 @@ Please analyze the following code:
         """Complete one native chat turn, including any requested function calls."""
         request = self._chat_request(messages, temperature, max_tokens, tools, tool_choice,
                                      parallel_tool_calls, reasoning_effort, extra_body)
-        response = await LLMFactory.create_adapter(self.config).complete(request)
+        response = await self.adapter_factory(self.config).complete(request)
         result = {
             "content": response.content, "finish_reason": response.finish_reason,
             "usage": asdict(response.usage or LLMUsage(0, 0, 0)),
@@ -480,7 +483,7 @@ Please analyze the following code:
             max_tokens=actual_max_tokens,
         )
 
-        adapter = LLMFactory.create_adapter(self.config)
+        adapter = self.adapter_factory(self.config)
         response = await adapter.complete(request)
 
         return {
@@ -505,7 +508,7 @@ Please analyze the following code:
     ):
         request = self._chat_request(messages, temperature, max_tokens, tools, tool_choice,
                                      parallel_tool_calls, reasoning_effort, extra_body)
-        adapter = LLMFactory.create_adapter(self.config)
+        adapter = self.adapter_factory(self.config)
         if self.config.provider in NATIVE_ONLY_PROVIDERS:
             response = await adapter.complete(request)
             content = response.content or ""
@@ -897,7 +900,7 @@ Please analyze the following code:
 {code_with_lines}"""
         
         try:
-            adapter = LLMFactory.create_adapter(self.config)
+            adapter = self.adapter_factory(self.config)
 
             # 使用用户配置的 temperature 和 max_tokens
             request = LLMRequest(

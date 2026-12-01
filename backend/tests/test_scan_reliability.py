@@ -156,7 +156,7 @@ async def test_supervisor_times_out_worker_and_waits_for_cleanup(monkeypatch):
     assert task_row.status == "failed"
 
 
-async def test_explicit_branch_never_scans_default_after_an_error(monkeypatch):
+async def test_explicit_branch_never_scans_default_after_an_error(monkeypatch, public_git_dns):
     task = AuditTask(id="t", project_id="p", status="pending", branch_name="release",
                      scan_config='{"branch_name":"release"}')
     project = SimpleNamespace(source_type="repository", repository_type="github",

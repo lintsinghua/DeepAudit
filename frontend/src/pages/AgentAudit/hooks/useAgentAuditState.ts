@@ -1,4 +1,6 @@
 import i18n from "@/i18n";
+import { isAxiosError } from "axios";
+import { SessionExpiredError } from "@/shared/api/serverClient";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   getAgentBlackboard, getAgentEvents, getAgentFindings, getAgentSignals, getAgentSlices,
@@ -151,6 +153,10 @@ function useTrace(taskId: string, mode: TraceMode, onChanges: (types: Set<string
       } catch (err) {
         if (controller.signal.aborted) return;
         setError(err instanceof Error ? err.message : i18n.t("agent:couldNotLoadExecutionTrace"));
+        if (err instanceof SessionExpiredError || (isAxiosError(err) && err.response?.status === 401)) {
+          setConnection("error");
+          return;
+        }
       }
       if (controller.signal.aborted) return;
       clearTimeout(renderTimer);

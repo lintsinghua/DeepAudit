@@ -71,6 +71,8 @@ export function SystemConfig() {
   const [metadata, setMetadata] = useState<Pick<UserConfigResponse, "hasEnvApiKey" | "envProvider" | "allowCustomEndpoints">>({});
   const [envEndpoint, setEnvEndpoint] = useState("");
   const [loading, setLoading] = useState(true);
+  const [configLoadError, setConfigLoadError] = useState(false);
+  const configRequest = useRef(0);
   const [saving, setSaving] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
   const [testingLLM, setTestingLLM] = useState(false);
@@ -96,19 +98,35 @@ export function SystemConfig() {
     setLlmTestResult(null);
   }
 
+  async function loadConfig() {
+    const request = ++configRequest.current;
+    setLoading(true);
+    try {
+      const data = await api.getUserConfig();
+      if (request !== configRequest.current) return false;
+      drafts.current.clear();
+      displayConfig(data);
+      setConfigLoadError(false);
+      return true;
+    } catch {
+      if (request === configRequest.current) setConfigLoadError(true);
+      return false;
+    } finally {
+      if (request === configRequest.current) setLoading(false);
+    }
+  }
+
   useEffect(() => {
     let active = true;
     api.getLLMProviders().then(({ providers }) => {
       if (active && providers.length) setProviders(providers);
     }).catch(() => { /* Keep the offline catalog. */ });
-    api.getUserConfig().then(data => {
-      if (active) displayConfig(data);
-    }).catch(() => { /* Keep local defaults when offline. */ }).finally(() => { if (active) setLoading(false); });
+    void loadConfig();
     api.getDefaultConfig().then(data => {
       if (active) setEnvEndpoint(endpoint(data?.llmConfig?.llmBaseUrl));
     }).catch(() => { /* Only known provider endpoints can use the server key. */ });
     loadSSHKey();
-    return () => { active = false; };
+    return () => { active = false; configRequest.current++; };
   }, []);
 
   // SSH Key functions
@@ -217,6 +235,7 @@ export function SystemConfig() {
   const invalidHeaders = !headersValid(llm.llmCustomHeaders);
 
   const saveConfig = async () => {
+    if (loading || configLoadError || saving) return;
     if (dirtyLlm && (invalidHeaders || requiresUrl)) {
       toast.error(translate(invalidHeaders ? "system:invalidHeaders" : "system:baseUrlRequired"));
       return;
@@ -237,13 +256,13 @@ export function SystemConfig() {
   };
 
   const resetConfig = async () => {
+    if (loading || configLoadError || saving) return;
     if (!window.confirm(translate("system:restoreDefaultSettings"))) return;
     setSaving(true);
     try {
       await api.deleteUserConfig();
       drafts.current.clear();
-      displayConfig(await api.getUserConfig());
-      toast.success(translate("system:defaultSettingsRestored"));
+      if (await loadConfig()) toast.success(translate("system:defaultSettingsRestored"));
     } catch (error) {
       toast.error(translate("system:resetFailed", { value1: error instanceof Error ? error.message : translate("common:unknownError") }));
     } finally {
@@ -294,29 +313,37 @@ export function SystemConfig() {
   return (
     <fieldset disabled={loading || saving || testingLLM} aria-busy={loading || saving} className="space-y-6 min-w-0">
       {/* Status Bar */}
-      <div className={`cyber-card p-4 ${isConfigured ? 'border-emerald-500/30' : 'border-amber-500/30'}`}>
+      <div className={`cyber-card p-4 ${configLoadError ? 'border-destructive/50' : isConfigured ? 'border-emerald-500/30' : 'border-amber-500/30'}`}>
         <div className="flex items-center justify-between flex-wrap gap-4">
-          <div className="flex items-center gap-4">
-            <Info className="h-5 w-5 text-sky-400" />
-            <span className="font-mono text-sm">
-              {isConfigured ? (
-                <span className="text-emerald-400 flex items-center gap-2">
-                  <CheckCircle2 className="h-4 w-4" /> {serverKey ? translate("system:envConfigured") : translate("system:providerConfigured", { provider: translate(`system:provider_${llm.llmProvider}`, { defaultValue: currentProvider?.name ?? llm.llmProvider }) })}
-                </span>
-              ) : (
-                <span className="text-amber-400 flex items-center gap-2">
-                  <AlertCircle className="h-4 w-4" /> {translate(requiresUrl ? "system:baseUrlRequired" : "system:configureAnLlmApiKey")}
-                </span>
-              )}
-            </span>
-          </div>
+          {configLoadError ? (
+            <div role="alert" className="flex items-center gap-3 text-sm">
+              <AlertCircle className="h-5 w-5 shrink-0 text-destructive" />
+              <span>{translate("system:configLoadFailed")}</span>
+              <Button onClick={loadConfig} size="sm" variant="outline">{translate("common:retry")}</Button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-4">
+              <Info className="h-5 w-5 text-sky-400" />
+              <span className="font-mono text-sm">
+                {isConfigured ? (
+                  <span className="text-emerald-400 flex items-center gap-2">
+                    <CheckCircle2 className="h-4 w-4" /> {serverKey ? translate("system:envConfigured") : translate("system:providerConfigured", { provider: translate(`system:provider_${llm.llmProvider}`, { defaultValue: currentProvider?.name ?? llm.llmProvider }) })}
+                  </span>
+                ) : (
+                  <span className="text-amber-400 flex items-center gap-2">
+                    <AlertCircle className="h-4 w-4" /> {translate(requiresUrl ? "system:baseUrlRequired" : "system:configureAnLlmApiKey")}
+                  </span>
+                )}
+              </span>
+            </div>
+          )}
           <div className="flex gap-2">
-            {hasChanges && (
-              <Button onClick={saveConfig} size="sm" className="cyber-btn-primary h-8">
+            {(hasChanges || configLoadError) && (
+              <Button onClick={saveConfig} disabled={configLoadError} size="sm" className="cyber-btn-primary h-8">
                 <Save className="w-3 h-3 mr-2" /> {translate("common:save")}
               </Button>
             )}
-            <Button onClick={resetConfig} variant="outline" size="sm" className="cyber-btn-ghost h-8">
+            <Button onClick={resetConfig} disabled={configLoadError} variant="outline" size="sm" className="cyber-btn-ghost h-8">
               <RotateCcw className="w-3 h-3 mr-2" /> {translate("common:reset")}
             </Button>
           </div>
@@ -975,7 +1002,7 @@ export function SystemConfig() {
       {/* Floating Save Button */}
       {hasChanges && (
         <div className="fixed bottom-6 right-6 cyber-card p-4 z-50">
-          <Button onClick={saveConfig} className="cyber-btn-primary h-12">
+          <Button onClick={saveConfig} disabled={configLoadError} className="cyber-btn-primary h-12">
             <Save className="w-4 h-4 mr-2" /> {translate("system:saveAllChanges")}
           </Button>
         </div>

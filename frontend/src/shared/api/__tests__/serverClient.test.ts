@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // Use vi.hoisted for variables referenced inside vi.mock factories
 const interceptorState = vi.hoisted(() => ({
@@ -30,10 +30,6 @@ const storageMock = {
 	},
 	key: (index: number) => Object.keys(store)[index] ?? null,
 };
-
-// Mock localStorage and sessionStorage before any imports
-vi.stubGlobal("localStorage", storageMock);
-vi.stubGlobal("sessionStorage", storageMock);
 
 // Mock axios - interceptorState is hoisted so accessible here
 vi.mock("axios", () => {
@@ -74,13 +70,16 @@ vi.mock("axios", () => {
 	};
 });
 
-import { apiClient } from "../serverClient";
+import { apiClient, safeReturnTo } from "../serverClient";
 
 describe("serverClient", () => {
 	beforeEach(() => {
+		vi.stubGlobal("localStorage", storageMock);
+		vi.stubGlobal("sessionStorage", storageMock);
 		vi.clearAllMocks();
 		storageMock.clear();
 	});
+	afterEach(() => vi.unstubAllGlobals());
 
 	it("should create an axios instance with correct config", () => {
 		expect(apiClient).toBeDefined();
@@ -134,12 +133,8 @@ describe("serverClient", () => {
 	it("should clear tokens and redirect to /login on 401 response", async () => {
 		storageMock.setItem("access_token", "expired-token");
 
-		const mockLocation = { href: "" };
-		Object.defineProperty(window, "location", {
-			value: mockLocation,
-			writable: true,
-			configurable: true,
-		});
+		const location = { pathname: "/audit/list", search: "?status=active&page=2", href: "" };
+		vi.stubGlobal("location", location);
 
 		const interceptor = interceptorState.response[0];
 		expect(interceptor).toBeDefined();
@@ -149,7 +144,19 @@ describe("serverClient", () => {
 			expect.objectContaining({ response: { status: 401 } }),
 		);
 
-		expect(window.location.href).toBe("/login");
+		expect(storageMock.getItem("access_token")).toBeNull();
+		expect(location.href).toBe("/login?returnTo=%2Faudit%2Flist%3Fstatus%3Dactive%26page%3D2");
+		location.pathname = "/login";
+		location.href = "/login?returnTo=%2Fprojects";
+		await expect(interceptor.rejected(error401)).rejects.toBe(error401);
+		expect(location.href).toBe("/login?returnTo=%2Fprojects");
+	});
+
+	it("honors internal return paths and rejects external or login destinations", () => {
+		expect(safeReturnTo("/tasks/42?q=code%20audit#findings")).toBe("/tasks/42?q=code%20audit#findings");
+		for (const path of ["https://example.org", "//example.org", "/\\example.org", "/a/..//example.org", "/%2Fexample.org", "/LOGIN/?returnTo=/"]) {
+			expect(safeReturnTo(path)).toBeUndefined();
+		}
 	});
 
 	it("should not clear tokens on non-401 error", async () => {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { apiClient } from "@/shared/api/serverClient";
+import { apiClient, AUTH_EXPIRED_EVENT, SessionExpiredError } from "@/shared/api/serverClient";
 import { getAgentBlackboard, getAgentFindings, getAgentSignals, getAgentSlices, getAgentTree, streamAgentEvents, updateAgentFinding } from "@/shared/api/agentTasks";
 
 afterEach(() => {
@@ -9,6 +9,18 @@ afterEach(() => {
 });
 
 describe("workbench transport", () => {
+  it("expires the session and signals a terminal error when the stream returns 401", async () => {
+    window.history.replaceState(null, "", "/login");
+    sessionStorage.setItem("access_token", "expired");
+    const expired = vi.fn();
+    window.addEventListener(AUTH_EXPIRED_EVENT, expired, { once: true });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 401 }));
+    await expect(streamAgentEvents("task").next()).rejects.toBeInstanceOf(SessionExpiredError);
+    expect(expired).toHaveBeenCalledOnce();
+    expect(sessionStorage.getItem("access_token")).toBeNull();
+    window.history.replaceState(null, "", "/");
+  });
+
   it("uses the pinned v2 read routes and filter names", async () => {
     const get = vi.spyOn(apiClient, "get").mockResolvedValue({ data: [] });
     const filters = { verification_tier: "tier_c_static", critic_verdict: "accepted", include_rejected: true };

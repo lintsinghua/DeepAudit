@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import { api } from "@/shared/api/database";
+import { apiClient } from "@/shared/api/serverClient";
 import * as ssh from "@/shared/api/sshKeys";
 import { SystemConfig } from "../SystemConfig";
 import { fallbackProviders } from "../providerCatalog";
@@ -39,6 +40,35 @@ async function choose(label: string, name: RegExp) {
   const option = await screen.findByRole("option", { name });
   fireEvent.click(option);
 }
+
+it("returns null only for a missing configuration and propagates server and network failures", async () => {
+  vi.mocked(api.getUserConfig).mockRestore();
+  const get = vi.spyOn(apiClient, "get").mockRejectedValueOnce({ isAxiosError: true, response: { status: 404 } });
+  await expect(api.getUserConfig()).resolves.toBeNull();
+  for (const error of [{ isAxiosError: true, response: { status: 503 } }, new Error("offline")]) {
+    get.mockRejectedValueOnce(error);
+    await expect(api.getUserConfig()).rejects.toBe(error);
+  }
+});
+
+it("blocks both save controls after a failed load and restores the saved settings on retry", async () => {
+  vi.mocked(api.getUserConfig).mockRejectedValueOnce(new Error("offline"));
+  const user = userEvent.setup();
+  render(<SystemConfig />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not load your saved settings");
+  fireEvent.change(screen.getByLabelText("Model name (optional)"), { target: { value: "unsaved" } });
+  for (const button of screen.getAllByRole("button", { name: /^Save/i })) {
+    expect(button).toBeDisabled();
+    await user.click(button);
+  }
+  expect(api.updateUserConfig).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Retry" }));
+  await screen.findByText("LLM Configured (Server Env)");
+  expect(screen.getByLabelText("Model name (optional)")).toHaveValue("openrouter/auto");
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.change(screen.getByLabelText("Model name (optional)"), { target: { value: "new-model" } });
+  expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+});
 
 it("tests OpenRouter with the environment key and consumes a server-supplied catalog", async () => {
   expect(new Set(fallbackProviders.map(provider => provider.id)).size).toBe(20);

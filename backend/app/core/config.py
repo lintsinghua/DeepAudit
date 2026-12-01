@@ -95,6 +95,10 @@ class Settings(BaseSettings):
     DOUBAO_API_KEY: Optional[str] = None
     OLLAMA_BASE_URL: Optional[str] = "http://localhost:11434/v1"
     
+    # 允许访问的内部 Git 主机名、通配符或 CIDR，以逗号分隔
+    GIT_ALLOWED_HOSTS: str = ""
+    SSH_ALLOWED_HOSTS: str = ""
+
     # GitHub配置
     GITHUB_TOKEN: Optional[str] = None
     

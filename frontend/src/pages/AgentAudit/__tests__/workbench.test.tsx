@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { matchRoutes, MemoryRouter, Route, Routes } from "react-router-dom";
 import routes from "@/app/routes";
 import * as api from "@/shared/api/agentTasks";
+import { SessionExpiredError } from "@/shared/api/serverClient";
 import { finding, task, treeNodes } from "./fixtures";
 import AgentAuditPage from "../index";
 import { useAgentAuditState } from "../hooks/useAgentAuditState";
@@ -383,6 +384,15 @@ describe("workbench route", () => {
     expect(screen.getByRole("button", { name: "自动滚动" })).toHaveAttribute("aria-pressed", "false");
     await userEvent.click(screen.getByRole("button", { name: "按严重度查看漏洞与证据链" }));
     expect(screen.getByText("校验缺失")).toBeVisible();
+  });
+
+  it("stops reconnecting after the live stream expires", async () => {
+    vi.mocked(api.getAgentTask).mockResolvedValue(task({ status: "running" }));
+    vi.mocked(api.streamAgentEvents).mockImplementation(async function* () { throw new SessionExpiredError("expired"); });
+    const { result } = renderHook(() => useAgentAuditState("task"));
+    await waitFor(() => expect(result.current.trace.connection).toBe("error"));
+    expect(result.current.trace.error).toBe("expired");
+    expect(api.streamAgentEvents).toHaveBeenCalledOnce();
   });
 
   it("recovers missing sequences from history, resumes at the cursor, and applies the final snapshot", async () => {

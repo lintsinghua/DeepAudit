@@ -161,6 +161,7 @@ export default {
   "points": "分",
   "preview": "预览",
   "previewTruncatedDownloadTheReportToSeeTheFull": "已截断显示，完整内容请下载查看",
+  "printOrSavePdf": "打印 / 保存为 PDF",
   "projectZip": "项目 ZIP",
   "promptCacheHitRate": "Prompt 缓存命中率",
   "fileByFileModeNotice": "提示：逐文件扫描适合少量文件与小型代码审查，不适合大型仓库全量扫描；由于缺少跨文件追踪与独立验证，准确率不如 Agent 审计模式。",

@@ -7,7 +7,8 @@ import json
 import os
 import shutil
 import tempfile
-from contextlib import contextmanager
+from collections.abc import Iterable
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Optional
 from datetime import datetime, timezone
@@ -41,6 +42,31 @@ def get_project_zip_meta_path(project_id: str) -> Path:
     return get_project_zip_path(project_id).with_suffix(".meta")
 
 
+def _read_metadata(path: Path) -> Optional[dict]:
+    if path.is_symlink() or not path.is_file():
+        return None
+    try:
+        with path.open(encoding="utf-8") as f:
+            data = json.load(f)
+    except (FileNotFoundError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def zip_id_aliases_existing_files(project_id: str) -> bool:
+    """On case-insensitive filesystems two distinct DB IDs can name the same file."""
+    archive = get_project_zip_path(project_id)
+    sidecar = get_project_zip_meta_path(project_id)
+    meta = _read_metadata(sidecar)
+    if meta and meta.get("project_id") == project_id:
+        return False
+    paths = [p for p in (archive, sidecar) if os.path.lexists(p)]
+    if not paths:
+        return False
+    names = set(os.listdir(archive.parent))
+    return any(path.name not in names for path in paths)
+
+
 @contextmanager
 def _atomic_file(path: Path, mode: str):
     # 替换目录项，避免写入旧文件或符号链接的目标。
@@ -53,7 +79,8 @@ def _atomic_file(path: Path, mode: str):
         Path(tmp.name).unlink(missing_ok=True)
 
 
-async def save_project_zip(project_id: str, file_path: str, original_filename: str) -> dict:
+async def save_project_zip(project_id: str, file_path: str, original_filename: str,
+                           owner_id: Optional[str] = None) -> dict:
     """
     保存项目ZIP文件
     
@@ -67,6 +94,8 @@ async def save_project_zip(project_id: str, file_path: str, original_filename: s
     """
     target_path = get_project_zip_path(project_id)
     meta_path = get_project_zip_meta_path(project_id)
+    if zip_id_aliases_existing_files(project_id):
+        raise ValueError("此项目 ID 与已有 ZIP 文件冲突")
     
     # 复制文件到存储目录
     with open(file_path, "rb") as source, _atomic_file(target_path, "wb") as dest:
@@ -78,7 +107,8 @@ async def save_project_zip(project_id: str, file_path: str, original_filename: s
         "original_filename": original_filename,
         "file_size": file_size,
         "uploaded_at": datetime.now(timezone.utc).isoformat(),
-        "project_id": project_id
+        "project_id": project_id,
+        "owner_id": owner_id,
     }
     
     with _atomic_file(meta_path, "w") as f:
@@ -89,27 +119,29 @@ async def save_project_zip(project_id: str, file_path: str, original_filename: s
     return meta
 
 
-async def load_project_zip(project_id: str) -> Optional[str]:
-    """
-    加载项目ZIP文件路径
-    
-    Args:
-        project_id: 项目ID
-        
-    Returns:
-        ZIP文件路径，如果不存在返回None
-    """
-    if not is_valid_project_id(project_id):
+async def load_project_zip(project_id: str, owner_id: Optional[str] = None) -> Optional[str]:
+    """Only open attachments for the owner of an authorized project row."""
+    if not owner_id or await get_project_zip_meta(project_id, owner_id) is None:
         return None
-    zip_path = get_project_zip_path(project_id)
-    
-    if not zip_path.is_symlink() and zip_path.is_file():
-        return str(zip_path)
-    
-    return None
+    return str(get_project_zip_path(project_id))
 
 
-async def get_project_zip_meta(project_id: str) -> Optional[dict]:
+@asynccontextmanager
+async def open_project_zip(project_id: str, owner_id: str):
+    """Keep the verified inode open if a project is deleted and its ID reused."""
+    if not owner_id or not is_valid_project_id(project_id):
+        raise FileNotFoundError("项目没有已存储的 ZIP 文件")
+    path = get_project_zip_path(project_id)
+    if path.is_symlink() or not path.is_file():
+        raise FileNotFoundError("项目没有已存储的 ZIP 文件")
+    with path.open("rb") as archive:
+        if (await get_project_zip_meta(project_id, owner_id) is None or
+                not os.path.samestat(os.fstat(archive.fileno()), path.stat(follow_symlinks=False))):
+            raise FileNotFoundError("项目没有已存储的 ZIP 文件")
+        yield archive
+
+
+async def get_project_zip_meta(project_id: str, owner_id: Optional[str] = None) -> Optional[dict]:
     """
     获取项目ZIP文件元数据
     
@@ -121,13 +153,41 @@ async def get_project_zip_meta(project_id: str) -> Optional[dict]:
     """
     if not is_valid_project_id(project_id):
         return None
+    archive = get_project_zip_path(project_id)
     meta_path = get_project_zip_meta_path(project_id)
     
-    if meta_path.is_symlink() or not meta_path.is_file():
+    if archive.is_symlink() or not archive.is_file():
         return None
-    
-    with open(meta_path, 'r') as f:
-        return json.load(f)
+    meta = _read_metadata(meta_path)
+    if not meta or meta.get("project_id") != project_id:
+        return None
+    if "owner_id" in meta:
+        return meta if meta["owner_id"] == owner_id else None
+    # Old sidecars predate owner_id. Callers must supply the owner from the DB row.
+    return meta if owner_id else None
+
+
+@contextmanager
+def stage_project_zip_deletions(project_ids: Iterable[str]):
+    """Unlink attachments from their IDs under the DB row lock and restore on rollback."""
+    with ExitStack() as cleanup, ExitStack() as rollback:
+        staging = None
+        for project_id in project_ids:
+            if not is_valid_project_id(project_id) or zip_id_aliases_existing_files(project_id):
+                continue
+            for path in (get_project_zip_meta_path(project_id), get_project_zip_path(project_id)):
+                if not path.is_symlink():
+                    if not path.exists():
+                        continue
+                    if not path.is_file():
+                        raise ValueError("无效的项目 ZIP 存储路径")
+                if staging is None:
+                    staging = Path(cleanup.enter_context(tempfile.TemporaryDirectory(dir=path.parent)))
+                backup = staging / path.name
+                path.replace(backup)
+                rollback.callback(backup.replace, path)
+        yield
+        rollback.pop_all()
 
 
 async def delete_project_zip(project_id: str) -> bool:
@@ -140,25 +200,25 @@ async def delete_project_zip(project_id: str) -> bool:
     Returns:
         是否成功删除
     """
-    if not is_valid_project_id(project_id):
+    if not is_valid_project_id(project_id) or zip_id_aliases_existing_files(project_id):
         return False
     zip_path = get_project_zip_path(project_id)
     meta_path = get_project_zip_meta_path(project_id)
     
     deleted = False
     
-    if zip_path.exists():
+    if zip_path.is_symlink() or zip_path.exists():
         os.remove(zip_path)
         deleted = True
         print(f"✓ 已删除ZIP文件: {project_id}")
     
-    if meta_path.exists():
+    if meta_path.is_symlink() or meta_path.exists():
         os.remove(meta_path)
     
     return deleted
 
 
-async def has_project_zip(project_id: str) -> bool:
+async def has_project_zip(project_id: str, owner_id: Optional[str] = None) -> bool:
     """
     检查项目是否有ZIP文件
     
@@ -168,4 +228,4 @@ async def has_project_zip(project_id: str) -> bool:
     Returns:
         是否存在ZIP文件
     """
-    return await load_project_zip(project_id) is not None
+    return await load_project_zip(project_id, owner_id) is not None

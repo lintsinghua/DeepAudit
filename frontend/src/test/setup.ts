@@ -9,6 +9,9 @@ if (typeof Element !== "undefined") {
   if (!Element.prototype.releasePointerCapture) Element.prototype.releasePointerCapture = () => {};
   if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = () => {};
 }
+if (typeof ResizeObserver === "undefined") {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+}
 
 // Use the simulated browser's storage even on Node versions that expose their own.
 vi.stubGlobal("localStorage", jsdom.window.localStorage);

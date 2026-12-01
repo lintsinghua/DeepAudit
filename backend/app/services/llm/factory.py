@@ -33,8 +33,10 @@ class LLMFactory:
     _adapters: Dict[str, BaseLLMAdapter] = {}
 
     @classmethod
-    def create_adapter(cls, config: LLMConfig) -> BaseLLMAdapter:
+    def create_adapter(cls, config: LLMConfig, *, use_cache: bool = True) -> BaseLLMAdapter:
         """创建LLM适配器实例"""
+        if not use_cache:
+            return cls._instantiate_adapter(config)
         cache_key = cls._get_cache_key(config)
 
         # 从缓存中获取
