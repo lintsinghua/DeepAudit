@@ -8,7 +8,7 @@ import { useTranslation } from "react-i18next";
 import { useState, FormEvent, useEffect } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { useAuth } from "@/shared/context/AuthContext";
-import { apiClient } from "@/shared/api/serverClient";
+import { apiClient, safeReturnTo } from "@/shared/api/serverClient";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -28,7 +28,10 @@ export default function Login() {
   const location = useLocation();
   const { login, isAuthenticated } = useAuth();
 
-  const from = location.state?.from?.pathname || "/";
+  const previous = location.state?.from;
+  const from = safeReturnTo(new URLSearchParams(location.search).get("returnTo"))
+    ?? safeReturnTo(previous && previous.pathname + (previous.search || "") + (previous.hash || ""))
+    ?? "/";
 
   useEffect(() => {
     const controller = new AbortController();
@@ -69,14 +72,19 @@ export default function Login() {
         localStorage.removeItem("remembered_email");
       }
 
-      await login(response.data.access_token, rememberMe);
+      try {
+        await login(response.data.access_token, rememberMe);
+      } catch {
+        toast.error(translate("auth:couldNotLoadAccount"));
+        return;
+      }
       toast.success(translate("auth:signedIn"));
     } catch (error: any) {
       const detail = error.response?.data?.detail;
       if (Array.isArray(detail)) {
         const messages = detail.map((err: any) => err.msg || err.message || JSON.stringify(err)).join('; ');
         toast.error(messages || translate("auth:signInFailed"));
-      } else if (typeof detail === 'object') {
+      } else if (detail && typeof detail === 'object') {
         toast.error(detail.msg || detail.message || JSON.stringify(detail));
       } else {
         toast.error(detail || translate("auth:signInFailedCheckYourEmailAndPassword"));

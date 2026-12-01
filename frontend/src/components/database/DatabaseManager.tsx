@@ -159,7 +159,7 @@ export function DatabaseManager() {
   };
 
   const handleClear = async () => {
-    if (!window.confirm(translate("system:permanentlyClearAllDataThisDeletesAllProjectsTasks"))) {
+    if (!window.confirm(translate("system:clearDatabaseConfirmation"))) {
       return;
     }
     if (!window.confirm(translate("system:confirmPermanentDeletionOfAllData"))) {
@@ -375,7 +375,7 @@ export function DatabaseManager() {
                 <Download className="h-4 w-4 text-sky-400" />
                 {translate("system:exportData")}
               </h4>
-              <p className="text-xs text-muted-foreground">{translate("system:exportDataToJsonForBackupOrMigration")}</p>
+              <p className="text-xs text-muted-foreground">{translate("system:databaseBackupScope")}</p>
               <Button
                 onClick={handleExport}
                 disabled={loading}

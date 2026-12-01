@@ -40,18 +40,7 @@ import type { CodeAnalysisResult, InstantAnalysis as InstantAnalysisType } from 
 import { toast } from "sonner";
 import InstantExportDialog from "@/components/reports/InstantExportDialog";
 import { getPromptTemplates, type PromptTemplate } from "@/shared/api/prompts";
-
-// AI explanation parser
-function parseAIExplanation(aiExplanation: string) {
-  try {
-    const parsed = JSON.parse(aiExplanation);
-    if (parsed.xai) return parsed.xai;
-    if (parsed.what || parsed.why || parsed.how) return parsed;
-    return null;
-  } catch (error) {
-    return null;
-  }
-}
+import { parseAiExplain } from "@/shared/utils/parseAiExplain";
 
 export default function InstantAnalysis() {
   const { t: translate } = useTranslation();
@@ -419,9 +408,9 @@ public class Example {
         )}
 
         {issue.ai_explanation && (() => {
-          const parsedExplanation = parseAIExplanation(issue.ai_explanation);
+          const parsedExplanation = parseAiExplain(issue.ai_explanation);
 
-          if (parsedExplanation) {
+          if (typeof parsedExplanation !== "string") {
             return (
               <div className="bg-violet-500/10 border border-violet-500/30 p-3 rounded">
                 <div className="flex items-center mb-2 border-b border-violet-500/20 pb-1">
@@ -472,7 +461,7 @@ public class Example {
                   <Zap className="w-4 h-4 text-violet-600 dark:text-violet-400 mr-2" />
                   <span className="font-bold text-violet-700 dark:text-violet-300 text-sm uppercase">{translate("audit:aiExplanation")}</span>
                 </div>
-                <p className="text-foreground text-xs leading-relaxed font-mono">{issue.ai_explanation}</p>
+                <p className="text-foreground text-xs leading-relaxed font-mono">{parsedExplanation}</p>
               </div>
             );
           }

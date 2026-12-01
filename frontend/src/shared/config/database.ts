@@ -6,7 +6,7 @@ export const api = newApi;
 
 // Feature flags / Mode flags
 // 在 refactor/backend 分支中，所有数据操作都通过后端 API
-export const dbMode = 'api';  // 'api' 表示使用后端 API，不再使用本地 IndexedDB 或 Supabase
+export const dbMode: 'api' | 'local' | 'supabase' | 'demo' = 'api';  // 'api' 表示使用后端 API，不再使用本地 IndexedDB 或 Supabase
 export const isDemoMode = false;
 export const isLocalMode = false;
 

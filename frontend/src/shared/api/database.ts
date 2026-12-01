@@ -1,4 +1,5 @@
 import type { LLMProvider, UserConfigResponse, UserConfigUpdate } from "./llmConfig";
+import { isAxiosError } from "axios";
 import i18n from "@/i18n";
 import { apiClient } from "./serverClient";
 import type {
@@ -309,8 +310,9 @@ export const api = {
     try {
       const res = await apiClient.get('/config/me');
       return res.data;
-    } catch {
-      return null;
+    } catch (error) {
+      if (isAxiosError(error) && error.response?.status === 404) return null;
+      throw error;
     }
   },
 

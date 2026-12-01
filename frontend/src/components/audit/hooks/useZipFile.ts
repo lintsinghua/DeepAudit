@@ -1,40 +1,39 @@
 import i18n from "@/i18n";
-import { useState, useEffect, useCallback } from "react";
+import { useState, useLayoutEffect, useCallback, useRef } from "react";
+import { api } from "@/shared/config/database";
 import type { Project } from "@/shared/types";
 import { getZipFileInfo, type ZipFileMeta } from "@/shared/utils/zipStorage";
 import { validateZipFile } from "@/features/projects/services/repoZipScan";
 import { isZipProject } from "@/shared/utils/projectUtils";
 import { toast } from "sonner";
 
-export function useZipFile(project: Project | undefined, projects: Project[]) {
+export function useZipFile(project: Project | undefined, branch: string) {
   const [zipFile, setZipFile] = useState<File | null>(null);
   const [loading, setLoading] = useState(false);
   const [storedZipInfo, setStoredZipInfo] = useState<ZipFileMeta | null>(null);
   const [useStoredZip, setUseStoredZip] = useState(true);
+  const zipProjectId = project && isZipProject(project) ? project.id : undefined;
+  const sourceVersion = useRef(0);
 
-  // 检查已存储的 ZIP 文件
-  useEffect(() => {
-    const checkStoredZip = async () => {
-      if (!project || !isZipProject(project)) {
-        setStoredZipInfo(null);
-        return;
-      }
-
-      try {
-        setLoading(true);
-        const zipInfo = await getZipFileInfo(project.id);
-        setStoredZipInfo(zipInfo);
-        setUseStoredZip(zipInfo.has_file);
-      } catch (error) {
-        console.error("Could not check ZIP file:", error);
-        setStoredZipInfo(null);
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    checkStoredZip();
-  }, [project?.id, projects]);
+  useLayoutEffect(() => {
+    const version = ++sourceVersion.current;
+    setZipFile(null);
+    setStoredZipInfo(null);
+    setUseStoredZip(false);
+    setLoading(!!zipProjectId);
+    if (zipProjectId) {
+      getZipFileInfo(zipProjectId).then(info => {
+        if (version !== sourceVersion.current) return;
+        setStoredZipInfo(info);
+        setUseStoredZip(info.has_file);
+      }).catch(error => {
+        if (version === sourceVersion.current) console.error("Could not check ZIP file:", error);
+      }).finally(() => {
+        if (version === sourceVersion.current) setLoading(false);
+      });
+    }
+    return () => { sourceVersion.current++; };
+  }, [zipProjectId, branch]);
 
   const handleFileSelect = useCallback(
     (file: File | null, inputElement?: HTMLInputElement) => {
@@ -57,11 +56,15 @@ export function useZipFile(project: Project | undefined, projects: Project[]) {
     []
   );
 
-  const reset = useCallback(() => {
+  async function uploadSelectedFile() {
+    if (!zipProjectId || !zipFile) return;
+    const version = sourceVersion.current;
+    const info = await api.uploadProjectZip(zipProjectId, zipFile);
+    if (version !== sourceVersion.current) return;
+    setStoredZipInfo({ ...info, has_file: true });
     setZipFile(null);
-    setStoredZipInfo(null);
     setUseStoredZip(true);
-  }, []);
+  }
 
   const switchToUpload = useCallback(() => {
     setUseStoredZip(false);
@@ -78,7 +81,7 @@ export function useZipFile(project: Project | undefined, projects: Project[]) {
     storedZipInfo,
     useStoredZip,
     handleFileSelect,
-    reset,
+    uploadSelectedFile,
     switchToUpload,
     switchToStored,
   };

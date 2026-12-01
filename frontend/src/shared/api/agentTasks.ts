@@ -4,7 +4,7 @@
  */
 
 import i18n from "@/i18n";
-import { apiClient } from "./serverClient";
+import { apiClient, getAccessToken, handleAuthExpired, SessionExpiredError } from "./serverClient";
 import { isAxiosError } from "axios";
 import { EventSourceParserStream } from "eventsource-parser/stream";
 
@@ -425,7 +425,7 @@ export async function* streamAgentEvents(
   signal?: AbortSignal,
   onOpen?: () => void,
 ): AsyncGenerator<Partial<AgentEvent>, void, unknown> {
-  const token = localStorage.getItem("access_token") || sessionStorage.getItem("access_token");
+  const token = getAccessToken();
   const response = await fetch(eventStreamUrl(taskId, afterSequence), {
     headers: {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -434,6 +434,10 @@ export async function* streamAgentEvents(
     signal,
   });
 
+  if (response.status === 401) {
+    handleAuthExpired(token);
+    throw new SessionExpiredError(i18n.t("common:yourSessionIsMissingOrHasExpiredSignIn"));
+  }
   if (!response.ok) {
     throw new Error(i18n.t("agent:eventStreamError", { status: response.statusText }));
   }
@@ -478,7 +482,7 @@ export interface AgentTreeNode {
   depth: number;
   task_description: string | null;
   knowledge_modules: string[] | null;
-  status: "created" | "running" | "completed" | "failed" | "waiting";
+  status: "created" | "running" | "completed" | "failed" | "waiting" | "superseded";
   result_summary: string | null;
   findings_count: number;
   iterations: number;

@@ -45,22 +45,7 @@ import { toast } from "sonner";
 import ExportReportDialog from "@/components/reports/ExportReportDialog";
 import { calculateTaskProgress } from "@/shared/utils/utils";
 import { isRepositoryProject, getSourceTypeLabel, getRepositoryPlatformLabel } from "@/shared/utils/projectUtils";
-
-// AI explanation parser
-function parseAIExplanation(aiExplanation: string) {
-  try {
-    const parsed = JSON.parse(aiExplanation);
-    if (parsed.xai) {
-      return parsed.xai;
-    }
-    if (parsed.what || parsed.why || parsed.how) {
-      return parsed;
-    }
-    return null;
-  } catch (error) {
-    return null;
-  }
-}
+import { parseAiExplain } from "@/shared/utils/parseAiExplain";
 
 // Issues List Component
 function IssuesList({ issues, onStatusChange }: { issues: AuditIssue[]; onStatusChange?: (issue: AuditIssue, newStatus: string) => void }) {
@@ -188,9 +173,9 @@ function IssuesList({ issues, onStatusChange }: { issues: AuditIssue[]; onStatus
         )}
 
         {issue.ai_explanation && (() => {
-          const parsedExplanation = parseAIExplanation(issue.ai_explanation);
+          const parsedExplanation = parseAiExplain(issue.ai_explanation);
 
-          if (parsedExplanation) {
+          if (typeof parsedExplanation !== "string") {
             return (
               <div className="bg-violet-500/10 border border-violet-500/30 p-3 rounded">
                 <div className="flex items-center mb-2 border-b border-violet-500/20 pb-1">
@@ -245,7 +230,7 @@ function IssuesList({ issues, onStatusChange }: { issues: AuditIssue[]; onStatus
                   <Zap className="w-4 h-4 text-violet-600 dark:text-violet-400 mr-2" />
                   <span className="font-bold text-violet-700 dark:text-violet-300 text-sm uppercase">{translate("audit:aiExplanation")}</span>
                 </div>
-                <p className="text-foreground text-xs leading-relaxed font-mono">{issue.ai_explanation}</p>
+                <p className="text-foreground text-xs leading-relaxed font-mono">{parsedExplanation}</p>
               </div>
             );
           }
