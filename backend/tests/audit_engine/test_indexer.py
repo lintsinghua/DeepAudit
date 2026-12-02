@@ -6,8 +6,10 @@ from pathlib import Path
 from time import perf_counter
 
 import pytest
+from tree_sitter_language_pack import get_parser
 
 from app.services.audit_engine.intelligence import CodeIndex
+from app.services.audit_engine.intelligence._grammars import first
 
 GOLDEN = Path(__file__).resolve().parents[2] / "eval/fixtures/golden_v1"
 CASES = json.loads((GOLDEN / "manifest.json").read_text())["cases"]
@@ -88,6 +90,13 @@ def write_files(root, sources):
         file = root / path
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(source)
+
+
+def test_first_returns_none_without_named_children():
+    module = get_parser("python").parse(b"pass\n").root_node
+    statement = first(module)
+    assert statement is not None and statement.type == "pass_statement"
+    assert first(statement) is None
 
 
 def test_source_metadata_and_repo_map(tmp_path):

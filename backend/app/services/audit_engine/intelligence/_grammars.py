@@ -20,7 +20,7 @@ def child(node: Node, *types: str) -> Node | None:
 
 
 def first(node: Node) -> Node | None:
-    return node.named_child(0)
+    return node.named_child(0) if node.named_child_count else None
 
 
 def literal(node: Node | None) -> str | None:
