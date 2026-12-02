@@ -1,4 +1,4 @@
-# DeepAudit v4.0.1 backend
+# DeepAudit v4.0.2 backend
 
 FastAPI serves the project API, audit task journal and event stream. PostgreSQL stores users, projects, findings and checkpoints. Each new Agent task runs through `app/services/audit_engine/` with `engine_version="v2"`.
 

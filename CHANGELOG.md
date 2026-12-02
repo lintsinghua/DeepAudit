@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [4.0.2] - 2026-12-03
+
+### Fixed
+
+- Prevent the source indexer from raising `IndexError: child index out of range` when a Tree-sitter node has no named children, allowing baseline audits to continue (#265).
+
 ## [4.0.1] - 2026-12-01
 
 ### Added
