@@ -114,19 +114,9 @@ exclude = '''
 
 [tool.ruff]
 line-length = 100
-target-version = "py311"
-exclude = [
-    ".git",
-    ".hg",
-    ".mypy_cache",
-    ".tox",
-    ".venv",
-    "_build",
-    "buck-out",
-    "build",
-    "dist",
-    "migrations",
-]
+target-version = "py312"
+extend-exclude = ["build", "migrations", "**/alembic/versions"]
+force-exclude = true
 
 [tool.ruff.lint]
 select = [
@@ -139,10 +129,13 @@ select = [
     "UP",  # pyupgrade
 ]
 ignore = [
-    "E501",  # line too long (handled by black)
+    "E501",  # allow long lines the formatter cannot split
     "B008",  # do not perform function calls in argument defaults
     "C901",  # too complex
 ]
+
+[tool.ruff.format]
+quote-style = "double"
 
 [tool.mypy]
 python_version = "3.11"

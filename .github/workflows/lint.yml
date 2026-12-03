@@ -1,0 +1,53 @@
+name: Backend Ruff
+
+"on":
+  pull_request:
+    paths:
+      - 'backend/**'
+      - 'scripts/check_ruff.py'
+      - '.github/workflows/lint.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'backend/**'
+      - 'scripts/check_ruff.py'
+      - '.github/workflows/lint.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ruff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: ${{ github.event_name == 'push' }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: backend/.python-version
+      - name: Install Ruff
+        run: python3 -m pip install ruff==0.14.9
+
+      - name: Check critical errors across the backend
+        run: python3 scripts/check_ruff.py --critical-only
+
+      - name: Check lint and formatting on changed Python files
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD^' }}
+        shell: bash
+        run: |
+          if git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            exec python3 scripts/check_ruff.py --base "$BASE"
+          fi
+
+          # After a force push the previous tip may only be reachable by SHA.
+          if [[ "$GITHUB_EVENT_NAME" == push && ! "$BASE" =~ ^0+$ ]] &&
+             git fetch --no-tags --depth=1 origin "$BASE"; then
+            exec python3 scripts/check_ruff.py --base "$BASE"
+          fi
+
+          echo "No comparison commit is available. Checking all backend files."
+          python3 scripts/check_ruff.py --all

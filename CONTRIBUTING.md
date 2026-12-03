@@ -134,16 +134,28 @@ pnpm dev
 - 使用 Ruff 进行代码格式化和检查
 - 使用 mypy 进行类型检查
 
+CI 在 `backend/app` 和 `backend/tests` 全量检查语法错误、未定义名称等问题，并对本次新增或修改的 Python 文件执行完整的 lint 和格式检查。自动生成的迁移脚本会跳过。
+
+激活后端虚拟环境后，在仓库根目录安装提交钩子。以后每次提交都会自动检查并格式化暂存的后端 Python 文件。钩子修改文件后，用 `git add` 重新暂存这些改动再提交。
+
 ```bash
-# 代码格式化
-ruff format app
-
-# 代码检查
-ruff check app
-
-# 类型检查
-mypy app
+uv pip install ruff==0.14.9 pre-commit
+pre-commit install
 ```
+
+在仓库根目录可以复现 CI 检查，也可以直接对正在编辑的文件使用 Ruff。
+
+```bash
+python3 scripts/check_ruff.py --critical-only
+python3 scripts/check_ruff.py --base HEAD  # 与指定提交比较，新增文件先 git add
+python3 scripts/check_ruff.py --files scripts/check_ruff.py backend/tests/test_ruff_ci.py
+
+ruff check --config backend/pyproject.toml backend/tests/test_ruff_ci.py
+ruff format --config backend/pyproject.toml backend/tests/test_ruff_ci.py
+(cd backend && mypy app)
+```
+
+手动触发 CI 时，默认检查最近一次提交。首次推送或无法取回强制推送前的提交时，CI 会执行 `python3 scripts/check_ruff.py --all`。本地也可以用这条命令查看这两个目录的全部 lint 和格式问题。
 
 ### 前端 (TypeScript/React)
 
@@ -249,8 +261,10 @@ git checkout -b feature/your-feature-name
 # 编写代码...
 
 # 确保代码通过检查
-cd frontend && pnpm lint && pnpm type-check
-cd backend && ruff check app && mypy app
+(cd frontend && pnpm lint && pnpm type-check)
+python3 scripts/check_ruff.py --critical-only
+python3 scripts/check_ruff.py --base "$(git merge-base upstream/master HEAD)"
+(cd backend && mypy app)
 
 # 提交代码
 git add .
