@@ -110,6 +110,16 @@ class TestIsTextFile:
     def test_yaml_extension(self):
         assert is_text_file("config.yaml") is True
 
+    @pytest.mark.parametrize("path", [
+        "src/main/resources/mapper/UserMapper.xml",
+        "src/main/resources/mapper/UserMapper.XML",
+        "src/main/resources/mapper/user.mapper.xml",
+        "src/main/resources/com.example.mapper/UserMapper.xml",
+    ])
+    def test_mapper_xml(self, path):
+        assert is_text_file(path) and not should_exclude(path)
+        assert get_language_from_path(path) == "xml"
+
     def test_binary_png(self):
         assert is_text_file("image.png") is False
 

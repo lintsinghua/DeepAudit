@@ -55,14 +55,15 @@ EXCLUDE_PATTERNS = [
     "__pycache__/", ".pytest_cache/", "coverage/", ".nyc_output/",
     ".vscode/", ".idea/", ".vs/", "target/", "out/",
     "__MACOSX/", ".DS_Store", "package-lock.json", "yarn.lock",
-    "pnpm-lock.yaml", ".min.js", ".min.css", ".map"
+    "pnpm-lock.yaml", ".min.js", ".min.css"
 ]
 
 
 def should_exclude(path: str, exclude_patterns: List[str] = None) -> bool:
     """检查是否应该排除该文件"""
     all_patterns = EXCLUDE_PATTERNS + (exclude_patterns or [])
-    return any(pattern in path for pattern in all_patterns)
+    # 源映射按文件后缀判断，包目录和文件名都可能含有 ".mapper"。
+    return path.endswith(".map") or any(pattern in path for pattern in all_patterns)
 
 
 class TaskControlManager:

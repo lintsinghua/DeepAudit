@@ -334,6 +334,20 @@ def test_hard_gate_accepts_descriptive_config_symbols_only_with_verbatim_located
         assert not passed and any(error in message for message in errors)
 
 
+def test_hard_gate_validates_exact_mybatis_sql_evidence(tmp_path):
+    path = "UserMapper.xml"
+    sql = "SELECT id FROM users ORDER BY ${sort}"
+    (tmp_path / path).write_text(f'<mapper namespace="demo.Users">\n<select id="list">\n{sql}\n</select>\n</mapper>')
+    step = EvidenceStep(step=1, role="sink", file_path=path, line_start=3, line_end=3,
+                        symbol="demo.Users.list", code_snippet=sql, explanation="Sort expression.")
+    finding = candidate().model_copy(update={"file_path": path, "line_start": 3, "line_end": 3, "evidence_chain": [step]})
+    gate = HardGateValidator(tmp_path)
+    assert gate.validate(finding)[:2] == (True, [])
+    for change in ({"code_snippet": sql.replace("${sort}", "#{sort}")}, {"line_start": 2, "line_end": 2}):
+        finding.evidence_chain = [step.model_copy(update=change)]
+        assert not gate.validate(finding)[0]
+
+
 @pytest.mark.parametrize(
     ("update", "message"),
     [

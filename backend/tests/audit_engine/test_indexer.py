@@ -8,8 +8,11 @@ from time import perf_counter
 import pytest
 from tree_sitter_language_pack import get_parser
 
-from app.services.audit_engine.intelligence import CodeIndex
+from app.services.audit_engine.agents.slicer import RiskWeightedSlicer
+from app.services.audit_engine.intelligence import CodeIndex, CodeIntelligenceService
 from app.services.audit_engine.intelligence._grammars import first
+from app.services.audit_engine.sandbox import LocalProcessSandbox
+from app.services.audit_engine.sast.normalizer import make_signal
 
 GOLDEN = Path(__file__).resolve().parents[2] / "eval/fixtures/golden_v1"
 CASES = json.loads((GOLDEN / "manifest.json").read_text())["cases"]
@@ -90,6 +93,114 @@ def write_files(root, sources):
         file = root / path
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(source)
+
+
+async def test_mybatis_statement_spans_signatures_and_navigation(tmp_path):
+    path = "src/main/resources/mapper/UserMapper.xml"
+    source = """<?xml version="1.0"?>
+<mapper namespace="com.example.dao.UserMapper">
+  <select
+      id="findUsers" parameterType="Filter" resultType="User">
+    SELECT id FROM users
+    <if test="sort != null">ORDER BY ${sort}</if>
+  </select>
+  <insert id="addUser">INSERT INTO users (id) VALUES (#{id})</insert>
+  <update id='rename'>
+    UPDATE users SET name = #{name}
+  </update>
+  <delete id="removeUser">DELETE FROM users WHERE id = #{id}</delete>
+  <sql id="columns">id, name</sql>
+  <select>SELECT 1</select>
+</mapper>
+"""
+    write_files(tmp_path, {path: source})
+    with CodeIndex(tmp_path) as index:
+        summary = index.build()
+        assert summary.languages == {"xml": 1} and summary.frameworks == ["MyBatis"]
+        symbols = index.get_file_outline(path)
+        assert [(s.name, s.line_start, s.line_end) for s in symbols] == [
+            ("findUsers", 3, 7), ("addUser", 8, 8), ("rename", 9, 11),
+            ("removeUser", 12, 12), ("columns", 13, 13),
+        ]
+        assert all(s.kind == "query" and s.qualified_name == f"com.example.dao.UserMapper.{s.name}"
+                   for s in symbols)
+        query = symbols[0]
+        assert query.signature == '<select\n      id="findUsers" parameterType="Filter" resultType="User">'
+        assert symbols[2].signature == "<update id='rename'>"
+        service = CodeIntelligenceService(index, LocalProcessSandbox())
+        assert await service.code_search("findUsers", mode="fts", language="xml") == [query]
+        nav = await service.symbol_nav("goto_definition", query.qualified_name, file_path=path)
+        assert [s["symbol_id"] for s in nav["results"]] == [query.symbol_id]
+        assert service.read_code(path, "symbol", symbol_name="rename").splitlines()[-1] == "11:   </update>"
+        await service.close()
+
+
+@pytest.mark.parametrize("sql", [
+    '<select id="list">SELECT id FROM users ORDER BY ${sort}</select>',
+    '<select id="list">SELECT &#36;{a &lt; b ? first : second} FROM users</select>',
+    '<sql id="order"><if test="sort != null"><![CDATA[ORDER BY ${sort}]]></if></sql>',
+])
+def test_mybatis_interpolation_risk_and_mapper_interface_slices(tmp_path, sql):
+    mapper = "src/main/resources/mapper/UserMapper.xml"
+    safe = "src/main/resources/lookups/ById.xml"
+    interface = "src/main/java/com/example/SafeLookup.java"
+    unrelated = "src/main/java/other/SafeLookup.java"
+    write_files(tmp_path, {
+        mapper: f'<mapper namespace="com.example.UserMapper">{sql}</mapper>',
+        safe: r"""<mapper namespace="com.example.SafeLookup">
+          <resultMap id="user" type="${userType}"/>
+          <select id="byId"><!-- ORDER BY ${ignored} -->
+            SELECT id FROM users WHERE id = #{id} AND label = '\${literal}'
+            <include refid="${fragment}"/>
+          </select>
+        </mapper>""",
+        interface: "package com.example; public interface SafeLookup { int byId(int id); }",
+        unrelated: "package other; public interface SafeLookup { int byId(int id); }",
+    })
+    with CodeIndex(tmp_path) as index:
+        records = {f.file_path: f for f in index.build().high_risk_files}
+        assert {"sql", "mybatis_sql_interpolation"} <= set(records[mapper].risk_tags)
+        assert records[mapper].risk_score >= 0.5
+        assert records[safe].risk_score < records[mapper].risk_score
+        assert "mybatis_sql_interpolation" not in records[safe].risk_tags
+        slicer = RiskWeightedSlicer()
+        slices = slicer.plan(index, [])
+        assert any(mapper in s.target_files and s.priority in {"P0", "P1"} for s in slices)
+        assert any({safe, interface} <= set(s.target_files) for s in slices)
+        assert all(unrelated not in s.target_files for s in slices)
+        low = make_signal("semgrep", "style", mapper, 1, 1, "Style", "low")
+        assert any(low.signal_id in s.signal_ids and s.priority == "P1" for s in slicer.plan(index, [low]))
+
+
+def test_mybatis_doctype_unnamespaced_and_incomplete_mappers(tmp_path):
+    write_files(tmp_path, {
+        "dtd/empty.xml": '<!DOCTYPE mapper SYSTEM "https://mybatis.org/dtd/mybatis-3-mapper.dtd">\n<mapper/>',
+        "fragment.xml": '<mapper><sql id="col&#117;mns"/></mapper>',
+        "unfinished.xml": '<mapper namespace="demo.Users">\n<select id="one">SELECT 1</select>\n',
+    })
+    with CodeIndex(tmp_path) as index:
+        assert index.build().indexed_files == 3
+        assert index.get_repo_map("dtd").frameworks == ["MyBatis"]
+        fragment, = index.get_file_outline("fragment.xml")
+        assert (fragment.qualified_name, fragment.signature) == ("columns", '<sql id="col&#117;mns"/>')
+        query, = index.get_file_outline("unfinished.xml")
+        assert (query.qualified_name, query.line_start, query.line_end) == ("demo.Users.one", 2, 2)
+
+
+def test_regular_and_malformed_xml_are_indexed_without_mybatis_metadata(tmp_path):
+    files = {
+        "pom.xml": "<project><version>${revision}</version></project>",
+        "logback.xml": '<configuration><property name="sql" value="${level}"/></configuration>',
+        "web.xml": '<web-app><select id="option">${option}</select></web-app>',
+        "spring.xml": '<beans><mapper namespace="example"><sql id="x">${x}</sql></mapper></beans>',
+        "broken.xml": '<beans><select id="bad">unfinished',
+        "empty.xml": "",
+    }
+    write_files(tmp_path, files)
+    with CodeIndex(tmp_path) as index:
+        summary = index.build()
+        assert summary.languages == {"xml": len(files)}
+        assert (summary.total_symbols, summary.frameworks, summary.high_risk_files) == (0, [], [])
 
 
 def test_first_returns_none_without_named_children():

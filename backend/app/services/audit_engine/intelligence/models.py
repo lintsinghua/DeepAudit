@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal
 
-SymbolKind = Literal["function", "method", "class", "interface", "struct", "route", "module"]
+SymbolKind = Literal["function", "method", "class", "interface", "struct", "route", "module", "query"]
 
 
 @dataclass(slots=True)

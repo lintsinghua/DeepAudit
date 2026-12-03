@@ -138,6 +138,9 @@ class RiskWeightedSlicer:
     ) -> list[AuditSlice]:
         repo = index.get_repo_map(max_depth=0, top_risk_limit=maxsize)
         risk = {f.file_path: f for f in repo.high_risk_files if not f.is_test}
+        interpolated_mappers = {
+            path for path, record in risk.items() if "mybatis_sql_interpolation" in record.risk_tags
+        }
         by_file = defaultdict(set)
         signal_groups = defaultdict(lambda: defaultdict(list))
         priority = {}
@@ -155,7 +158,9 @@ class RiskWeightedSlicer:
             if signal.signal_id in p0_signals or signal.severity.lower() in {"critical", "high"}:
                 priority[signal.signal_id] = "P0"
             else:
-                priority[signal.signal_id] = "P1" if signal.severity.lower() == "medium" else "P2"
+                priority[signal.signal_id] = (
+                    "P1" if signal.severity.lower() == "medium" or path in interpolated_mappers else "P2"
+                )
 
         entries = defaultdict(list)
         entry_groups = defaultdict(set)
@@ -220,6 +225,14 @@ class RiskWeightedSlicer:
                     chunk,
                     "P0" if high else "P1",
                 )
+        if "MyBatis" in repo.frameworks and "java" in repo.languages:
+            for mapper, interface in index.mybatis_mapper_interfaces():
+                if TEST_PATH.search(mapper) or TEST_PATH.search(interface):
+                    continue
+                rank = "P1" if mapper in interpolated_mappers else "P2"
+                for chunk in _chunks([mapper, interface], by_file):
+                    add("sink_family", f"MyBatis mapper {mapper}", chunk, rank)
+
         sinks = defaultdict(list)
         for path, record in risk.items():
             family = next((_FAMILIES[tag] for tag in _FAMILIES if tag in record.risk_tags), None)

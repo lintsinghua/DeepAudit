@@ -5,7 +5,7 @@ from pathlib import PurePosixPath
 
 from tree_sitter import Node
 
-from ._grammars import first, literal, target, text
+from ._grammars import Xml, first, literal, target, text
 from .models import ImportRecord, SymbolRecord
 
 HTTP_METHODS = {"get", "post", "put", "patch", "delete", "head", "options", "all", "any"}
@@ -74,7 +74,12 @@ def is_entrypoint(symbol: SymbolRecord, default_export: bool = False) -> bool:
 
 
 def frameworks(
-    path: str, language: str, imports: list[ImportRecord], symbols: list[SymbolRecord]
+    path: str,
+    language: str,
+    imports: list[ImportRecord],
+    symbols: list[SymbolRecord],
+    *,
+    is_mybatis_mapper: bool = False,
 ) -> list[str]:
     found = {
         name
@@ -82,6 +87,8 @@ def frameworks(
         for name, pattern in FRAMEWORK_IMPORTS.items()
         if pattern.search(item.imported_module)
     }
+    if is_mybatis_mapper:
+        found.add("MyBatis")
     if language in {"javascript", "typescript"} and NEXT_ROUTE.search(path):
         found.add("Next.js")
     if language == "vue":
@@ -194,15 +201,30 @@ TEST_PATH = re.compile(
 PENALTY_PATH = re.compile(r"(?:^|[/_.-])(mocks?|__mocks__|vendor|third[_-]party)(?:[/_.-]|$)", re.I)
 
 
-def file_risk(path: str, source: str, has_entrypoint: bool) -> tuple[bool, float, list[str]]:
-    evidence = path + "\n" + source
-    tags = [name for name, pattern in RISK_TERMS.items() if pattern.search(evidence)]
-    if path.lower().endswith(".vue") and VUE_HTML_SINK.search(source):
-        tags.append("xss")
+MYBATIS_INTERPOLATION = re.compile(r"(?<!\\)\$\{[^}]+\}")
+
+
+def file_risk(
+    path: str, source: str, has_entrypoint: bool, *, mybatis_statements: list[Node] | None = None
+) -> tuple[bool, float, list[str]]:
+    if path.lower().endswith(".xml"):
+        # Build properties, DTD URLs and logging settings are not SQL statements.
+        tags = ["sql"] if mybatis_statements else []
+    else:
+        evidence = path + "\n" + source
+        tags = [name for name, pattern in RISK_TERMS.items() if pattern.search(evidence)]
+        if path.lower().endswith(".vue") and VUE_HTML_SINK.search(source):
+            tags.append("xss")
     if has_entrypoint:
         tags.append("route")
     is_test = bool(TEST_PATH.search(path))
     score = min(1.0, 0.08 * len(tags) + 0.24 * has_entrypoint)
+    if mybatis_statements and any(
+        MYBATIS_INTERPOLATION.search(sql, 0, sql.rfind("}") + 1)
+        for sql in Xml.sql_text(mybatis_statements)
+    ):
+        tags.append("mybatis_sql_interpolation")
+        score = max(score, 0.8)
     if is_test:
         tags.append("test")
     if match := PENALTY_PATH.search(path):

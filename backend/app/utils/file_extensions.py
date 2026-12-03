@@ -41,6 +41,7 @@ LANGUAGE_MAP = {
     ".toml": "toml",
     ".properties": "properties",
     ".gradle": "groovy",
+    ".xml": "xml",
 }
 DEFAULT_TEXT_EXTENSIONS = tuple(LANGUAGE_MAP)
 

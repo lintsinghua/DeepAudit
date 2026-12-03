@@ -456,6 +456,16 @@ class CodeIndex:
         """Paths admitted by the last index build, including unparsed text files."""
         return {row[0] for row in self._db.execute("SELECT file_path FROM files")}
 
+    def mybatis_mapper_interfaces(self) -> Iterator[tuple[str, str]]:
+        """Pair indexed mapper namespaces with fully qualified Java interface names."""
+        for mapper, interface in self._db.execute(
+            """SELECT DISTINCT m.file_path, s.file_path FROM files m
+               JOIN symbols s ON s.qualified_name=m.package AND s.kind='interface'
+               JOIN files j ON j.file_path=s.file_path AND j.language='java'
+               WHERE m.language='xml' AND m.package<>'' ORDER BY m.file_path, s.file_path"""
+        ):
+            yield mapper, interface
+
     def get_file_outline(self, file_path: str) -> list[SymbolRecord]:
         return [
             _symbol(r)

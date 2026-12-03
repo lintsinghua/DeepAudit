@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
+from html import unescape
+from itertools import groupby
 
 from tree_sitter import Node
 
@@ -497,3 +499,74 @@ class Rust(Grammar):
                     path.rsplit("::", 1)[-1],
                     text(item.child_by_field_name("alias")) or None,
                 )
+
+
+class Xml(Grammar):
+    statement_tags = {"select", "insert", "update", "delete", "sql"}
+    _reference = re.compile(r"&(?:amp|lt|gt|quot|apos|#[0-9]{1,7}|#x[0-9A-Fa-f]{1,6});")
+
+    @classmethod
+    def _value(cls, raw: str) -> str:
+        # Decode only built-in XML references, without resolving a document's external DTD.
+        return cls._reference.sub(lambda ref: unescape(ref[0]), raw)
+
+    @classmethod
+    def _attribute(cls, tag: Node, name: str) -> str:
+        for attr in tag.named_children:
+            if attr.type == "Attribute" and text(first(attr)) == name:
+                return cls._value(text(child(attr, "AttValue"))[1:-1])
+        return ""
+
+    def _statements(self, node: Node) -> Iterator[Node]:
+        for part in node.named_children:
+            if part.type == "content":
+                yield from self._statements(part)
+            elif part.type == "element":
+                tag = first(part)
+                if tag and text(first(tag)) in self.statement_tags:
+                    yield part
+
+    def mapper(self, document: Node) -> tuple[str, list[Node]] | None:
+        # An unclosed mapper can leave its opening tag and complete statements under ERROR.
+        root = document.child_by_field_name("root") or document
+        tag = child(root, "STag", "EmptyElemTag")
+        if not tag or text(first(tag)) != "mapper":
+            return None
+        namespace = self._attribute(tag, "namespace")
+        statements = list(self._statements(root))
+        if namespace or statements:
+            return namespace, statements
+        prolog = child(document, "prolog")
+        doctype = child(prolog, "doctypedecl") if prolog else None
+        if (
+            doctype and text(first(doctype)) == "mapper"
+            and "mybatis" in text(child(doctype, "ExternalID")).lower()
+        ):
+            return namespace, statements
+        return None
+
+    def definition(self, node: Node) -> Definition | None:
+        tag = first(node)
+        if tag and (name := self._attribute(tag, "id")):
+            return Definition(name, "query", body=child(node, "content", "ETag"))
+        return None
+
+    @classmethod
+    def sql_text(cls, statements: list[Node]) -> Iterator[str]:
+        """Yield SQL text and CDATA inside statements, including nested dynamic elements."""
+        pending = list(statements)
+        while pending:
+            node = pending.pop()
+            if node.type == "CData":
+                yield text(node)
+            elif node.type == "content":
+                # Adjacent XML references and character data form one text node in MyBatis.
+                for is_text, parts in groupby(
+                    node.named_children, lambda n: n.type in {"CharData", "CharRef", "EntityRef"}
+                ):
+                    if is_text:
+                        yield cls._value("".join(text(part) for part in parts))
+                    else:
+                        pending.extend(parts)
+            elif node.type in {"element", "CDSect", "ERROR"}:
+                pending.extend(node.named_children)

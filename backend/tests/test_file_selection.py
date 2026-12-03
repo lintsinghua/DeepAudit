@@ -15,7 +15,9 @@ import os
 import sys
 import tempfile
 import zipfile
+from contextlib import asynccontextmanager
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 # 添加项目根目录到 Python 路径
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -229,6 +231,44 @@ class TestFileSelectionWorkflow:
 
 class TestAPIEndpoints:
     """API 端点测试（模拟）"""
+
+    @pytest.mark.asyncio
+    async def test_zip_project_lists_and_scans_mapper(self, tmp_path, monkeypatch):
+        from app.api.v1.endpoints import projects, scan
+        from app.models.audit import AuditTask
+        from app.models.project import Project
+        from app.models.user import User
+        from app.services import zip_storage
+
+        path = "src/main/resources/mapper/UserMapper.xml"
+        source = '<mapper namespace="example.UserMapper"><select id="count">SELECT 1</select></mapper>'
+        upload = tmp_path / "project.zip"
+        with zipfile.ZipFile(upload, "w") as archive:
+            archive.writestr(path, source)
+            archive.writestr("target/classes/mapper/UserMapper.xml", source)
+
+        owner = User(id="owner")
+        project = Project(id="mybatis", owner_id=owner.id, source_type="zip")
+        monkeypatch.setattr(zip_storage.settings, "ZIP_STORAGE_PATH", str(tmp_path / "stored"))
+        await zip_storage.save_project_zip(project.id, str(upload), upload.name, owner.id)
+        db = AsyncMock()
+        db.get.return_value = project
+        assert await projects.get_project_files(project.id, db=db, current_user=owner) == [
+            {"path": path, "size": len(source)}
+        ]
+
+        @asynccontextmanager
+        async def session():
+            yield db
+
+        task = AuditTask(id="scan-xml", project_id=project.id, created_by=owner.id, status="pending")
+        db.get.side_effect = [task, project]
+        llm = AsyncMock()
+        llm.analyze_code.return_value = {"issues": []}
+        monkeypatch.setattr(scan, "LLMService", lambda **kwargs: llm)
+        await scan.process_zip_task(task.id, str(upload), session, {"otherConfig": {"llmGapMs": 0}})
+        llm.analyze_code.assert_awaited_once_with(source, "xml")
+        assert (task.status, task.total_files, task.scanned_files) == ("completed", 1, 1)
 
     @pytest.mark.asyncio
     async def test_get_project_files_with_exclude(self):

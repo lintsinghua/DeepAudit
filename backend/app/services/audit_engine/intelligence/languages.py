@@ -30,6 +30,7 @@ EXTENSIONS = {
     "csharp": (".cs",),
     "ruby": (".rb",),
     "rust": (".rs",),
+    "xml": (".xml",),
 }
 LANGUAGE_BY_SUFFIX = {suffix: lang for lang, suffixes in EXTENSIONS.items() for suffix in suffixes}
 GRAMMARS = {
@@ -45,6 +46,7 @@ GRAMMARS = {
     "csharp": g.CSharp(),
     "ruby": g.Ruby(),
     "rust": g.Rust(),
+    "xml": g.Xml(),
 }
 TYPE_KINDS = {"class", "struct", "interface"}
 DECORATORS = {"annotation", "marker_annotation", "decorator", "attribute_list", "attribute_item"}
@@ -128,6 +130,7 @@ class _Walker:
         self.exported_names: set[str] = set()
         self.routers: set[str] = set()
         self.package = ""
+        self.mybatis_statements: list[Node] | None = None
         self.file_symbol: SymbolRecord | None = None
 
     def symbol(
@@ -221,6 +224,13 @@ class _Walker:
         )
 
     def walk(self, root: Node):
+        if isinstance(self.grammar, g.Xml):
+            if mapper := self.grammar.mapper(root):
+                self.package, self.mybatis_statements = mapper
+                for node in self.mybatis_statements:
+                    if definition := self.grammar.definition(node):
+                        self.symbol(node, definition, self.package, "module")
+            return
         # Visit iteratively: deeply nested expressions do not depend on Python's recursion limit.
         package_node = next(
             (
@@ -356,6 +366,7 @@ class SourceExtractor:
             path,
             source.decode("utf-8", "replace"),
             any(is_entrypoint(s, s.symbol_id in walker.default_exports) for s in walker.symbols),
+            mybatis_statements=walker.mybatis_statements,
         )
         record = FileRecord(
             path,
@@ -370,7 +381,10 @@ class SourceExtractor:
         return ExtractedFile(
             record,
             walker.package,
-            frameworks(path, language, walker.imports, walker.symbols),
+            frameworks(
+                path, language, walker.imports, walker.symbols,
+                is_mybatis_mapper=walker.mybatis_statements is not None,
+            ),
             walker.symbols,
             walker.imports,
             walker.calls,
