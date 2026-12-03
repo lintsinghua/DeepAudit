@@ -50,7 +50,7 @@ class LLMConfig:
     timeout: int = 150
     temperature: float = 0.2
     max_tokens: int = 4096
-    top_p: float = 1.0
+    top_p: Optional[float] = None
     frequency_penalty: float = 0
     presence_penalty: float = 0
     custom_headers: Dict[str, str] = field(default_factory=dict)

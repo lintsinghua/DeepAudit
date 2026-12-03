@@ -27,7 +27,7 @@ export const fallbackProviders = [
   provider("deepseek", "DeepSeek", "china", "https://api.deepseek.com", ["deepseek-v4.1-flash", "deepseek-v4-pro"]),
   provider("qwen", "Alibaba Qwen", "china", "https://dashscope.aliyuncs.com/compatible-mode/v1", ["qwen4-max", "qwen3.8-max"]),
   provider("zhipu", "Zhipu GLM", "china", "https://open.bigmodel.cn/api/paas/v4", ["glm-5.4", "glm-5.3"]),
-  provider("moonshot", "Moonshot Kimi", "china", "https://api.moonshot.cn/v1", ["kimi-k3.1-pro"]),
+  provider("moonshot", "Moonshot Kimi", "china", "https://api.moonshot.cn/v1", ["kimi-k3.1-pro", "kimi-k2.5"]),
   provider("baidu", "Baidu Wenxin", "china", "https://aip.baidubce.com/rpc/2.0/ai_custom/v1", ["ernie-4.5"], { adapter: "native", supportsReasoningEffort: false }),
   provider("minimax", "MiniMax", "china", "https://api.minimax.chat/v1", ["minimax-m2"], { adapter: "native", supportsReasoningEffort: false }),
   provider("doubao", "Volcengine Doubao", "china", "https://ark.cn-beijing.volces.com/api/v3", ["doubao-1.6-pro"], { adapter: "native", supportsReasoningEffort: false }),

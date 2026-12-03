@@ -26,7 +26,7 @@ import type { LLMSettings, OtherSettings, UserConfigResponse } from "@/shared/ap
 const defaultLlm: LLMSettings = {
   llmProvider: "openai", llmApiKey: "", llmModel: "", llmBaseUrl: "", ollamaBaseUrl: "",
   llmReasoningEffort: "", llmCustomHeaders: "", llmTimeout: 150000, llmTemperature: 0.1,
-  llmMaxTokens: 4096, llmFirstTokenTimeout: 30, llmStreamTimeout: 60,
+  llmTopP: null, llmMaxTokens: 4096, llmFirstTokenTimeout: 30, llmStreamTimeout: 60,
   subAgentTimeout: 600, toolTimeout: 60, agentTimeout: 1800,
 };
 const defaultOther: OtherSettings = {
@@ -233,6 +233,9 @@ export function SystemConfig() {
   const requiresUrl = currentProvider?.requiresBaseUrl && !url;
   const isConfigured = !!currentProvider && !requiresUrl && (!currentProvider.requiresApiKey || !!llm.llmApiKey.trim() || serverKey);
   const invalidHeaders = !headersValid(llm.llmCustomHeaders);
+  const invalidTopP = llm.llmTopP != null && (llm.llmTopP < 0 || llm.llmTopP > 1);
+  const canTestLlm = isConfigured && !invalidHeaders && !invalidTopP;
+  const editedTopP = llm.llmTopP !== saved.llm.llmTopP ? llm.llmTopP : undefined;
 
   const saveConfig = async () => {
     if (loading || configLoadError || saving) return;
@@ -240,10 +243,14 @@ export function SystemConfig() {
       toast.error(translate(invalidHeaders ? "system:invalidHeaders" : "system:baseUrlRequired"));
       return;
     }
+    if (dirtyLlm && invalidTopP) {
+      toast.error(translate("system:topPRangeError"));
+      return;
+    }
     setSaving(true);
     try {
       const data = await api.updateUserConfig({
-        ...(dirtyLlm && { llmConfig: llm }),
+        ...(dirtyLlm && { llmConfig: { ...llm, llmTopP: editedTopP } }),
         ...(dirtyOther && { otherConfig: other }),
       });
       displayConfig(data);
@@ -286,7 +293,7 @@ export function SystemConfig() {
   }
 
   const testLLMConnection = async () => {
-    if (!isConfigured || invalidHeaders) return;
+    if (!canTestLlm) return;
     setTestingLLM(true);
     setLlmTestResult(null);
     try {
@@ -295,6 +302,7 @@ export function SystemConfig() {
         apiKey: config.llmApiKey,
         model: config.llmModel,
         baseUrl,
+        ...(editedTopP !== undefined && { topP: editedTopP }),
         reasoningEffort: config.llmReasoningEffort,
         customHeaders: config.llmCustomHeaders,
       });
@@ -507,7 +515,7 @@ export function SystemConfig() {
               </div>
               <Button
                 onClick={testLLMConnection}
-                disabled={testingLLM || !isConfigured || invalidHeaders}
+                disabled={testingLLM || !canTestLlm}
                 className="cyber-btn-primary h-10"
               >
                 {testingLLM ? (
@@ -633,7 +641,7 @@ export function SystemConfig() {
               <div className="mt-4 mb-2">
                 <span className="text-xs text-muted-foreground uppercase font-semibold">{translate("system:llmParameters")}</span>
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
                 <div className="space-y-2">
                   <Label htmlFor="llmTimeout" className="text-xs text-muted-foreground uppercase">{translate("system:requestTimeoutMs")}</Label>
                   <Input id="llmTimeout"
@@ -656,6 +664,17 @@ export function SystemConfig() {
                     className="h-10 cyber-input"
                   />
                   <p className="text-xs text-muted-foreground">{translate("system:lowerValuesMakeOutputMoreDeterministic")}</p>
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="llmTopP" className="text-xs text-muted-foreground uppercase">{translate("system:topP")}</Label>
+                  <Input id="llmTopP" type="number" min="0" max="1" step="0.05"
+                    value={llm.llmTopP ?? ""}
+                    onChange={e => updateConfig("llmTopP", e.target.value === "" ? null : e.target.valueAsNumber)}
+                    aria-invalid={invalidTopP} aria-describedby="llmTopP-help" className="h-10 cyber-input"
+                  />
+                  <p id="llmTopP-help" className={invalidTopP ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+                    {translate(invalidTopP ? "system:topPRangeError" : "system:topPDefault")}
+                  </p>
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="llmMaxTokens" className="text-xs text-muted-foreground uppercase">{translate("system:maxOutputTokens")}</Label>

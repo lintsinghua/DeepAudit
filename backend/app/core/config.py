@@ -1,6 +1,11 @@
-from typing import Optional
-from pydantic import EmailStr, Field, SecretStr, field_validator, validator
+from typing import Annotated, Optional
+from pydantic import BeforeValidator, EmailStr, Field, SecretStr, field_validator, validator
 from pydantic_settings import BaseSettings
+
+
+OptionalTopP = Annotated[
+    Optional[float], Field(ge=0, le=1), BeforeValidator(lambda value: None if value == "" else value),
+]
 
 
 class Settings(BaseSettings):
@@ -57,6 +62,7 @@ class Settings(BaseSettings):
     LLM_BASE_URL: Optional[str] = None  # 自定义API端点（如中转站）
     LLM_TIMEOUT: int = 150  # 超时时间（秒）
     LLM_TEMPERATURE: float = 0.1
+    LLM_TOP_P: OptionalTopP = None
     LLM_MAX_TOKENS: int = 4096
 
     # Agent 流式超时配置（秒）

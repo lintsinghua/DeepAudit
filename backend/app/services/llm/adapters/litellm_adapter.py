@@ -264,8 +264,9 @@ class LiteLLMAdapter(BaseLLMAdapter):
             "temperature": request.temperature if request.temperature is not None else self.config.temperature,
             "max_tokens": self.config.output_token_limit(request.max_tokens, effort),
         }
-        if self.config.provider != LLMProvider.CLAUDE:
-            kwargs["top_p"] = request.top_p if request.top_p is not None else self.config.top_p
+        top_p = request.top_p if request.top_p is not None else self.config.top_p
+        if top_p is not None and self.config.provider != LLMProvider.CLAUDE:
+            kwargs["top_p"] = top_p
         if self.config.provider == LLMProvider.OPENAI:
             kwargs.update(frequency_penalty=self.config.frequency_penalty, presence_penalty=self.config.presence_penalty)
         headers = {**self.config.custom_headers, **parse_custom_headers(request.custom_headers)}

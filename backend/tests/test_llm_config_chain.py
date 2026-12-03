@@ -13,7 +13,7 @@ from fastapi import FastAPI
 from pydantic import ValidationError
 
 from app.api.v1.endpoints import config as api
-from app.core.config import settings
+from app.core.config import Settings, settings
 from app.core.encryption import SENSITIVE_LLM_FIELDS
 from app.models.user_config import UserConfig
 from app.services.audit_engine import persistence
@@ -42,7 +42,7 @@ def clean_settings(monkeypatch):
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.delenv("LLM_REASONING_EFFORT", raising=False)
     for name, value in dict(LLM_PROVIDER="openai", LLM_MODEL=None, LLM_BASE_URL=None,
-                            OPENAI_BASE_URL=None, LLM_REASONING_EFFORT=None, MODEL_ALLOWED_ENDPOINTS="",
+                            OPENAI_BASE_URL=None, LLM_REASONING_EFFORT=None, LLM_TOP_P=None, MODEL_ALLOWED_ENDPOINTS="",
                             ALLOW_CUSTOM_MODEL_ENDPOINTS=True).items():
         monkeypatch.setattr(settings, name, value)
 
@@ -66,6 +66,7 @@ async def test_catalog_matches_factory():
     providers = (await api.get_llm_providers())["providers"]
     assert len(providers) == 20
     assert {p["id"] for p in providers} == set(LLMFactory.get_supported_providers())
+    assert "kimi-k2.5" in next(p["models"] for p in providers if p["id"] == "moonshot")
     for row in providers:
         provider = LLMProvider(row["id"])
         assert row["category"] in {"international", "aggregator", "china", "local", "custom"}
@@ -77,6 +78,106 @@ async def test_catalog_matches_factory():
         adapter = LLMFactory.create_adapter(resolve(llmProvider=row["id"]))
         assert isinstance(adapter, LiteLLMAdapter) == (row["adapter"] == "litellm")
         assert row["supportsReasoningEffort"] == (provider not in NATIVE_ONLY_PROVIDERS)
+
+
+@pytest.mark.parametrize(("env", "saved", "override", "expected"), [
+    ("", {}, {}, None),
+    ("0.95", {"llmTopP": ""}, {}, 0.95),
+    ("0.95", {"llmTopP": None}, {}, 0.95),
+    ("0.5", {"llmTopP": 0.95}, {}, 0.95),
+    ("0.5", {"llmTopP": 0.7}, {"topP": 0.95}, 0.95),
+    ("0.95", {"llmTopP": 0.7}, {"topP": None}, 0.95),
+    ("", {"llmTopP": 0.95}, {"topP": ""}, None),
+])
+async def test_moonshot_connection_top_p(monkeypatch, env, saved, override, expected):
+    monkeypatch.setenv("LLM_TOP_P", env)
+    monkeypatch.setattr(settings, "LLM_TOP_P", Settings(SECRET_KEY=settings.SECRET_KEY, _env_file=None).LLM_TOP_P)
+    assert api.get_default_config()["llmConfig"]["llmTopP"] == (float(env) if env else None)
+    row = SimpleNamespace(id="config", user_id=USER.id, created_at=None, updated_at=None,
+                          llm_config=json.dumps({"llmProvider": "moonshot", **saved}), other_config=None)
+    assert (await api.get_my_config(db_with(row), USER)).llmConfig["llmTopP"] == resolve(**saved).top_p
+    payloads = []
+
+    async def send(_, request):
+        payloads.append(json.loads(request.content))
+        return httpx.Response(200, json={
+            "id": "chatcmpl-test", "object": "chat.completion", "created": 1, "model": "kimi-k2.5",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "Hello"}, "finish_reason": "stop"}],
+        })
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    result = await api.test_llm_connection(api.LLMTestRequest(
+        provider="moonshot", model="kimi-k2.5", apiKey="test-key", **override,
+    ), db_with(row), USER)
+    assert result.success, result.message
+    payload, = payloads
+    assert payload["model"] == "kimi-k2.5"
+    if expected is None:
+        assert "top_p" not in payload
+    else:
+        assert payload["top_p"] == expected
+
+
+def test_litellm_top_p_request_override_and_claude_exclusion():
+    config = LLMConfig(LLMProvider.MOONSHOT, "key", "kimi-k2.5")
+    assert "top_p" not in LiteLLMAdapter(config)._request_kwargs(LLMRequest([]))
+    request = LLMRequest([], top_p=0.95)
+    assert LiteLLMAdapter(replace(config, top_p=0.5))._request_kwargs(request)["top_p"] == 0.95
+    claude = LiteLLMAdapter(resolve(llmProvider="claude", llmTopP=0.5))
+    assert "top_p" not in claude._request_kwargs(request)
+
+
+@pytest.mark.parametrize(("provider", "reply"), [
+    ("baidu", {"result": "ok"}),
+    ("doubao", {"choices": [{"message": {"content": "ok"}}]}),
+    ("minimax", {"choices": [{"message": {"content": "ok"}}], "base_resp": {"status_code": 0}}),
+])
+@pytest.mark.parametrize(("configured", "requested", "expected"), [
+    (None, None, None), (0.95, None, 0.95), (0.5, 0.95, 0.95),
+])
+async def test_native_top_p_payload(provider, reply, configured, requested, expected):
+    adapter = LLMFactory.create_adapter(resolve(llmProvider=provider, llmApiKey="key:secret", llmTopP=configured),
+                                        use_cache=False)
+    payloads = []
+
+    def respond(request):
+        if request.url.path.endswith("/token"):
+            return httpx.Response(200, json={"access_token": "test-token"})
+        payloads.append(json.loads(request.content))
+        return httpx.Response(200, json=reply)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        adapter._client = client
+        request = LLMRequest([LLMMessage("user", "hello")], top_p=requested)
+        assert (await adapter.complete(request)).content == "ok"
+    payload, = payloads
+    if expected is None:
+        assert "top_p" not in payload
+    else:
+        assert payload["top_p"] == expected
+
+
+@pytest.mark.parametrize("value", [-0.01, 1.01])
+def test_out_of_range_top_p_rejected(value):
+    with pytest.raises(ValidationError):
+        api.LLMConfigSchema(llmTopP=value)
+    with pytest.raises(ValidationError):
+        api.LLMTestRequest(provider="moonshot", topP=value)
+
+
+async def test_top_p_partial_save_and_clear(api_env, monkeypatch):
+    monkeypatch.setattr(settings, "LLM_TOP_P", 1.0)
+    owner = api_env["owner"]
+    async with api_env["session_factory"]() as db:
+        async def update(**values):
+            result = await api.update_my_config(api.UserConfigRequest(llmConfig=api.LLMConfigSchema(**values)), db, owner)
+            return result.llmConfig["llmTopP"]
+
+        assert await update(llmTopP=0) == 0
+        assert await update(llmMaxTokens=256) == 0
+        assert await update(llmTopP="") == 1.0
+        monkeypatch.setattr(settings, "LLM_TOP_P", None)
+        assert (await api.get_my_config(db, owner)).llmConfig["llmTopP"] is None
 
 
 @pytest.mark.parametrize("name", [p.value for p in LLMProvider] + ["custom"])

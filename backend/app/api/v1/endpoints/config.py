@@ -19,7 +19,7 @@ from app.api import deps
 from app.db.session import get_db
 from app.models.user_config import UserConfig
 from app.models.user import User
-from app.core.config import settings
+from app.core.config import OptionalTopP, settings
 from app.core.encryption import (
     SENSITIVE_LLM_FIELDS, SENSITIVE_OTHER_FIELDS, decrypt_config, encrypt_config, without_embedding_key,
 )
@@ -42,6 +42,7 @@ class LLMConfigSchema(BaseModel):
     llmBaseUrl: Optional[str] = None
     llmTimeout: Optional[int] = None
     llmTemperature: Optional[float] = None
+    llmTopP: OptionalTopP = None
     llmMaxTokens: Optional[int] = None
     llmCustomHeaders: Optional[str] = None
     llmReasoningEffort: Optional[ReasoningEffort] = None
@@ -127,6 +128,7 @@ def get_default_config() -> dict:
             "llmBaseUrl": settings.LLM_BASE_URL or "",
             "llmTimeout": settings.LLM_TIMEOUT * 1000,  # 转换为毫秒
             "llmTemperature": settings.LLM_TEMPERATURE,
+            "llmTopP": settings.LLM_TOP_P,
             "llmMaxTokens": settings.LLM_MAX_TOKENS,
             "llmReasoningEffort": settings.LLM_REASONING_EFFORT or "",
             # Agent超时配置（秒）
@@ -164,6 +166,8 @@ def _env_metadata(llm_config: dict) -> dict:
 
 def _merge_llm_defaults(defaults: dict, saved: dict) -> dict:
     merged = {**defaults, **saved}
+    if saved.get("llmTopP") in (None, ""):
+        merged["llmTopP"] = defaults["llmTopP"]
     provider = merged.get("llmProvider") or settings.LLM_PROVIDER
     try:
         same_provider = LLMService._parse_provider(provider) == LLMService._parse_provider(settings.LLM_PROVIDER)
@@ -263,6 +267,8 @@ async def update_my_config(
             existing_llm = json.loads(config.llm_config) if config.llm_config else {}
             # 先解密现有数据，再合并新数据，最后加密
             existing_llm = decrypt_config(existing_llm, SENSITIVE_LLM_FIELDS)
+            if "llmTopP" in config_in.llmConfig.model_fields_set and config_in.llmConfig.llmTopP is None:
+                existing_llm.pop("llmTopP", None)
             existing_llm.update(llm_data)  # 使用未加密的新数据合并
             config.llm_config = json.dumps(encrypt_config(existing_llm, SENSITIVE_LLM_FIELDS))
         
@@ -324,6 +330,7 @@ class LLMTestRequest(BaseModel):
     model: Optional[str] = None
     baseUrl: Optional[str] = None
     reasoningEffort: Optional[ReasoningEffort] = None
+    topP: OptionalTopP = None
     customHeaders: Optional[str] = None
 
     _check_headers = field_validator("customHeaders", mode="before")(_header_string)
@@ -419,6 +426,8 @@ async def test_llm_connection(
         effective["llmProvider"] = provider.value
         if _clean_api_key(request.apiKey):
             effective["llmApiKey"] = request.apiKey
+        if "topP" in request.model_fields_set:
+            effective["llmTopP"] = request.topP
         for field, value in (("llmModel", request.model), ("llmBaseUrl", request.baseUrl),
                              ("llmReasoningEffort", request.reasoningEffort), ("llmCustomHeaders", request.customHeaders)):
             if value is not None:
@@ -435,7 +444,7 @@ async def test_llm_connection(
             debug_info["litellm_model"] = adapter._litellm_model
         test_request = LLMRequest(
             messages=[LLMMessage(role="user", content="Say 'Hello' in one word.")],
-            temperature=config.temperature, max_tokens=test_max_tokens,
+            temperature=config.temperature, top_p=config.top_p, max_tokens=test_max_tokens,
             reasoning_effort=config.reasoning_effort, custom_headers=config.custom_headers,
         )
 

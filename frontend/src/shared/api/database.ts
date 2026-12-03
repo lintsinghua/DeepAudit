@@ -248,6 +248,7 @@ export const api = {
   async testLLMConnection(params: {
     provider: string;
     apiKey?: string;
+    topP?: number | null;
     reasoningEffort?: string;
     customHeaders?: string;
     model?: string;

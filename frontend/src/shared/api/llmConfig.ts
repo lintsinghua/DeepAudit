@@ -21,6 +21,7 @@ export interface LLMSettings {
   llmBaseUrl: string;
   llmTimeout: number;
   llmTemperature: number;
+  llmTopP?: number | null;
   llmMaxTokens: number;
   llmReasoningEffort: ReasoningEffort;
   llmCustomHeaders: string;

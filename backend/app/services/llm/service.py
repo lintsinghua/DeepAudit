@@ -121,6 +121,8 @@ class LLMService:
             
             # 🔥 Temperature 优先级：用户配置 > 环境变量
             temperature = user_llm_config.get('llmTemperature') if user_llm_config.get('llmTemperature') is not None else float(getattr(settings, 'LLM_TEMPERATURE', 0.1))
+            saved_top_p = user_llm_config.get('llmTopP')
+            top_p = settings.LLM_TOP_P if saved_top_p in (None, "") else float(saved_top_p)
             
             # 🔥 Max Tokens 优先级：用户配置 > 环境变量
             max_tokens = user_llm_config.get('llmMaxTokens') or int(getattr(settings, 'LLM_MAX_TOKENS', 4096))
@@ -132,6 +134,7 @@ class LLMService:
                 base_url=base_url,
                 timeout=timeout,
                 temperature=temperature,
+                top_p=top_p,
                 max_tokens=max_tokens,
                 reasoning_effort=(user_llm_config.get("llmReasoningEffort")
                                   or os.getenv("LLM_REASONING_EFFORT", settings.LLM_REASONING_EFFORT) or None),

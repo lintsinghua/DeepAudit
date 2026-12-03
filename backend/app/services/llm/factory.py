@@ -207,6 +207,7 @@ class LLMFactory:
             LLMProvider.MOONSHOT: [
                 "kimi-k3.1-pro",
                 "kimi-k3",
+                "kimi-k2.5",
                 "kimi-k2",
                 "kimi-k2-thinking",
                 "kimi-k2-instruct-0905",

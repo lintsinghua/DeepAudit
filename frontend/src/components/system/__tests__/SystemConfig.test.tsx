@@ -84,6 +84,44 @@ it("tests OpenRouter with the environment key and consumes a server-supplied cat
   expect(screen.getByRole("button", { name: "Test Connection" })).toBeDisabled();
 });
 
+it("selects Kimi K2.5 offline and tests, saves and clears Top P", async () => {
+  const user = await openSettings();
+  await choose("Select LLM provider", /Moonshot/);
+  await user.click(screen.getByRole("button", { name: "kimi-k2.5" }));
+  fireEvent.change(screen.getByLabelText("API Key"), { target: { value: "test-key" } });
+  const topP = screen.getByRole("spinbutton", { name: /Top P/ });
+  const testButton = screen.getByRole("button", { name: "Test Connection" });
+  expect(topP).toHaveValue(null);
+  expect(topP).toHaveAttribute("step", "0.05");
+  fireEvent.change(topP, { target: { value: "1.05" } });
+  expect(topP).toBeInvalid();
+  expect(testButton).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.updateUserConfig).not.toHaveBeenCalled();
+
+  fireEvent.change(topP, { target: { value: "0.95" } });
+  await user.click(testButton);
+  expect(api.testLLMConnection).toHaveBeenLastCalledWith(expect.objectContaining({ model: "kimi-k2.5", topP: 0.95 }));
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.updateUserConfig).toHaveBeenLastCalledWith({ llmConfig: expect.objectContaining({ llmTopP: 0.95 }) });
+  await user.clear(topP);
+  await user.click(testButton);
+  expect(api.testLLMConnection).toHaveBeenLastCalledWith(expect.objectContaining({ topP: null }));
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.updateUserConfig).toHaveBeenLastCalledWith({ llmConfig: expect.objectContaining({ llmTopP: null }) });
+});
+
+it("leaves an inherited Top P alone when saving another LLM setting", async () => {
+  vi.mocked(api.getUserConfig).mockResolvedValue({ ...initial, llmConfig: { ...initial.llmConfig, llmTopP: 0.95 } });
+  const user = await openSettings();
+  expect(screen.getByRole("spinbutton", { name: /Top P/ })).toHaveValue(0.95);
+  fireEvent.change(screen.getByLabelText("Model name (optional)"), { target: { value: "other-model" } });
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  const { llmConfig } = vi.mocked(api.updateUserConfig).mock.calls[0][0];
+  expect(llmConfig?.llmModel).toBe("other-model");
+  expect(llmConfig?.llmTopP).toBeUndefined();
+});
+
 it.each([
   ["Analysis parameters", "Maximum files to analyze", "8", { maxAnalyzeFiles: 8 }],
   ["Git integration", "GitHub token (optional)", "personal-token", { githubToken: "personal-token" }],
