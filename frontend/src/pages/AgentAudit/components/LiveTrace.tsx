@@ -26,6 +26,7 @@ const connections: Record<TraceConnection, string> = {
 
 const noPositions: TracePosition[] = [];
 const noTree: AgentTreeNode[] = [];
+const VISIBLE_PAGE_SIZE = 120;
 
 function useTraceView(positions: TracePosition[], tree: AgentTreeNode[], agent: string) {
   const { names, idsByName, runningNames } = useMemo(() => {
@@ -144,12 +145,25 @@ function LiveTrace({ trace, state, view, findingsById, task, running, agent, onA
   state: TraceState; view: TraceView; autoScroll: boolean; onPause: () => void;
 }) {
   const { t: translate } = useTranslation();
-  const [limit, setLimit] = useState(120);
+  const [limit, setLimit] = useState(VISIBLE_PAGE_SIZE);
+  const [historyOrder, setHistoryOrder] = useState<number | null>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const { entries, agents, runningNames } = view;
   useEffect(() => {
+    if (autoScroll) setHistoryOrder(null);
     if (autoScroll && viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight;
   }, [autoScroll, entries, state.rows]);
+  const start = historyOrder === null || autoScroll ? Math.max(0, entries.length - limit)
+    : Math.max(0, entries.findIndex(position => position.order >= historyOrder));
+  async function loadEarlier() {
+    onPause();
+    if (await trace.loadEarlier()) {
+      // Open the fetched page without mounting every intervening card.
+      setHistoryOrder(trace.journal.getSnapshot().positions[0]?.order ?? null);
+      setLimit(VISIBLE_PAGE_SIZE);
+      if (viewport.current) viewport.current.scrollTop = 0;
+    }
+  }
   const action = running ? runningNames.join(", ") || task.current_step || task.current_phase : statusLabels[task.status] ?? task.status;
 
   return <>
@@ -161,9 +175,17 @@ function LiveTrace({ trace, state, view, findingsById, task, running, agent, onA
       <span>{trace.error}</span><Button size="sm" variant="outline" onClick={trace.retry}>{translate("common:retry")}</Button>
     </div>}
     <div ref={viewport} tabIndex={0} aria-label={translate("agent:executionTrace")} className="custom-scrollbar max-h-[65svh] min-h-0 flex-1 overflow-y-auto bg-muted/20 p-4 lg:max-h-none lg:p-5">
-      {state.trimmed > 0 && <p className="mb-2 text-xs text-muted-foreground">{translate("agent:olderTraceRecordsOmitted", { count: state.trimmed })}</p>}
-      {entries.length > limit && <Button className="mb-2" variant="outline" size="sm" onClick={() => { onPause(); setLimit(limit + 120); }}>{translate("agent:loadEarlierRecords")}</Button>}
-      {entries.length ? <ol className="space-y-2.5">{entries.slice(-limit).map(position => {
+      {trace.earlierError && <p role="alert" className="mb-2 text-xs text-destructive">{trace.earlierError}</p>}
+      {trace.hasEarlierHistory && <Button className="mb-2 mr-2" variant="outline" size="sm" disabled={trace.loadingEarlier} onClick={loadEarlier}>
+        {translate(trace.loadingEarlier ? "common:loading" : "agent:loadEarlierServerLogs")}
+      </Button>}
+      {start > 0 && <Button className="mb-2" variant="outline" size="sm" onClick={() => {
+        onPause();
+        const count = Math.min(start, VISIBLE_PAGE_SIZE);
+        setHistoryOrder(entries[start - count].order);
+        setLimit(limit + count);
+      }}>{translate("agent:loadEarlierRecords")}</Button>}
+      {entries.length ? <ol className="space-y-2.5">{entries.slice(start, start + limit).map(position => {
         const row = state.rows[position.row - state.firstRow];
         const agentId = view.resolveAgent(position.agent);
         const call = position.call !== undefined && row.kind === "tools" ? row.calls[position.call - (row.firstCall ?? 0)] : undefined;
@@ -172,6 +194,9 @@ function LiveTrace({ trace, state, view, findingsById, task, running, agent, onA
           finding={row.kind === "event" && row.findingId ? findingsById.get(row.findingId) : undefined} />;
       })}</ol>
         : <Empty>{trace.connection === "loading" ? translate("agent:loadingTraceProgress") : translate("agent:noMatchingTraceRecords")}</Empty>}
+      {start + limit < entries.length && <Button className="mt-2" variant="outline" size="sm" onClick={() => setLimit(limit + VISIBLE_PAGE_SIZE)}>
+        {translate("agent:showLaterRecords")}
+      </Button>}
     </div>
     <footer className="relative flex h-10 shrink-0 items-center justify-between gap-2 overflow-hidden border-t border-border bg-card px-4 font-mono text-[11px]">
       <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-0 bg-primary/10 motion-safe:transition-[width]" style={{ width: `${task.progress_percentage}%` }} />

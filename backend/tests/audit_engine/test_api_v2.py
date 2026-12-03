@@ -503,6 +503,40 @@ def test_nested_artifact_finding_frames(artifact, event_type, message_parts):
     assert all(part in frame["message"] for part in message_parts)
 
 
+async def test_events_list_pages_in_both_directions_and_counts_only_the_authorized_task(api_env):
+    client = api_env["client"]
+    project = {"project_id": api_env["project"].id}
+    task_id = (await client.post("/api/v1/agent-tasks/", json=project)).json()["id"]
+    other_task_id = (await client.post("/api/v1/agent-tasks/", json=project)).json()["id"]
+    async with api_env["session_factory"]() as db:
+        for row_id, sequence in [("e9", 9), ("e5b", 5), ("e2", 2), ("e5a", 5), ("e8", 8)]:
+            db.add(AgentEvent(id=row_id, task_id=task_id, event_type="info", sequence=sequence))
+        db.add(AgentEvent(task_id=other_task_id, event_type="info", sequence=7))
+        await db.commit()
+
+    url = f"/api/v1/agent-tasks/{task_id}/events/list"
+    for params, expected_ids in [
+        ({"before_sequence": 10, "limit": 2}, ["e8", "e9"]),
+        ({"before_sequence": 8, "limit": 2}, ["e5a", "e5b"]),
+        ({"before_sequence": 8, "limit": 1}, ["e5b"]),
+        ({"before_sequence": 5, "limit": 2}, ["e2"]),
+        ({"before_sequence": 2}, []),
+        ({"limit": 1}, ["e2"]),
+        ({"after_sequence": 5, "limit": 1}, ["e8"]),
+        ({"after_sequence": 5, "before_sequence": 2}, ["e8", "e9"]),
+    ]:
+        response = await client.get(url, params=params)
+        assert response.status_code == 200
+        assert [row["id"] for row in response.json()] == expected_ids
+        assert response.headers["X-Total-Count"] == "5"
+
+    assert (await client.get(url, params={"before_sequence": 0})).status_code == 422
+    api_env["set_user"](api_env["other"])
+    forbidden = await client.get(url, params={"before_sequence": 10})
+    assert forbidden.status_code == 403
+    assert "X-Total-Count" not in forbidden.headers
+
+
 async def test_sse_replay_and_live_stream_and_events_list(api_env):
     client = api_env["client"]
     session_factory = api_env["session_factory"]

@@ -10,13 +10,14 @@ import { SessionExpiredError } from "@/shared/api/serverClient";
 import { finding, task, treeNodes } from "./fixtures";
 import AgentAuditPage from "../index";
 import { useAgentAuditState } from "../hooks/useAgentAuditState";
+import { MAX_TRACE_ROWS } from "../trace";
 import { EvidenceChainViewer } from "../components/FindingsPanel";
 import { elapsedTime, findingGroup, isV2Task, locationLabel, orderedEvidence, percent, tierLabel, verdictLabel } from "../workbench";
 
 vi.mock("@/shared/api/agentTasks", async importOriginal => ({
   ...await importOriginal<typeof api>(),
   getAgentTask: vi.fn(), getAgentFindings: vi.fn(), getAgentTree: vi.fn(), getAgentSlices: vi.fn(),
-  getAgentBlackboard: vi.fn(), getAgentSignals: vi.fn(), getAgentEvents: vi.fn(), updateAgentFinding: vi.fn(),
+  getAgentBlackboard: vi.fn(), getAgentSignals: vi.fn(), getAgentEvents: vi.fn(), listAgentEvents: vi.fn(), updateAgentFinding: vi.fn(),
   streamAgentEvents: vi.fn(), resumeAgentTask: vi.fn(),
 }));
 afterEach(cleanup);
@@ -429,6 +430,58 @@ describe("workbench route", () => {
     const selectedSlice = screen.getByText("跳过模块").closest("details")!;
     expect(selectedSlice.parentElement?.closest("details")).toHaveAttribute("open");
     expect(within(selectedSlice).getByText("other.ts")).toBeVisible();
+  });
+
+  it("pauses auto-scroll and opens earlier server logs, including a short final page with sequence gaps", async () => {
+    vi.mocked(api.getAgentEvents).mockResolvedValue(Array.from({ length: 125 }, (_, i) => recorded(i + 50, `日志 ${i + 50}`)));
+    let deliver!: (page: api.AgentEvent[]) => void;
+    vi.mocked(api.listAgentEvents).mockRejectedValueOnce(new Error("offline"))
+      .mockImplementationOnce(() => new Promise(resolve => { deliver = resolve; }));
+    renderTask();
+    const load = await screen.findByRole("button", { name: "加载更早的服务器日志" });
+    await userEvent.click(load);
+    expect(await screen.findByRole("alert")).toHaveTextContent("加载更早的服务器日志失败");
+    await userEvent.click(load);
+    expect(load).toBeDisabled();
+    expect(api.listAgentEvents).toHaveBeenLastCalledWith("task", { before_sequence: 50, limit: 500 }, expect.any(AbortSignal));
+    expect(screen.getByRole("button", { name: "自动滚动" })).toHaveAttribute("aria-pressed", "false");
+    await act(async () => deliver([recorded(3, "最早的日志"), recorded(25, "另一条旧日志")]));
+    expect(await screen.findByText("最早的日志")).toBeVisible();
+    expect(screen.getByText("另一条旧日志")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "加载更早的服务器日志" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText("日志 174")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "显示后续记录" }));
+    expect(screen.getByText("日志 174")).toBeVisible();
+  });
+
+  it("keeps the requested page boundary when live events arrive during a backwards read", async () => {
+    const history = Array.from({ length: MAX_TRACE_ROWS + 1 }, (_, i) => recorded(i + 1, String(i + 1)));
+    vi.mocked(api.getAgentTask).mockResolvedValue(task({ status: "running" }));
+    vi.mocked(api.getAgentEvents).mockImplementation(async (_, params) => {
+      const after = params?.after_sequence ?? 0;
+      return history.slice(after, after + 500);
+    });
+    let send!: () => void;
+    const live = new Promise<void>(resolve => { send = resolve; });
+    vi.mocked(api.streamAgentEvents).mockImplementation(async function* (_id, _after, signal, onOpen) {
+      onOpen?.();
+      await live;
+      yield recorded(history.length + 1, "live");
+      await new Promise(resolve => signal?.addEventListener("abort", resolve, { once: true }));
+    });
+    let deliver!: (page: api.AgentEvent[]) => void;
+    vi.mocked(api.listAgentEvents).mockImplementation(() => new Promise(resolve => { deliver = resolve; }));
+    const { result } = renderHook(() => useAgentAuditState("task"));
+    await waitFor(() => expect(result.current.trace.connection).toBe("live"));
+    let request!: Promise<boolean>;
+    act(() => { request = result.current.trace.loadEarlier(); });
+    expect(api.listAgentEvents).toHaveBeenCalledWith("task", { before_sequence: 2, limit: 500 }, expect.any(AbortSignal));
+    send();
+    await waitFor(() => expect(result.current.trace.journal.getSnapshot().sequence).toBe(history.length + 1));
+    await act(async () => { deliver(history.slice(0, 1)); await request; });
+    expect(result.current.trace.rows.map(row => row.key)).toEqual([...history.map(event => event.id), String(history.length + 1)]);
+    expect(result.current.trace.hasEarlierHistory).toBe(false);
   });
 
   it("shows live text and replaces it with its durable result while auto-scroll is paused", async () => {

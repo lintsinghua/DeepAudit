@@ -1,8 +1,10 @@
 import { uiLocale } from "@/i18n";
 import { useTranslation } from "react-i18next";
 import { memo, useId, useState } from "react";
-import { ArrowDownRight, ArrowRight, Bot, CheckCircle2, ChevronDown, Loader2, ShieldCheck, XCircle, Zap } from "lucide-react";
-import { cn } from "@/shared/utils/utils";
+import { ArrowDownRight, ArrowRight, Bot, CheckCircle2, ChevronDown, Copy, Loader2, ShieldCheck, XCircle, Zap } from "lucide-react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { cn, copyToClipboard } from "@/shared/utils/utils";
 import { LOG_TYPE_CONFIG, SEVERITY_COLORS } from "../constants";
 import { traceLabels } from "../trace";
 import type { LogEntryProps } from "../types";
@@ -27,6 +29,33 @@ const timeFormats = {
   "zh-CN": new Intl.DateTimeFormat("zh-CN", timeOptions),
   "en-US": new Intl.DateTimeFormat("en-US", timeOptions),
 };
+
+const PREVIEW_CHARS = 2_000;
+
+function LogContent({ text, className }: { text: string; className?: string }) {
+  const { t } = useTranslation();
+  const [full, setFull] = useState(false);
+  const id = useId();
+  const long = text.length > PREVIEW_CHARS;
+  async function copy() {
+    try {
+      await copyToClipboard(text);
+      toast.success(t("common:copiedToClipboard"));
+    } catch {
+      toast.error(t("agent:copyFailed"));
+    }
+  }
+  return <div className={className}>
+    <pre id={id} className="audit-terminal text-xs">{(long && !full ? text.slice(0, PREVIEW_CHARS) : text) || "—"}</pre>
+    {text && <div className="mt-1 flex items-center gap-1">
+      {long && <Button type="button" variant="ghost" size="sm" className="h-6 px-2 text-xs" aria-expanded={full} aria-controls={id}
+        onClick={() => setFull(value => !value)}>{t(full ? "agent:collapse" : "agent:showFullContent")}</Button>}
+      <Button type="button" variant="ghost" size="sm" className="h-6 gap-1 px-2 text-xs [&_svg]:size-3" onClick={copy}>
+        <Copy aria-hidden="true" />{t("common:copy")}
+      </Button>
+    </div>}
+  </div>;
+}
 
 export const LogEntry = memo(function LogEntry({ row, call, agentId, agentName, finding, onAgent, onFinding }: LogEntryProps) {
   const { t: translate } = useTranslation();
@@ -57,7 +86,7 @@ export const LogEntry = memo(function LogEntry({ row, call, agentId, agentName, 
         <time dateTime={timestamp} className="shrink-0 tabular-nums text-muted-foreground">{Number.isFinite(time) ? timeFormats[uiLocale()].format(time) : "—"}</time>
         <Zap aria-hidden="true" className="size-3 shrink-0 text-muted-foreground/50" />
         <span className="audit-log-title min-w-0 flex-1 truncate text-xs font-medium text-foreground" title={title}>
-          {title}{call?.input && <span className="ml-2 font-normal text-muted-foreground">{formatTitle(call.input.replace(/\s+/g, " ")).slice(0, 120)}</span>}
+          {title}{call?.input && <span className="ml-2 font-normal text-muted-foreground">{formatTitle(call.input.slice(0, 120).replace(/\s+/g, " ")).slice(0, 120)}</span>}
         </span>
         {toolState && <span title={toolState.label} className={cn("inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 uppercase", toolState.color)}>
           <toolState.icon className={cn("size-3", call?.status === "running" && "motion-safe:animate-spin")} /><span className="audit-tool-state">{toolState.label}</span>
@@ -90,13 +119,13 @@ export const LogEntry = memo(function LogEntry({ row, call, agentId, agentName, 
     {open && expandable && <div id={detailId} className="mx-3 mb-3 overflow-hidden rounded-md border border-border bg-card text-foreground motion-safe:animate-in motion-safe:fade-in-0">
       <div className="break-words border-b border-border bg-muted/50 px-3 py-1 font-mono text-[11px] tracking-wider text-muted-foreground">{call ? "Input / Output" : title}</div>
       {call ? <dl className="space-y-2 p-3 font-mono text-xs">
-        <dt className="text-muted-foreground">Input</dt><dd><pre className="audit-terminal">{call.input || "—"}</pre></dd>
-        <dt className="text-muted-foreground">Output</dt><dd><pre className="audit-terminal">{call.output || "—"}</pre></dd>
+        <dt className="text-muted-foreground">Input</dt><dd><LogContent text={call.input} /></dd>
+        <dt className="text-muted-foreground">Output</dt><dd><LogContent text={call.output} /></dd>
       </dl> : event?.reasoning ? <div className="space-y-2 p-3">
         <p className="whitespace-pre-wrap break-words text-sm">{event.reasoning}</p>
         <details><summary className="w-fit cursor-pointer rounded font-mono text-[11px] text-muted-foreground">{translate("agent:eventData")}</summary>
-          <pre className="audit-terminal mt-1 text-xs">{event.detail}</pre></details>
-      </div> : <pre className="audit-terminal p-3 text-xs">{event?.detail || title}</pre>}
+          <LogContent text={event.detail} className="mt-1" /></details>
+      </div> : <LogContent text={event?.detail || title} className="p-3" />}
     </div>}
   </li>;
 });

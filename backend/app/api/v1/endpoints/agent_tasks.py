@@ -982,21 +982,27 @@ async def get_agent_tree(
 @router.get("/{task_id}/events/list", response_model=list[AgentEventResponse])
 async def list_agent_events(
     task_id: str,
+    response: Response,
     after_sequence: int = Query(0, ge=0),
+    before_sequence: Optional[int] = Query(None, ge=1),
     limit: int = Query(500, ge=1, le=1000),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
 ) -> list[AgentEventResponse]:
     await _get_authorized_task(db, task_id, current_user)
-    rows = (
-        await db.execute(
-            select(AgentEvent)
-            .where(AgentEvent.task_id == task_id, AgentEvent.sequence > after_sequence)
-            .order_by(AgentEvent.sequence.asc())
-            .limit(limit)
+    task_events = AgentEvent.task_id == task_id
+    total = await db.scalar(select(func.count()).select_from(AgentEvent).where(task_events))
+    response.headers["X-Total-Count"] = str(total)
+    history = select(AgentEvent).where(task_events)
+    if before_sequence is not None and after_sequence == 0:
+        page = history.where(AgentEvent.sequence < before_sequence).order_by(
+            AgentEvent.sequence.desc(), AgentEvent.id.desc()
         )
-    ).scalars().all()
-    return [_serialize_event(r) for r in rows]
+        rows = (await db.scalars(page.limit(limit))).all()
+        return [_serialize_event(row) for row in reversed(rows)]
+
+    page = history.where(AgentEvent.sequence > after_sequence).order_by(AgentEvent.sequence.asc())
+    return [_serialize_event(row) for row in await db.scalars(page.limit(limit))]
 
 
 @router.get("/{task_id}/events/export")

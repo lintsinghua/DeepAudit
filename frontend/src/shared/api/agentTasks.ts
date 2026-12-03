@@ -316,11 +316,16 @@ export async function cancelAgentTask(taskId: string): Promise<{ message: string
 /**
  * 获取 Agent 任务事件列表
  */
-export async function getAgentEvents(
+export async function listAgentEvents(
   taskId: string,
-  params?: { after_sequence?: number; limit?: number }
+  params?: { after_sequence?: number; before_sequence?: number; limit?: number },
+  signal?: AbortSignal,
 ): Promise<AgentEvent[]> {
-  const response = await apiClient.get(`/agent-tasks/${taskId}/events/list`, { params });
+  const response = await apiClient.get<AgentEvent[]>(`/agent-tasks/${taskId}/events/list`, {
+    params, signal,
+    // The live journal holds its oldest page in place for the duration of a backward read.
+    ...(params?.before_sequence && !params.after_sequence && { timeout: 30_000 }),
+  });
   return response.data;
 }
 
@@ -333,6 +338,8 @@ export async function exportAgentEvents(
   });
   return response.data;
 }
+
+export const getAgentEvents = listAgentEvents;
 
 /**
  * 获取 Agent 任务发现列表

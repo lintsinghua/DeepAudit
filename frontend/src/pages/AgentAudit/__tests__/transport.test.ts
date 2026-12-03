@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { apiClient, AUTH_EXPIRED_EVENT, SessionExpiredError } from "@/shared/api/serverClient";
-import { getAgentBlackboard, getAgentFindings, getAgentSignals, getAgentSlices, getAgentTree, SSE_IDLE_TIMEOUT_MS, streamAgentEvents, updateAgentFinding } from "@/shared/api/agentTasks";
+import { getAgentBlackboard, getAgentFindings, getAgentSignals, getAgentSlices, getAgentTree, listAgentEvents, SSE_IDLE_TIMEOUT_MS, streamAgentEvents, updateAgentFinding } from "@/shared/api/agentTasks";
 
 beforeEach(() => { vi.stubGlobal("localStorage", jsdom.window.localStorage); });
 afterEach(() => {
@@ -30,11 +30,14 @@ describe("workbench transport", () => {
     await getAgentSlices("task");
     await getAgentSignals("task", { tool_name: "semgrep", triage_status: "pending" });
     await getAgentBlackboard("task", "entrypoint");
+    const signal = new AbortController().signal;
+    await listAgentEvents("task", { before_sequence: 37, limit: 500 }, signal);
     expect(get.mock.calls).toEqual([
       ["/agent-tasks/task/findings", { params: filters }],
       ["/agent-tasks/task/slices"],
       ["/agent-tasks/task/signals", { params: { tool_name: "semgrep", triage_status: "pending" } }],
       ["/agent-tasks/task/blackboard", { params: { note_type: "entrypoint" } }],
+      ["/agent-tasks/task/events/list", expect.objectContaining({ params: { before_sequence: 37, limit: 500 }, signal })],
     ]);
   });
 

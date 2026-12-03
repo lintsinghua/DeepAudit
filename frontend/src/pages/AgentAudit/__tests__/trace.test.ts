@@ -1,7 +1,111 @@
 import { describe, expect, it } from "vitest";
-import { emptyTrace, MAX_TRACE_ROWS, reduceTrace, type TraceEvent } from "../trace";
+import { emptyTrace, MAX_TRACE_ROWS, prependTrace, reduceTrace, type TraceEvent } from "../trace";
 
 describe("audit trace journal", () => {
+  it("restores trimmed pages in order, ignores overlap, and keeps the forward cursor", () => {
+    const events = Array.from({ length: MAX_TRACE_ROWS + 503 }, (_, i) => ({
+      id: `event-${i + 1}`, sequence: i + 1, type: "info", message: String(i + 1),
+    }));
+    const latest = reduceTrace(emptyTrace(), events);
+    expect(latest.earliestSequence).toBe(504);
+    const page = prependTrace(latest, events.slice(3, 505));
+    expect(page.rows.map(row => row.key)).toEqual(events.slice(3).map(event => event.id));
+    expect(page).toMatchObject({ earliestSequence: 4, trimmed: 3, sequence: events.length });
+    expect(prependTrace(page, events.slice(3, 503))).toBe(page);
+    const full = prependTrace(page, events.slice(0, 3));
+    expect(full.positions.map(p => full.rows[p.row - full.firstRow].key)).toEqual(events.map(event => event.id));
+    expect(full).toMatchObject({ earliestSequence: 1, trimmed: 0, sequence: events.length });
+    expect(reduceTrace(full, [events[0]]).rows).toEqual(full.rows);
+    const live = reduceTrace(full, [{ sequence: events.length + 1, type: "info" }]);
+    expect(live.rows).toHaveLength(events.length + 1);
+    expect(live.earliestSequence).toBe(1);
+    expect(latest.rows).toHaveLength(MAX_TRACE_ROWS);
+  });
+
+  it("paginates a partially retained batch from its first visible call", () => {
+    const events = [
+      { sequence: 1, type: "tool_batch_start", payload: { count: 5 } },
+      ...Array.from({ length: 5 }, (_, i) => ({
+        sequence: i + 2, type: "tool_call", tool_name: "read", payload: { call_id: String(i) },
+      })),
+      { sequence: 7, type: "tool_result", tool_name: "read", payload: { call_id: "1", output: "done" } },
+    ];
+    const partial = reduceTrace({ ...emptyTrace(), capacity: 3 }, events);
+    expect(partial.earliestSequence).toBe(4);
+    const full = prependTrace(partial, events.slice(0, 3));
+    expect(full.positions).toHaveLength(5);
+    expect(full.rows).toMatchObject([{ calls: [
+      { id: "0" }, { id: "1", output: "done", status: "completed" }, { id: "2" }, { id: "3" }, { id: "4" },
+    ] }]);
+  });
+
+  it("restores dense legacy token streams when a page has many events but few display rows", () => {
+    const events = Array.from({ length: 50 }, (_, i) => ({
+      type: "reasoning_delta", sequence: i + 1, agent_id: i % 2 ? "b" : "a", token: String(i % 10),
+    }));
+    let trace = reduceTrace({ ...emptyTrace(), capacity: 4 }, events);
+    expect(trace.earliestSequence).toBeGreaterThan(1);
+    while (trace.earliestSequence! > 1) {
+      const earlier = events.filter(event => event.sequence < trace.earliestSequence!).slice(-5);
+      const previousCursor = trace.earliestSequence!;
+      trace = reduceTrace(prependTrace(trace, earlier), []);
+      expect(trace.earliestSequence).toBeLessThan(previousCursor);
+    }
+    expect(trace.rows).toMatchObject([{ agent: "a", text: "02468".repeat(5) }, { agent: "b", text: "13579".repeat(5) }]);
+  });
+
+  it("rejoins calls and thoughts across page boundaries and retains later live updates", () => {
+    const recent = reduceTrace(emptyTrace(), [
+      { sequence: 3, type: "tool_result", tool_name: "read", tool_output: "result" },
+      { sequence: 4, type: "thinking_delta", agent_id: "a", token: "B" },
+      { type: "thinking_delta", agent_id: "a", token: "C" },
+      { type: "thinking_delta", agent_id: "a", token: "D" },
+      { sequence: 5, type: "tool_call", tool_name: "write" },
+    ]);
+    const joined = prependTrace(recent, [
+      { sequence: 1, type: "tool_call", tool_name: "read", tool_input: "input" },
+      { sequence: 2, type: "thinking_delta", agent_id: "a", token: "A" },
+    ]);
+    const next = reduceTrace(joined, [
+      { sequence: 6, type: "tool_result", tool_name: "write", tool_output: "written" },
+      { type: "thinking_delta", agent_id: "a", token: "E" },
+    ]);
+    expect(next.rows).toMatchObject([
+      { calls: [{ status: "completed", input: "input", output: "result" }] },
+      { text: "ABCDE", streaming: true },
+      { calls: [{ status: "completed", output: "written" }] },
+    ]);
+    expect(recent.rows[1]).toMatchObject({ text: "BCD" });
+  });
+
+  it("recovers a result that updated an older call before its row was evicted", () => {
+    const start = { sequence: 1, type: "tool_call", tool_name: "read", tool_input: "file" };
+    const recent = reduceTrace(emptyTrace(), [
+      start, { sequence: 2, type: "info" }, { sequence: 3, type: "tool_result", tool_name: "read", tool_output: "late result" },
+      ...Array.from({ length: MAX_TRACE_ROWS - 1 }, (_, i) => ({ sequence: i + 4, type: "info" })),
+    ]);
+    expect(recent.earliestSequence).toBe(2);
+    const full = prependTrace(recent, [start]);
+    expect(full.positions).toHaveLength(MAX_TRACE_ROWS + 1);
+    expect(full.rows[0]).toMatchObject({ calls: [{ input: "file", output: "late result", status: "completed" }] });
+  });
+
+  it("retains long formatted tool and event data up to the detail safety limit", () => {
+    const text = "a".repeat(4_000) + "\nend";
+    const input = { path: text };
+    const { rows } = reduceTrace(emptyTrace(), [
+      { type: "tool_call", tool_name: "read", tool_input: input },
+      { type: "tool_result", tool_name: "read", tool_output: text },
+      { type: "info", payload: input },
+      { type: "tool_result", tool_output: "x".repeat(100_001) },
+    ]);
+    expect(rows).toMatchObject([
+      { calls: [{ input: JSON.stringify(input, null, 2), output: text }] },
+      { detail: JSON.stringify(input, null, 2) },
+      { calls: [{ output: "x".repeat(100_000) + "\n... (truncated)" }] },
+    ]);
+  });
+
   it("keeps the newest rows, expires pending references and updates retained rows in place", () => {
     const trace = reduceTrace(emptyTrace(), [
       { type: "thinking_delta", agent_id: "old", message: "expired" },
@@ -127,7 +231,7 @@ describe("audit trace journal", () => {
     const trace = reduceTrace(emptyTrace(), frames.map((frame, index) => ({ sequence: index + 1, agent_id: "a", ...frame })));
     expect(trace.rows).toHaveLength(2);
     expect(trace.rows[0]).toMatchObject({ kind: "tools", count: 2, calls: [
-      { id: "one", name: "read_file", status: "failed", input: expect.stringContaining("a.ts"), output: expect.stringContaining("(truncated)") },
+      { id: "one", name: "read_file", status: "failed", input: expect.stringContaining("a.ts"), output: "x".repeat(1000) },
       { id: "two", status: "completed", output: "second", duration: 14 },
     ] });
     expect(trace.rows[1]).toMatchObject({ agent: "b", calls: [{ id: "one", status: "running" }] });

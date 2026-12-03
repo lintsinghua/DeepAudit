@@ -4,10 +4,10 @@ import { SessionExpiredError } from "@/shared/api/serverClient";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   getAgentBlackboard, getAgentEvents, getAgentFindings, getAgentSignals, getAgentSlices,
-  getAgentTask, getAgentTree, streamAgentEvents,
+  getAgentTask, getAgentTree, listAgentEvents, streamAgentEvents,
 } from "@/shared/api/agentTasks";
 import { buildAgentTree, isTaskRunning } from "../utils";
-import { emptyTrace, reduceTrace, type TraceEvent } from "../trace";
+import { emptyTrace, prependTrace, reduceTrace, type TraceEvent } from "../trace";
 import { isV2Task } from "../workbench";
 
 export interface AuditResource<T> {
@@ -64,10 +64,13 @@ type TraceMode = "loading" | "live" | "history";
 export type TraceConnection = "loading" | "connecting" | "live" | "history" | "retrying" | "error";
 const terminalEvents = new Set(["task_complete", "task_cancel", "task_error", "task_end"]);
 const liveDeltas = new Set(["reasoning_delta", "thinking_delta"]);
+const EVENT_PAGE_SIZE = 500;
 
 function createTraceJournal() {
   let state = emptyTrace();
+  let readingEarlier = false;
   const listeners = new Set<() => void>();
+  const notify = () => listeners.forEach(listener => listener());
   return {
     getSnapshot: () => state,
     subscribe(listener: () => void) {
@@ -75,8 +78,21 @@ function createTraceJournal() {
       return () => { listeners.delete(listener); };
     },
     append(events: TraceEvent[]) {
-      state = reduceTrace(state, events);
-      listeners.forEach(listener => listener());
+      state = reduceTrace(state, events, readingEarlier);
+      notify();
+    },
+    async prepend(read: () => Promise<TraceEvent[]>) {
+      // Keep the requested boundary in place while newer live or replay events arrive.
+      readingEarlier = true;
+      try {
+        const page = await read();
+        state = prependTrace(state, page);
+        return page;
+      } finally {
+        readingEarlier = false;
+        state = reduceTrace(state, []);
+        notify();
+      }
     },
   };
 }
@@ -87,6 +103,38 @@ function useTrace(taskId: string, mode: TraceMode, onChanges: (types: Set<string
   const [error, setError] = useState<string | null>(null);
   const [attempt, retry] = useReducer((value: number) => value + 1, 0);
   const cursor = useRef(0);
+  const earlierRequest = useRef<AbortController | null>(null);
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const [earlierError, setEarlierError] = useState<string | null>(null);
+  const [historyStart, setHistoryStart] = useState<number | null>(null);
+  useEffect(() => () => earlierRequest.current?.abort(), [taskId]);
+
+  function earlierCursor() {
+    const { earliestSequence, trimmed } = journal.getSnapshot();
+    return earliestSequence != null && earliestSequence > (historyStart ?? 0) && (trimmed > 0 || earliestSequence > 1)
+      ? earliestSequence : null;
+  }
+
+  async function loadEarlier() {
+    const before = earlierCursor();
+    if (earlierRequest.current || before == null) return false;
+    const controller = new AbortController();
+    earlierRequest.current = controller;
+    setLoadingEarlier(true);
+    setEarlierError(null);
+    try {
+      const page = await journal.prepend(() => listAgentEvents(taskId, { before_sequence: before, limit: EVENT_PAGE_SIZE }, controller.signal));
+      if (controller.signal.aborted) return false;
+      if (page.length < EVENT_PAGE_SIZE) setHistoryStart(page[0]?.sequence ?? before);
+      return page.length > 0;
+    } catch {
+      if (!controller.signal.aborted) setEarlierError(i18n.t("agent:couldNotLoadEarlierLogs"));
+      return false;
+    } finally {
+      earlierRequest.current = null;
+      if (!controller.signal.aborted) setLoadingEarlier(false);
+    }
+  }
 
   useEffect(() => {
     if (mode === "loading") return;
@@ -114,11 +162,11 @@ function useTrace(taskId: string, mode: TraceMode, onChanges: (types: Set<string
     async function replay(collectChanges: boolean) {
       while (!controller.signal.aborted) {
         const after = cursor.current;
-        const page = await getAgentEvents(taskId, { after_sequence: after, limit: 500 });
+        const page = await getAgentEvents(taskId, { after_sequence: after, limit: EVENT_PAGE_SIZE });
         if (controller.signal.aborted) return;
         append(page, "history");
         if (collectChanges) for (const event of page) changes.add(event.event_type);
-        if (page.length < 500) return;
+        if (page.length < EVENT_PAGE_SIZE) return;
         if (cursor.current <= after) throw new Error(i18n.t("agent:theExecutionTraceCursorDidNotAdvance"));
       }
     }
@@ -201,7 +249,10 @@ function useTrace(taskId: string, mode: TraceMode, onChanges: (types: Set<string
       flush();
     };
   }, [taskId, mode, attempt, onChanges, journal]);
-  return { journal, get rows() { return journal.getSnapshot().rows; }, connection, error, retry };
+  return {
+    journal, get rows() { return journal.getSnapshot().rows; }, connection, error, retry,
+    get hasEarlierHistory() { return earlierCursor() != null; }, loadingEarlier, earlierError, loadEarlier,
+  };
 }
 
 export function useAgentAuditState(taskId: string) {
