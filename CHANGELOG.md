@@ -2,6 +2,33 @@
 
 All notable changes to this project will be documented in this file.
 
+## [4.0.3] - 2026-12-03
+
+### Added
+
+- Native Bitbucket repository support with workspace/project/repository token or `username:password` Basic credentials (`BITBUCKET_TOKEN`, `BITBUCKET_ORIGIN`), branch listing, cloning, and system configuration UI (#38).
+- Native Gitblit repository support with HTTP Basic or federation token authentication (`GITBLIT_TOKEN`, `GITBLIT_ORIGIN`), `/r/` and `/git/` repository URL parsing, and branch enumeration via `info/refs` (#209).
+- Markdown report export for file-by-file scan tasks alongside JSON and PDF exports (#169).
+- Multi-criteria filtering (search, severity, issue/vulnerability type, triage status) and expanded triage statuses (`confirmed`, `suspicious` / `needs_review`) across Task Detail, Project Issues, and Agent Findings (#77).
+- Streaming Agent activity log export (`GET /api/v1/agent-tasks/{task_id}/events/export`) in JSON and Markdown formats with optional sub-agent filtering and automatic credential redaction (#224).
+- Optional `SCAN_EXTRA_EXTENSIONS` setting for custom file extensions (#102) and optional `LLM_TOP_P` setting that remains omitted when unset (#212).
+- GitHub Actions `Backend Ruff` workflow and `scripts/check_ruff.py` enforcing Ruff lint and formatting on changed backend files (#86).
+
+### Fixed
+
+- Restore earlier Agent activity logs beyond the live buffer window via incremental history loading and show full unclipped payload details on log entry expansion (#162).
+- Scan and deterministically index MyBatis XML mappers to surface dynamic `${...}` SQL injection paths (#70).
+- Centralize backend scannable file extensions and include `.vue` single-file components in scanning and indexing (#102).
+- Enforce `LLM_CONCURRENCY` limits and `LLM_GAP_MS` request pacing consistently during file-by-file scans (#192).
+- Omit unset `top_p` from LLM requests so strict providers such as Moonshot Kimi K2.5 do not reject requests (#212).
+- Support server-side pagination and search beyond the first 100 projects in the Projects view (#186).
+- Prevent React DOM reconciliation crashes (`removeChild` / `insertBefore`) when browser translation extensions relocate text nodes (#216, #219).
+- Make sidebar navigation independently scrollable on short viewports so lower menu items remain reachable (#207).
+
+### Docs
+
+- Updated `CVEList.md` and multilingual READMEs with 6 OpenClaw CVE IDs and VulnCheck CVSS v3.1 base scores (55 CVEs across 17 projects).
+
 ## [4.0.2] - 2026-12-03
 
 ### Fixed
