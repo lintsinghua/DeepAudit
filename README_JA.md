@@ -100,7 +100,7 @@
 
 <div align="center">
 
-### **DeepAudit（クローズドソース版）はすでに 49 件の CVE 番号と 6 件の GHSA セキュリティアドバイザリを獲得 🦞**
+### **DeepAudit（クローズドソース版）で発見した脆弱性のうち、OpenClaw の 6 件を含む 55 件に CVE 番号が付与されました 🦞**
 ### **17 の著名なオープンソースプロジェクトが対象**
 
 </div>
@@ -109,14 +109,14 @@
 
 DeepAudit の内部テスト版は [OpenClaw](https://github.com/openclaw/openclaw) プロジェクトに対して深度セキュリティ監査を実施し、**6 件のセキュリティ脆弱性**を発見しました。いずれも公式に確認され、セキュリティアドバイザリ（GHSA）が公開されています。コマンドインジェクション、署名検証バイパス、リモートコード実行、認証情報漏洩、リソース枯渇、機密情報漏洩など複数の High レベル脆弱性を含みます。
 
-| GHSA 番号 | プロジェクト | 人気度 | 脆弱性タイプ | 深刻度 |
-|:---|:---|:---:|:---|:----:|
-| [GHSA-g353-mgv3-8pcj](https://github.com/advisories/GHSA-g353-mgv3-8pcj) | OpenClaw | [![Stars](https://img.shields.io/github/stars/openclaw/openclaw?style=social)](https://github.com/openclaw/openclaw/stargazers) | Signature Verification Bypass | 8.6 |
-| [GHSA-99qw-6mr3-36qr](https://github.com/advisories/GHSA-99qw-6mr3-36qr) | OpenClaw | [![Stars](https://img.shields.io/github/stars/openclaw/openclaw?style=social)](https://github.com/openclaw/openclaw/stargazers) | Code Execution | 8.5 |
-| [GHSA-7h7g-x2px-94hj](https://github.com/advisories/GHSA-7h7g-x2px-94hj) | OpenClaw | [![Stars](https://img.shields.io/github/stars/openclaw/openclaw?style=social)](https://github.com/openclaw/openclaw/stargazers) | Credential Exposure | 6.9 |
-| [GHSA-g2f6-pwvx-r275](https://github.com/openclaw/openclaw/security/advisories/GHSA-g2f6-pwvx-r275) | OpenClaw | [![Stars](https://img.shields.io/github/stars/openclaw/openclaw?style=social)](https://github.com/openclaw/openclaw/stargazers) | Command Injection | Medium |
-| [GHSA-jq3f-vjww-8rq7](https://github.com/openclaw/openclaw/security/advisories/GHSA-jq3f-vjww-8rq7) | OpenClaw | [![Stars](https://img.shields.io/github/stars/openclaw/openclaw?style=social)](https://github.com/openclaw/openclaw/stargazers) | Resource Exhaustion | High |
-| [GHSA-xwcj-hwhf-h378](https://github.com/openclaw/openclaw/security/advisories/GHSA-xwcj-hwhf-h378) | OpenClaw | [![Stars](https://img.shields.io/github/stars/openclaw/openclaw?style=social)](https://github.com/openclaw/openclaw/stargazers) | Information Disclosure | Medium |
+| CVE 番号 | GHSA 番号 | プロジェクト | 人気度 | 脆弱性タイプ | CVSS |
+|:---|:---|:---|:---:|:---|:----:|
+| [CVE-2026-32974](https://nvd.nist.gov/vuln/detail/CVE-2026-32974) | [GHSA-g353-mgv3-8pcj](https://github.com/advisories/GHSA-g353-mgv3-8pcj) | OpenClaw | [![Stars](https://img.shields.io/github/stars/openclaw/openclaw?style=social)](https://github.com/openclaw/openclaw/stargazers) | Signature Verification Bypass | 8.6 |
+| [CVE-2026-32920](https://nvd.nist.gov/vuln/detail/CVE-2026-32920) | [GHSA-99qw-6mr3-36qr](https://github.com/advisories/GHSA-99qw-6mr3-36qr) | OpenClaw | [![Stars](https://img.shields.io/github/stars/openclaw/openclaw?style=social)](https://github.com/openclaw/openclaw/stargazers) | Code Execution | 8.4 |
+| [CVE-2026-33575](https://nvd.nist.gov/vuln/detail/CVE-2026-33575) | [GHSA-7h7g-x2px-94hj](https://github.com/advisories/GHSA-7h7g-x2px-94hj) | OpenClaw | [![Stars](https://img.shields.io/github/stars/openclaw/openclaw?style=social)](https://github.com/openclaw/openclaw/stargazers) | Credential Exposure | 7.5 |
+| [CVE-2026-32917](https://nvd.nist.gov/vuln/detail/CVE-2026-32917) | [GHSA-g2f6-pwvx-r275](https://github.com/openclaw/openclaw/security/advisories/GHSA-g2f6-pwvx-r275) | OpenClaw | [![Stars](https://img.shields.io/github/stars/openclaw/openclaw?style=social)](https://github.com/openclaw/openclaw/stargazers) | Command Injection | 9.8 |
+| [CVE-2026-32980](https://nvd.nist.gov/vuln/detail/CVE-2026-32980) | [GHSA-jq3f-vjww-8rq7](https://github.com/openclaw/openclaw/security/advisories/GHSA-jq3f-vjww-8rq7) | OpenClaw | [![Stars](https://img.shields.io/github/stars/openclaw/openclaw?style=social)](https://github.com/openclaw/openclaw/stargazers) | Resource Exhaustion | 7.5 |
+| [CVE-2026-32982](https://nvd.nist.gov/vuln/detail/CVE-2026-32982) | [GHSA-xwcj-hwhf-h378](https://github.com/openclaw/openclaw/security/advisories/GHSA-xwcj-hwhf-h378) | OpenClaw | [![Stars](https://img.shields.io/github/stars/openclaw/openclaw?style=social)](https://github.com/openclaw/openclaw/stargazers) | Information Disclosure | 7.5 |
 
 | CVE 番号 | プロジェクト | 人気度 | 脆弱性タイプ | CVSS |
 |:---|:---|:---:|:---|:----:|

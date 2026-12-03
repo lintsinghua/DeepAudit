@@ -100,7 +100,7 @@ Details: [Benchmark Evaluation](#-benchmark-evaluation)
 
 <div align="center">
 
-### **DeepAudit (Closed-Source Edition) has discovered and obtained 49 CVE IDs and 6 GHSA Security Advisories 🦞**
+### **DeepAudit (Closed-Source Edition) has identified 55 vulnerabilities with CVE IDs, including 6 in OpenClaw 🦞**
 ### **Across 17 well-known open-source projects**
 
 </div>
@@ -109,14 +109,14 @@ Details: [Benchmark Evaluation](#-benchmark-evaluation)
 
 The internal preview edition of DeepAudit performed a deep security audit on [OpenClaw](https://github.com/openclaw/openclaw) and has discovered **6 security vulnerabilities**, all officially confirmed and published as GitHub Security Advisories (GHSA). Findings cover command injection, signature verification bypass, remote code execution, credential exposure, resource exhaustion, and information disclosure, including multiple High-severity issues.
 
-| GHSA ID | Project | Popularity | Vulnerability Type | Severity |
-|:---|:---|:---:|:---|:----:|
-| [GHSA-g353-mgv3-8pcj](https://github.com/advisories/GHSA-g353-mgv3-8pcj) | OpenClaw | [![Stars](https://img.shields.io/github/stars/openclaw/openclaw?style=social)](https://github.com/openclaw/openclaw/stargazers) | Signature Verification Bypass | 8.6 |
-| [GHSA-99qw-6mr3-36qr](https://github.com/advisories/GHSA-99qw-6mr3-36qr) | OpenClaw | [![Stars](https://img.shields.io/github/stars/openclaw/openclaw?style=social)](https://github.com/openclaw/openclaw/stargazers) | Code Execution | 8.5 |
-| [GHSA-7h7g-x2px-94hj](https://github.com/advisories/GHSA-7h7g-x2px-94hj) | OpenClaw | [![Stars](https://img.shields.io/github/stars/openclaw/openclaw?style=social)](https://github.com/openclaw/openclaw/stargazers) | Credential Exposure | 6.9 |
-| [GHSA-g2f6-pwvx-r275](https://github.com/openclaw/openclaw/security/advisories/GHSA-g2f6-pwvx-r275) | OpenClaw | [![Stars](https://img.shields.io/github/stars/openclaw/openclaw?style=social)](https://github.com/openclaw/openclaw/stargazers) | Command Injection | Medium |
-| [GHSA-jq3f-vjww-8rq7](https://github.com/openclaw/openclaw/security/advisories/GHSA-jq3f-vjww-8rq7) | OpenClaw | [![Stars](https://img.shields.io/github/stars/openclaw/openclaw?style=social)](https://github.com/openclaw/openclaw/stargazers) | Resource Exhaustion | High |
-| [GHSA-xwcj-hwhf-h378](https://github.com/openclaw/openclaw/security/advisories/GHSA-xwcj-hwhf-h378) | OpenClaw | [![Stars](https://img.shields.io/github/stars/openclaw/openclaw?style=social)](https://github.com/openclaw/openclaw/stargazers) | Information Disclosure | Medium |
+| CVE ID | GHSA ID | Project | Popularity | Vulnerability Type | CVSS |
+|:---|:---|:---|:---:|:---|:----:|
+| [CVE-2026-32974](https://nvd.nist.gov/vuln/detail/CVE-2026-32974) | [GHSA-g353-mgv3-8pcj](https://github.com/advisories/GHSA-g353-mgv3-8pcj) | OpenClaw | [![Stars](https://img.shields.io/github/stars/openclaw/openclaw?style=social)](https://github.com/openclaw/openclaw/stargazers) | Signature Verification Bypass | 8.6 |
+| [CVE-2026-32920](https://nvd.nist.gov/vuln/detail/CVE-2026-32920) | [GHSA-99qw-6mr3-36qr](https://github.com/advisories/GHSA-99qw-6mr3-36qr) | OpenClaw | [![Stars](https://img.shields.io/github/stars/openclaw/openclaw?style=social)](https://github.com/openclaw/openclaw/stargazers) | Code Execution | 8.4 |
+| [CVE-2026-33575](https://nvd.nist.gov/vuln/detail/CVE-2026-33575) | [GHSA-7h7g-x2px-94hj](https://github.com/advisories/GHSA-7h7g-x2px-94hj) | OpenClaw | [![Stars](https://img.shields.io/github/stars/openclaw/openclaw?style=social)](https://github.com/openclaw/openclaw/stargazers) | Credential Exposure | 7.5 |
+| [CVE-2026-32917](https://nvd.nist.gov/vuln/detail/CVE-2026-32917) | [GHSA-g2f6-pwvx-r275](https://github.com/openclaw/openclaw/security/advisories/GHSA-g2f6-pwvx-r275) | OpenClaw | [![Stars](https://img.shields.io/github/stars/openclaw/openclaw?style=social)](https://github.com/openclaw/openclaw/stargazers) | Command Injection | 9.8 |
+| [CVE-2026-32980](https://nvd.nist.gov/vuln/detail/CVE-2026-32980) | [GHSA-jq3f-vjww-8rq7](https://github.com/openclaw/openclaw/security/advisories/GHSA-jq3f-vjww-8rq7) | OpenClaw | [![Stars](https://img.shields.io/github/stars/openclaw/openclaw?style=social)](https://github.com/openclaw/openclaw/stargazers) | Resource Exhaustion | 7.5 |
+| [CVE-2026-32982](https://nvd.nist.gov/vuln/detail/CVE-2026-32982) | [GHSA-xwcj-hwhf-h378](https://github.com/openclaw/openclaw/security/advisories/GHSA-xwcj-hwhf-h378) | OpenClaw | [![Stars](https://img.shields.io/github/stars/openclaw/openclaw?style=social)](https://github.com/openclaw/openclaw/stargazers) | Information Disclosure | 7.5 |
 
 | CVE ID | Project | Popularity | Vulnerability Type | CVSS |
 |:---|:---|:---:|:---|:----:|

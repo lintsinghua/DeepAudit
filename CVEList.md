@@ -6,14 +6,22 @@
 
 | 指标 | 数值 |
 |:---|:--:|
-| CVE 总数 | 49 |
-| 涉及项目 | 16 |
-| 漏洞类型 | 12 |
+| CVE 总数 | 55 |
+| 涉及项目 | 17 |
+| 漏洞类型 | 17 |
 
 ## 漏洞列表
 
+OpenClaw 条目的 CVSS 采用 VulnCheck 在 CVE 记录中公布的 v3.1 基础分。
+
 | CVE | 项目名称 | 项目热度 | 漏洞类型 | CVSS | 发现者 |
 |:---|:---|:---:|:---|:----:|:---|
+| [CVE-2026-32974](https://nvd.nist.gov/vuln/detail/CVE-2026-32974) | [OpenClaw](https://github.com/openclaw/openclaw) | [![Stars](https://img.shields.io/github/stars/openclaw/openclaw?style=social)](https://github.com/openclaw/openclaw/stargazers) | Signature Verification Bypass | 8.6 | lintsinghua |
+| [CVE-2026-32920](https://nvd.nist.gov/vuln/detail/CVE-2026-32920) | [OpenClaw](https://github.com/openclaw/openclaw) | [![Stars](https://img.shields.io/github/stars/openclaw/openclaw?style=social)](https://github.com/openclaw/openclaw/stargazers) | Code Execution | 8.4 | lintsinghua |
+| [CVE-2026-33575](https://nvd.nist.gov/vuln/detail/CVE-2026-33575) | [OpenClaw](https://github.com/openclaw/openclaw) | [![Stars](https://img.shields.io/github/stars/openclaw/openclaw?style=social)](https://github.com/openclaw/openclaw/stargazers) | Credential Exposure | 7.5 | lintsinghua、woreksami |
+| [CVE-2026-32917](https://nvd.nist.gov/vuln/detail/CVE-2026-32917) | [OpenClaw](https://github.com/openclaw/openclaw) | [![Stars](https://img.shields.io/github/stars/openclaw/openclaw?style=social)](https://github.com/openclaw/openclaw/stargazers) | Command Injection | 9.8 | lintsinghua |
+| [CVE-2026-32980](https://nvd.nist.gov/vuln/detail/CVE-2026-32980) | [OpenClaw](https://github.com/openclaw/openclaw) | [![Stars](https://img.shields.io/github/stars/openclaw/openclaw?style=social)](https://github.com/openclaw/openclaw/stargazers) | Resource Exhaustion | 7.5 | space08 |
+| [CVE-2026-32982](https://nvd.nist.gov/vuln/detail/CVE-2026-32982) | [OpenClaw](https://github.com/openclaw/openclaw) | [![Stars](https://img.shields.io/github/stars/openclaw/openclaw?style=social)](https://github.com/openclaw/openclaw/stargazers) | Sensitive Information Disclosure | 7.5 | space08 |
 | [CVE-2026-1884](https://nvd.nist.gov/vuln/detail/cve-2026-1884) | [Zentao PMS](https://github.com/easysoft/zentaopms) | [![Stars](https://img.shields.io/github/stars/easysoft/zentaopms?style=social)](https://github.com/easysoft/zentaopms/stargazers) | SSRF | 5.1  | ez-lbz |
 | [CVE-2025-13789](https://nvd.nist.gov/vuln/detail/CVE-2025-13789) | [Zentao PMS](https://github.com/easysoft/zentaopms) | [![Stars](https://img.shields.io/github/stars/easysoft/zentaopms?style=social)](https://github.com/easysoft/zentaopms/stargazers) | SSRF | 5.3  | ez-lbz |
 | [CVE-2025-13787](https://nvd.nist.gov/vuln/detail/CVE-2025-13787) | [Zentao PMS](https://github.com/easysoft/zentaopms) | [![Stars](https://img.shields.io/github/stars/easysoft/zentaopms?style=social)](https://github.com/easysoft/zentaopms/stargazers) | Privilege Escalation | 9.1  | ez-lbz |
