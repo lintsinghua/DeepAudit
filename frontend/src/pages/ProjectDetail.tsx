@@ -35,7 +35,7 @@ import type { Project, AuditTask, CreateProjectForm, AuditIssue } from "@/shared
 import type { AgentFinding, AgentTask } from "@/shared/api/agentTasks";
 import { getAgentTasks, updateAgentFinding } from "@/shared/api/agentTasks";
 import { apiClient } from "@/shared/api/serverClient";
-import { isRepositoryProject, getSourceTypeLabel, getRepositoryPlatformLabel } from "@/shared/utils/projectUtils";
+import { isRepositoryProject, getSourceTypeLabel, getRepositoryPlatformLabel, repositoryUrlPlaceholder, withRepositoryUrl } from "@/shared/utils/projectUtils";
 import { toast } from "sonner";
 import CreateTaskDialog from "@/components/audit/CreateTaskDialog";
 import TerminalProgressDialog from "@/components/audit/TerminalProgressDialog";
@@ -813,8 +813,8 @@ export default function ProjectDetail() {
                     <Input
                       id="edit-repo-url"
                       value={editForm.repository_url}
-                      onChange={(e) => setEditForm({ ...editForm, repository_url: e.target.value })}
-                      placeholder="https://github.com/username/repo"
+                      onChange={(e) => setEditForm(withRepositoryUrl(editForm, e.target.value))}
+                      placeholder={repositoryUrlPlaceholder(editForm.repository_type)}
                       className="cyber-input mt-1"
                     />
                   </div>

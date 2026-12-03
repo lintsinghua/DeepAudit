@@ -25,7 +25,11 @@ import zipfile
 from app.services.archive import MAX_ARCHIVE_BYTES
 from app.utils.git_transport import validate_git_url
 from app.utils.repo_utils import repository_token
-from app.services.scanner import scan_repo_task, get_github_files, get_gitlab_files, get_gitea_files, get_github_branches, get_gitlab_branches, get_gitea_branches, should_exclude, is_text_file
+from app.services.scanner import (
+    get_bitbucket_branches, get_bitbucket_files, get_gitea_branches, get_gitea_files,
+    get_github_branches, get_github_files, get_gitlab_branches, get_gitlab_files,
+    is_text_file, scan_repo_task, should_exclude,
+)
 from app.services.zip_storage import (
     save_project_zip, open_project_zip, get_project_zip_meta,
     delete_project_zip, is_valid_project_id
@@ -493,16 +497,16 @@ async def get_project_files(
                 if repo_type == "github":
                     # 传入用户自定义排除模式
                     repo_files = await get_github_files(project.repository_url, target_branch, token, parsed_exclude_patterns)
-                    files = [{"path": f["path"], "size": 0} for f in repo_files]
                 elif repo_type == "gitlab":
                     # 传入用户自定义排除模式
                     repo_files = await get_gitlab_files(project.repository_url, target_branch, token, parsed_exclude_patterns)
-                    files = [{"path": f["path"], "size": 0} for f in repo_files]
                 elif repo_type == "gitea":
                     repo_files = await get_gitea_files(project.repository_url, target_branch, token, parsed_exclude_patterns)
-                    files = [{"path": f["path"], "size": 0} for f in repo_files]
+                elif repo_type == "bitbucket":
+                    repo_files = await get_bitbucket_files(project.repository_url, target_branch, token, parsed_exclude_patterns)
                 else:
                     raise HTTPException(status_code=400, detail="不支持的仓库类型")
+                files = [{"path": f["path"], "size": 0} for f in repo_files]
         except HTTPException:
             raise
         except Exception as e:
@@ -762,6 +766,8 @@ async def get_project_branches(
             if not token:
                 print("[Branch] 警告: Gitea Token 未配置，可能无法访问私有仓库")
             branches = await get_gitea_branches(project.repository_url, token)
+        elif repo_type == "bitbucket":
+            branches = await get_bitbucket_branches(project.repository_url, token)
         else:
             # 对于其他类型，返回默认分支
             print(f"[Branch] 仓库类型 '{repo_type}' 不支持获取分支，返回默认分支")

@@ -26,7 +26,7 @@ export interface Profile {
 export type ProjectSourceType = 'repository' | 'zip';
 
 // 仓库平台类型
-export type RepositoryPlatform = 'github' | 'gitlab' | 'gitea' | 'other';
+export type RepositoryPlatform = 'github' | 'gitlab' | 'gitea' | 'bitbucket' | 'other';
 
 // 项目相关类型
 export interface Project {
@@ -35,7 +35,7 @@ export interface Project {
   description?: string;
   source_type: ProjectSourceType;  // 项目来源: 'repository' (远程仓库) 或 'zip' (ZIP上传)
   repository_url?: string;         // 仅 source_type='repository' 时有效
-  repository_type?: RepositoryPlatform;  // 仓库平台: github, gitlab, other
+  repository_type?: RepositoryPlatform;  // 仓库平台
   default_branch: string;
   programming_languages: string;
   owner_id: string;

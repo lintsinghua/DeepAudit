@@ -1,5 +1,5 @@
 """
-仓库扫描服务 - 支持GitHub, GitLab 和 Gitea 仓库扫描
+仓库扫描服务 - 支持 GitHub、GitLab、Gitea 和 Bitbucket 仓库扫描
 """
 
 import asyncio
@@ -10,7 +10,7 @@ from dataclasses import dataclass
 import httpx
 from typing import List, Dict, Any, Optional
 from datetime import datetime, timezone
-from urllib.parse import urlparse, quote
+from urllib.parse import urljoin, urlparse, quote
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
@@ -19,7 +19,9 @@ from app.utils.file_extensions import (
     get_language_from_path,
     is_text_file,
 )
-from app.utils.repo_utils import parse_repository_url, repository_token, trusted_repository_origin
+from app.utils.repo_utils import (
+    bitbucket_api_base, bitbucket_auth_header, parse_repository_url, repository_token, trusted_repository_origin,
+)
 from app.utils.git_transport import git_http_client, validate_git_url
 from app.utils.async_utils import prepare_in_thread
 from app.models.audit import AuditTask, AuditIssue, source_position
@@ -172,13 +174,16 @@ class ListingTruncatedError(ScanInputError):
     """
 
 
+MAX_LIST_PAGES = 500
+
+
 async def fetch_all_pages(
     api_func: Callable[..., Awaitable[Any]],
     url: str,
     token: str | None = None,
     per_page_param: str = "per_page",
     per_page: int = 100,
-    max_pages: int = 500,
+    max_pages: int = MAX_LIST_PAGES,
 ) -> list[Any]:
     """逐页请求列表接口，直到返回空页（GitHub/GitLab/Gitea 列表接口每次只返回一页）
 
@@ -207,6 +212,85 @@ async def fetch_all_pages(
     raise ListingTruncatedError(
         f"列表超过 {max_pages} 页（每页 {per_page} 条），结果不完整"
     )
+
+
+def _check_bitbucket_api_url(url: str) -> None:
+    base = httpx.URL(bitbucket_api_base())
+    try:
+        target = httpx.URL(url)
+    except httpx.InvalidURL:
+        raise ValueError("无效的 Bitbucket API 地址") from None
+    if (target.scheme != base.scheme or target.netloc != base.netloc or target.userinfo
+            or target.fragment or not target.path.startswith(base.path + "/")):
+        raise ValueError("Bitbucket API 地址与配置的来源不匹配")
+
+
+async def bitbucket_api(url: str, token: str | None = None) -> Any:
+    _check_bitbucket_api_url(url)
+    headers = {"Accept": "application/json"}
+    if token:
+        headers["Authorization"] = bitbucket_auth_header(token)
+    async with git_http_client(timeout=30) as client:
+        try:
+            response = await client.get(url, headers=headers)
+        except httpx.RequestError:
+            raise ScanInputError("无法连接 Bitbucket API，请检查仓库来源和网络连接") from None
+    if response.status_code == 404:
+        raise FileNotFoundError("Bitbucket API 404")
+    if response.status_code in (401, 403):
+        raise RuntimeError(f"Bitbucket API {response.status_code}：请检查令牌、仓库权限或请求频率限制")
+    if response.status_code != 200:
+        raise RuntimeError(f"Bitbucket API {response.status_code}")
+    return response.json()
+
+
+async def _bitbucket_values(url: str, token: str | None) -> list[dict]:
+    items = []
+    seen = set()
+    for _ in range(MAX_LIST_PAGES):
+        if url in seen:
+            raise ListingTruncatedError("Bitbucket 分页链接重复，列表不完整")
+        seen.add(url)
+        try:
+            page = await bitbucket_api(url, token)
+        except FileNotFoundError as exc:
+            if len(seen) == 1:
+                raise
+            raise ListingTruncatedError("无法取得 Bitbucket 后续分页，列表不完整") from exc
+        if not isinstance(page, dict) or not isinstance(page.get("values"), list):
+            raise ListingTruncatedError("Bitbucket 分页响应无效")
+        items.extend(page["values"])
+        next_url = page.get("next")
+        if next_url is None:
+            return items
+        if not isinstance(next_url, str) or not next_url.strip():
+            raise ListingTruncatedError("Bitbucket 分页链接无效")
+        url = urljoin(url, next_url)
+        _check_bitbucket_api_url(url)
+    raise ListingTruncatedError(f"Bitbucket 列表超过 {MAX_LIST_PAGES} 页，结果不完整")
+
+
+def _bitbucket_repository_api(repo_url: str) -> str:
+    repo = parse_repository_url(repo_url, "bitbucket")
+    return f"{repo['base_url']}/repositories/{repo['project_path']}"
+
+
+async def get_bitbucket_branches(repo_url: str, token: str | None = None) -> list[str]:
+    url = f"{_bitbucket_repository_api(repo_url)}/refs/branches?pagelen=100"
+    return [branch["name"] for branch in await _bitbucket_values(url, token)]
+
+
+async def get_bitbucket_files(
+    repo_url: str, branch: str, token: str | None = None, exclude_patterns: list[str] | None = None,
+) -> list[dict[str, str]]:
+    source = f"{_bitbucket_repository_api(repo_url)}/src/{quote(branch, safe='')}/"
+    entries = await _bitbucket_values(f"{source}?max_depth=10&pagelen=100", token)
+    return [
+        {"path": item["path"], "url": source + quote(item["path"])}
+        for item in entries
+        if item.get("type") == "commit_file" and is_text_file(item["path"])
+        and not should_exclude(item["path"], exclude_patterns)
+    ]
 
 
 async def fetch_file_content(url: str, headers: Dict[str, str] = None) -> Optional[str]:
@@ -741,8 +825,10 @@ async def scan_repo_task(task_id: str, db_session_factory, user_config: dict = N
                             files = await get_gitlab_files(repo_url, try_branch, token, task_exclude_patterns)
                         elif repo_type == "gitea":
                             files = await get_gitea_files(repo_url, try_branch, token, task_exclude_patterns)
+                        elif repo_type == "bitbucket":
+                            files = await get_bitbucket_files(repo_url, try_branch, token, task_exclude_patterns)
                         else:
-                            raise Exception("不支持的仓库类型，仅支持 GitHub, GitLab 和 Gitea 仓库")
+                            raise Exception("不支持的仓库类型，仅支持 GitHub、GitLab、Gitea 和 Bitbucket 仓库")
 
                         if not files:
                             raise ScanInputError(f"分支 {try_branch} 中没有符合扫描条件的文件")
@@ -802,6 +888,9 @@ async def scan_repo_task(task_id: str, db_session_factory, user_config: dict = N
                         headers["Authorization"] = f"token {file_token}"
                     elif repo_type == "github" and token:
                         headers["Authorization"] = f"Bearer {token}"
+                    elif repo_type == "bitbucket" and token:
+                        _check_bitbucket_api_url(file_info["url"])
+                        headers["Authorization"] = bitbucket_auth_header(token)
                     content = await fetch_file_content(file_info["url"], headers)
 
                 if content is None:

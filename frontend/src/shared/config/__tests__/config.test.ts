@@ -142,6 +142,7 @@ describe("shared/config and constants", () => {
 			expect(REPOSITORY_PLATFORM_LABELS.github).toBe("GitHub");
 			expect(REPOSITORY_PLATFORM_LABELS.gitlab).toBe("GitLab");
 			expect(REPOSITORY_PLATFORM_LABELS.gitea).toBe("Gitea");
+			expect(REPOSITORY_PLATFORM_LABELS.bitbucket).toBe("Bitbucket");
 			expect(REPOSITORY_PLATFORM_LABELS.other).toBe("\u5176\u4ED6");
 		});
 
@@ -160,7 +161,7 @@ describe("shared/config and constants", () => {
 			const { PLATFORM_COLORS } = await import(
 				"@/shared/constants/projectTypes"
 			);
-			for (const key of ["github", "gitlab", "gitea", "other"] as const) {
+			for (const key of ["github", "gitlab", "gitea", "bitbucket", "other"] as const) {
 				expect(PLATFORM_COLORS[key]).toHaveProperty("bg");
 				expect(PLATFORM_COLORS[key]).toHaveProperty("text");
 			}

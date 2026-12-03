@@ -90,6 +90,7 @@ class OtherConfigSchema(BaseModel):
     githubToken: Optional[str] = None
     gitlabToken: Optional[str] = None
     giteaToken: Optional[str] = None
+    bitbucketToken: Optional[str] = None
     maxAnalyzeFiles: Optional[int] = None
     llmConcurrency: Optional[int] = None
     llmGapMs: Optional[int] = None

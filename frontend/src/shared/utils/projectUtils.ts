@@ -4,7 +4,7 @@
  */
 
 import i18n from "@/i18n";
-import type { Project, ProjectSourceType } from '@/shared/types';
+import type { CreateProjectForm, Project, ProjectSourceType, RepositoryPlatform } from '@/shared/types';
 import { REPOSITORY_PLATFORM_LABELS } from '@/shared/constants/projectTypes';
 
 /**
@@ -48,6 +48,25 @@ export function getSourceTypeBadge(sourceType: ProjectSourceType): string {
  */
 export function getRepositoryPlatformLabel(platform?: string): string {
   return REPOSITORY_PLATFORM_LABELS[platform as keyof typeof REPOSITORY_PLATFORM_LABELS] || REPOSITORY_PLATFORM_LABELS.other;
+}
+
+export function withRepositoryUrl(form: CreateProjectForm, url: string): CreateProjectForm {
+  const updated = { ...form, repository_url: url };
+  try {
+    const { protocol, hostname, pathname } = new URL(url);
+    if ((protocol === 'https:' || protocol === 'http:') && hostname === 'bitbucket.org' && pathname !== '/') {
+      updated.repository_type = 'bitbucket';
+    }
+  } catch {
+    // Keep the selected platform for SSH addresses and URLs still being typed.
+  }
+  return updated;
+}
+
+export function repositoryUrlPlaceholder(platform?: RepositoryPlatform): string {
+  if (platform === 'bitbucket') return 'https://bitbucket.org/workspace/repo';
+  if (platform === 'other') return 'git@github.com:user/repo.git';
+  return 'https://github.com/user/repo';
 }
 
 /**

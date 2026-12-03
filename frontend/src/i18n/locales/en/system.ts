@@ -16,6 +16,8 @@ export default {
   "backendDatabase": "Backend database",
   "backendDatabaseMode": "Backend database mode",
   "baseUrlRequired": "Enter the provider’s base URL",
+  "bitbucketTokenHelp": "Enter a repository, project, or workspace access token, or use username:password for HTTP Basic authentication.",
+  "bitbucketTokenOptional": "Bitbucket token (optional)",
   "category_aggregator": "Aggregators and clouds",
   "category_china": "China",
   "category_custom": "Custom relays",

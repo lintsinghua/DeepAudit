@@ -133,6 +133,18 @@ it.each([
   expect(api.updateUserConfig).toHaveBeenCalledWith({ otherConfig: expect.objectContaining(expected) });
 });
 
+it("loads, masks and updates the Bitbucket credential in Git integration", async () => {
+  vi.mocked(api.getUserConfig).mockResolvedValue({ ...initial, otherConfig: { bitbucketToken: "repo-token" } });
+  const user = await openSettings();
+  await user.click(screen.getByRole("tab", { name: "Git integration" }));
+  const input = screen.getByLabelText("Bitbucket token (optional)");
+  expect(input).toHaveAttribute("type", "password");
+  expect(input).toHaveValue("repo-token");
+  fireEvent.change(input, { target: { value: "user:app_password" } });
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.updateUserConfig).toHaveBeenCalledWith({ otherConfig: expect.objectContaining({ bitbucketToken: "user:app_password" }) });
+});
+
 it("preserves provider drafts, validates relay headers and sends only the LLM section", async () => {
   const user = await openSettings();
   await choose("Select LLM provider", /Custom Relay/);

@@ -59,7 +59,7 @@ def parse_git_target(url: str, repo_type: str | None = None) -> GitTarget:
             if scheme == "ssh":
                 if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", userinfo):
                     raise ValueError(_BAD_URL)
-            elif (scheme in ("http", "https") and repo_type in ("github", "gitlab", "gitea")
+            elif (scheme in ("http", "https") and repo_type in ("github", "gitlab", "gitea", "bitbucket")
                   and re.fullmatch(r"[\w~.%-]+(?::[\w~.%+:=-]+)?", userinfo, re.ASCII)):
                 # Existing provider URLs can carry credentials, scoped to their configured origin.
                 trusted_repository_origin(url, repo_type)

@@ -24,6 +24,30 @@ function renderProjects() {
   return userEvent.setup();
 }
 
+it.each([
+  ["https://bitbucket.org/workspace/repo.git", true],
+  ["https://code.example/workspace/repo", false],
+])("creates a Bitbucket project at %s", async (repositoryUrl, cloud) => {
+  vi.spyOn(api, "getProjectsPage").mockResolvedValue({ items: [], total: 0 });
+  const create = vi.spyOn(api, "createProject").mockResolvedValue(project("Sample"));
+  const user = renderProjects();
+  await user.click(screen.getByRole("button", { name: "New project" }));
+  const dialog = within(screen.getByRole("dialog"));
+  const platform = dialog.getByRole("combobox", { name: "Authentication method" });
+  const url = dialog.getByLabelText("Repository URL");
+  await user.type(url, "https://bitbucket.org.example/workspace/repo");
+  expect(platform).toHaveTextContent("GitHub");
+  fireEvent.change(url, { target: { value: repositoryUrl } });
+  if (!cloud) {
+    await user.click(platform);
+    await user.click(await screen.findByRole("option", { name: "Bitbucket" }));
+  }
+  expect(platform).toHaveTextContent("Bitbucket");
+  fireEvent.change(dialog.getByLabelText("Project name *"), { target: { value: "Sample" } });
+  await user.click(dialog.getByRole("button", { name: "Create project" }));
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ repository_url: repositoryUrl, repository_type: "bitbucket" }));
+});
+
 it("pages through server results, debounces searches and resets the page on each filter change", async () => {
   let finishOldPage!: () => void;
   const getPage = vi.spyOn(api, "getProjectsPage").mockImplementation(async ({ skip, search, source_type } = {}) => {

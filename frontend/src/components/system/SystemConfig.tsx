@@ -30,7 +30,7 @@ const defaultLlm: LLMSettings = {
   subAgentTimeout: 600, toolTimeout: 60, agentTimeout: 1800,
 };
 const defaultOther: OtherSettings = {
-  githubToken: "", gitlabToken: "", giteaToken: "", maxAnalyzeFiles: 0,
+  githubToken: "", gitlabToken: "", giteaToken: "", bitbucketToken: "", maxAnalyzeFiles: 0,
   llmConcurrency: 3, llmGapMs: 2000, outputLanguage: "zh-CN",
 };
 
@@ -851,6 +851,17 @@ export function SystemConfig() {
                   [your-gitea-instance]/user/settings/applications
                 </span>
               </p>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="bitbucketToken" className="text-xs font-bold text-muted-foreground uppercase">{translate("system:bitbucketTokenOptional")}</Label>
+              <Input id="bitbucketToken"
+                type="password"
+                value={config.bitbucketToken}
+                onChange={(e) => updateConfig('bitbucketToken', e.target.value)}
+                aria-describedby="bitbucket-token-help"
+                className="h-10 cyber-input"
+              />
+              <p id="bitbucket-token-help" className="text-xs text-muted-foreground">{translate("system:bitbucketTokenHelp")}</p>
             </div>
             <div className="bg-muted border border-border p-4 rounded-lg text-xs">
               <p className="font-bold text-muted-foreground flex items-center gap-2 mb-2">

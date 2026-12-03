@@ -1194,6 +1194,7 @@ async def run_v2_task_worker(
                     github_token=repository_token("github", other_cfg, is_superuser=is_superuser),
                     gitlab_token=repository_token("gitlab", other_cfg, is_superuser=is_superuser),
                     gitea_token=repository_token("gitea", other_cfg, is_superuser=is_superuser),
+                    bitbucket_token=repository_token("bitbucket", other_cfg, is_superuser=is_superuser),
                     cancel_check=cancel_event.is_set,
                 )
                 if isinstance(workspace, tuple):

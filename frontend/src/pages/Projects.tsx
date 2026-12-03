@@ -46,7 +46,7 @@ import { api } from "@/shared/config/database";
 import { validateZipFile } from "@/features/projects/services";
 import type { Project, CreateProjectForm } from "@/shared/types";
 import { uploadZipFile, getZipFileInfo, type ZipFileMeta } from "@/shared/utils/zipStorage";
-import { isRepositoryProject, isZipProject, getSourceTypeBadge } from "@/shared/utils/projectUtils";
+import { isRepositoryProject, isZipProject, getSourceTypeBadge, repositoryUrlPlaceholder, withRepositoryUrl } from "@/shared/utils/projectUtils";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import CreateTaskDialog from "@/components/audit/CreateTaskDialog";
@@ -310,6 +310,7 @@ export default function Projects() {
       case 'github': return <Github className="w-5 h-5" />;
       case 'gitlab': return <GitBranch className="w-5 h-5 text-orange-500" />;
       case 'gitea': return <GitBranch className="w-5 h-5 text-green-600" />;
+      case 'bitbucket': return <GitBranch className="w-5 h-5 text-blue-600" />;
       case 'other': return <Key className="w-5 h-5 text-cyan-500" />;
       default: return <Folder className="w-5 h-5 text-muted-foreground" />;
     }
@@ -511,7 +512,7 @@ export default function Projects() {
                       value={createForm.repository_type}
                       onValueChange={(value: any) => setCreateForm({ ...createForm, repository_type: value })}
                     >
-                      <SelectTrigger className="cyber-input">
+                      <SelectTrigger id="repository_type" className="cyber-input">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent className="cyber-dialog border-border">
@@ -543,12 +544,8 @@ export default function Projects() {
                     <Input
                       id="repository_url"
                       value={createForm.repository_url}
-                      onChange={(e) => setCreateForm({ ...createForm, repository_url: e.target.value })}
-                      placeholder={
-                        createForm.repository_type === 'other'
-                          ? "git@github.com:user/repo.git"
-                          : "https://github.com/user/repo"
-                      }
+                      onChange={(e) => setCreateForm(withRepositoryUrl(createForm, e.target.value))}
+                      placeholder={repositoryUrlPlaceholder(createForm.repository_type)}
                       className="cyber-input"
                     />
                     {createForm.repository_type === 'other' && (
@@ -1074,12 +1071,8 @@ export default function Projects() {
                   <Input
                     id="edit-repo-url"
                     value={editForm.repository_url}
-                    onChange={(e) => setEditForm({ ...editForm, repository_url: e.target.value })}
-                    placeholder={
-                      editForm.repository_type === 'other'
-                        ? "git@github.com:user/repo.git"
-                        : "https://github.com/user/repo"
-                    }
+                    onChange={(e) => setEditForm(withRepositoryUrl(editForm, e.target.value))}
+                    placeholder={repositoryUrlPlaceholder(editForm.repository_type)}
                     className="cyber-input mt-1"
                   />
                   {editForm.repository_type === 'other' && (

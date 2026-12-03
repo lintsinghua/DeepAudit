@@ -220,7 +220,7 @@ async def test_workspace_clone_options_end_before_remote_on_branch_and_fallback(
     assert all(cmd[-3:-1] == ["--", url] and "http.followRedirects=false" in cmd for cmd in commands)
 
 
-@pytest.mark.parametrize("provider", ["github", "gitlab", "gitea", "other", "custom"])
+@pytest.mark.parametrize("provider", ["github", "gitlab", "gitea", "bitbucket", "other", "custom"])
 async def test_all_project_repository_flows_validate_the_url(sessions, provider):
     bad = "file:///tmp/repository"
     async with sessions() as db:
@@ -296,7 +296,7 @@ async def test_token_isolation_through_branches_files_and_scans(
 
 @pytest.mark.parametrize(("user_id", "expected"), [("owner", None), ("admin", "operator")])
 async def test_agent_worker_uses_task_creators_credentials(sessions, monkeypatch, user_id, expected):
-    for provider in ("github", "gitlab", "gitea"):
+    for provider in ("github", "gitlab", "gitea", "bitbucket"):
         monkeypatch.setattr(repo_utils.settings, f"{provider.upper()}_TOKEN", "operator")
         monkeypatch.setenv(f"{provider.upper()}_TOKEN", "operator")
     async with sessions() as db:
@@ -310,7 +310,7 @@ async def test_agent_worker_uses_task_creators_credentials(sessions, monkeypatch
     await persistence.run_v2_task_worker(task.id, sessions, workspace_loader=loader)
     loader.assert_awaited_once()
     credentials = loader.await_args.kwargs
-    assert credentials["github_token"] == credentials["gitea_token"] == expected
+    assert credentials["github_token"] == credentials["gitea_token"] == credentials["bitbucket_token"] == expected
     assert credentials["gitlab_token"] == "personal"
 
 

@@ -16,6 +16,8 @@ export default {
   "backendDatabase": "后端数据库",
   "backendDatabaseMode": "后端数据库模式",
   "baseUrlRequired": "请输入提供商的 Base URL",
+  "bitbucketTokenHelp": "填写仓库、项目或工作区访问令牌。使用 HTTP Basic 认证时，按 username:password 格式填写。",
+  "bitbucketTokenOptional": "Bitbucket Token (可选)",
   "category_aggregator": "聚合平台与云服务",
   "category_china": "国内提供商",
   "category_custom": "自定义中转",

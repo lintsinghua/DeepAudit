@@ -10,7 +10,6 @@ import shutil
 import subprocess
 import tempfile
 import zipfile
-from base64 import b64encode
 from collections.abc import Callable
 from hashlib import sha256
 from pathlib import Path
@@ -22,9 +21,10 @@ from app.services.archive import MAX_ARCHIVE_BYTES, ArchiveError, extract_zip
 from app.services.git_ssh_service import GitSSHOperations, run_git_clone
 from app.utils.async_utils import prepare_in_thread
 from app.utils.git_transport import git_http_client, validate_git_url
-from app.utils.repo_utils import parse_repository_url
+from app.utils.repo_utils import basic_auth_header, bitbucket_git_credentials, parse_repository_url
 
 logger = logging.getLogger(__name__)
+_WORKSPACE_ROOT = Path("/tmp/deepaudit")
 
 
 def _extract_workspace(archive, destination, with_fingerprint, *, cancel_check):
@@ -85,6 +85,7 @@ async def load_project_workspace(
     github_token: Optional[str] = None,
     gitlab_token: Optional[str] = None,
     gitea_token: Optional[str] = None,
+    bitbucket_token: Optional[str] = None,
     ssh_private_key: Optional[str] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
     git_clone_fn: Callable[..., subprocess.CompletedProcess] = run_git_clone,
@@ -97,7 +98,7 @@ async def load_project_workspace(
         if cancel_check and cancel_check():
             raise asyncio.CancelledError("任务已取消")
 
-    base_path = f"/tmp/deepaudit/{workspace_id or task_id}"
+    base_path = f"{_WORKSPACE_ROOT}/{workspace_id or task_id}"
     if os.path.exists(base_path):
         shutil.rmtree(base_path)
     os.makedirs(base_path, exist_ok=True)
@@ -128,7 +129,7 @@ async def load_project_workspace(
         repo_info = None
         origin = ""
         url_credentials = None
-        if repo_url.lower().startswith(("http://", "https://")) and repo_type in ("github", "gitlab", "gitea"):
+        if repo_url.lower().startswith(("http://", "https://")) and repo_type in ("github", "gitlab", "gitea", "bitbucket"):
             repo_info = parse_repository_url(repo_url, repo_type)
         if not await asyncio.to_thread(validate_git_url, repo_url, repo_type):
             raise RuntimeError("无效或未获授权的仓库 URL")
@@ -137,7 +138,10 @@ async def load_project_workspace(
             parsed = urlparse(repo_url)
             if parsed.username is not None:
                 url_credentials = f"{unquote(parsed.username)}:{unquote(parsed.password or '')}"
-            repo_url = parsed._replace(netloc=urlparse(origin).netloc).geturl()
+            if repo_type == "bitbucket":
+                repo_url = f"{origin}/{repo_info['project_path']}.git"
+            else:
+                repo_url = parsed._replace(netloc=urlparse(origin).netloc).geturl()
 
         branches_to_try: list[str] = []
         if branch_name:
@@ -243,11 +247,11 @@ async def load_project_workspace(
                     "github": f"x-access-token:{github_token}" if github_token else None,
                     "gitlab": f"oauth2:{gitlab_token}" if gitlab_token else None,
                     "gitea": f"{gitea_token}:" if gitea_token else None,
+                    "bitbucket": bitbucket_git_credentials(bitbucket_token) if bitbucket_token else None,
                 }
                 credential = credentials[repo_type] or url_credentials
                 if credential:
-                    basic = b64encode(credential.encode()).decode("ascii")
-                    git_env = {**os.environ, "DEEPAUDIT_GIT_AUTH": f"Authorization: Basic {basic}"}
+                    git_env = {**os.environ, "DEEPAUDIT_GIT_AUTH": f"Authorization: {basic_auth_header(credential)}"}
                     git_command.append(f"--config-env=http.{origin}/.extraHeader=DEEPAUDIT_GIT_AUTH")
 
             for branch in branches_to_try:
@@ -319,13 +323,16 @@ async def load_project_workspace(
 
         if not download_success:
             if "Authentication failed" in last_error or "401" in last_error:
-                raise RuntimeError("认证失败，请检查 GitHub/GitLab Token 配置")
+                raise RuntimeError("认证失败，请检查仓库的 Token 配置")
             if "not found" in last_error.lower() or "404" in last_error:
                 raise RuntimeError("仓库不存在或无访问权限")
             if "Could not resolve host" in last_error:
                 raise RuntimeError("无法解析主机名，请检查网络连接")
             if "Permission denied" in last_error or "403" in last_error:
                 raise RuntimeError("无访问权限，请检查仓库权限或 Token")
+            if repo_type == "bitbucket":
+                # Remote Git errors can echo the Authorization header.
+                raise RuntimeError("无法克隆 Bitbucket 仓库，请检查仓库地址、分支和访问权限")
             raise RuntimeError(f"克隆仓库失败: {last_error[:200]}")
 
     if not os.listdir(base_path):
@@ -345,4 +352,4 @@ async def load_project_workspace(
 
 def cleanup_workspace(task_id: str) -> None:
     """Remove the temporary workspace directory created for a task."""
-    shutil.rmtree(Path("/tmp/deepaudit") / task_id, ignore_errors=True)
+    shutil.rmtree(_WORKSPACE_ROOT / task_id, ignore_errors=True)

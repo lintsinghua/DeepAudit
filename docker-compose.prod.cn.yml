@@ -68,6 +68,8 @@ services:
       - OLLAMA_BASE_URL
       - GITLAB_ORIGIN
       - GITEA_ORIGIN
+      - BITBUCKET_TOKEN
+      - BITBUCKET_ORIGIN=${BITBUCKET_ORIGIN:-https://bitbucket.org}
       - GIT_ALLOWED_HOSTS
       - SSH_ALLOWED_HOSTS
       - SCAN_EXTRA_EXTENSIONS

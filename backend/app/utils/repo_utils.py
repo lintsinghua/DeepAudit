@@ -1,11 +1,12 @@
-from urllib.parse import urlparse
+from base64 import b64encode
+from urllib.parse import quote, unquote, urlparse
 from typing import Dict
 
 from app.core.config import settings
 
 
 def repository_token(provider: str, other_config: dict, *, is_superuser: bool) -> str | None:
-    if provider not in ("github", "gitlab", "gitea"):
+    if provider not in ("github", "gitlab", "gitea", "bitbucket"):
         return None
     return other_config.get(f"{provider}Token") or (
         getattr(settings, f"{provider.upper()}_TOKEN") if is_superuser else None
@@ -18,6 +19,7 @@ def trusted_repository_origin(url: str, repo_type: str) -> str:
         "github": "https://github.com",
         "gitlab": settings.GITLAB_ORIGIN,
         "gitea": settings.GITEA_ORIGIN,
+        "bitbucket": settings.BITBUCKET_ORIGIN,
     }.get(repo_type)
     if not configured:
         raise ValueError(f"未配置 {repo_type} 受信任的仓库来源")
@@ -39,13 +41,36 @@ def trusted_repository_origin(url: str, repo_type: str) -> str:
     return f"{trusted.scheme}://{trusted.netloc}"
 
 
+def bitbucket_api_base() -> str:
+    origin = trusted_repository_origin(settings.BITBUCKET_ORIGIN, "bitbucket")
+    if urlparse(origin).hostname == "bitbucket.org":
+        return "https://api.bitbucket.org/2.0"
+    return f"{origin}/2.0"
+
+
+def basic_auth_header(credentials: str) -> str:
+    return "Basic " + b64encode(credentials.encode()).decode("ascii")
+
+
+def bitbucket_auth_header(token: str) -> str:
+    if ":" in token:
+        return basic_auth_header(token)
+    if not token.isascii() or not token.isprintable() or " " in token:
+        raise ValueError("Bitbucket 访问令牌格式错误")
+    return f"Bearer {token}"
+
+
+def bitbucket_git_credentials(token: str) -> str:
+    return token if ":" in token else f"x-token-auth:{token}"
+
+
 def parse_repository_url(repo_url: str, repo_type: str) -> Dict[str, str]:
     """
     Parses a repository URL and returns its components.
 
     Args:
         repo_url: The repository URL.
-        repo_type: The type of repository ('github', 'gitlab', 'gitea').
+        repo_type: The repository platform ('github', 'gitlab', 'gitea', 'bitbucket').
 
     Returns:
         A dictionary containing parsed components:
@@ -70,6 +95,9 @@ def parse_repository_url(repo_url: str, repo_type: str) -> Dict[str, str]:
 
     # Remove .git suffix if present
     path = parsed.path.strip('/')
+    if repo_type == "bitbucket":
+        # A web URL may include /src/{branch}/{path} after the repository slug.
+        path = "/".join(path.split("/")[:2])
     if path.endswith('.git'):
         path = path[:-4]
 
@@ -95,6 +123,13 @@ def parse_repository_url(repo_url: str, repo_type: str) -> Dict[str, str]:
         # Gitea: /owner/repo
         owner, repo = path_parts[0], path_parts[1]
         api_base = f"{base}/api/v1"
+
+    elif repo_type == "bitbucket":
+        owner, repo = (unquote(part) for part in path_parts)
+        if any(part in ("", ".", "..") or "/" in part or "\\" in part for part in (owner, repo)):
+            raise ValueError("bitbucket 仓库 URL 格式错误")
+        path = f"{quote(owner, safe='')}/{quote(repo, safe='')}"
+        api_base = bitbucket_api_base()
 
     else:
         raise ValueError(f"不支持的仓库类型: {repo_type}")

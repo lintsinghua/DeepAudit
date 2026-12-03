@@ -25,6 +25,8 @@ from app.db.base import Base
 from app.db.session import get_db
 from app.models.project import Project
 from app.models.user import User
+from app.models.user_config import UserConfig
+from app.utils import git_transport
 from app.api.v1.endpoints.projects import (
     create_project,
     read_projects,
@@ -175,7 +177,7 @@ async def projects_client(monkeypatch):
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     try:
         async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all, tables=[User.__table__, Project.__table__])
+            await conn.run_sync(Base.metadata.create_all, tables=[User.__table__, Project.__table__, UserConfig.__table__])
         async with async_sessionmaker(engine, expire_on_commit=False)() as db:
             owner = User(id=USER_ID, email="owner@example.org", hashed_password="unused")
             other = User(id=OTHER_USER_ID, email="other@example.org", hashed_password="unused")
@@ -201,6 +203,34 @@ async def projects_client(monkeypatch):
                 yield client
     finally:
         await engine.dispose()
+
+
+async def test_bitbucket_project_branch_and_file_routes(projects_client, public_git_dns, monkeypatch):
+    def respond(request):
+        assert request.url.host == "api.bitbucket.org"
+        assert request.headers["authorization"] == "Bearer personal-token"
+        if request.url.path == "/2.0/repositories/ws/repo/refs/branches":
+            return httpx.Response(200, json={"values": [{"name": "main"}, {"name": "dev"}]})
+        assert request.url.path == "/2.0/repositories/ws/repo/src/main/"
+        return httpx.Response(200, json={"values": [
+            {"type": "commit_file", "path": "app.py"}, {"type": "commit_file", "path": "skip/test.py"},
+        ]})
+
+    monkeypatch.setattr(git_transport, "GitHTTPTransport", lambda **kw: httpx.MockTransport(respond))
+    saved = await projects_client.put("/api/v1/config/me", json={"otherConfig": {"bitbucketToken": "personal-token"}})
+    assert saved.status_code == 200
+    project = await projects_client.post(PROJECTS_URL, json={
+        "name": "Bitbucket repo", "repository_type": "bitbucket", "repository_url": "https://bitbucket.org/ws/repo",
+        "default_branch": "dev",
+    })
+    assert project.status_code == 200
+    url = PROJECTS_URL + project.json()["id"]
+    branches = await projects_client.get(url + "/branches")
+    assert branches.status_code == 200
+    assert branches.json() == {"branches": ["dev", "main"], "default_branch": "dev"}
+    files = await projects_client.get(url + "/files", params={"branch": "main", "exclude_patterns": '["skip/"]'})
+    assert files.status_code == 200
+    assert files.json() == [{"path": "app.py", "size": 0}]
 
 
 class TestReadProjects:
