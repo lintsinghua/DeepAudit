@@ -6,6 +6,7 @@ import asyncio
 import json
 import math
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 import httpx
 from typing import List, Dict, Any, Optional
 from datetime import datetime, timezone
@@ -20,6 +21,7 @@ from app.models.audit import AuditTask, AuditIssue, source_position
 from app.models.project import Project
 from app.models.user import User
 from app.services.llm.service import LLMService, OutputLimitError
+from app.services.llm.types import FatalLLMError
 from app.core.config import settings
 
 
@@ -37,7 +39,7 @@ def get_analysis_config(user_config: Optional[Dict[str, Any]] = None) -> Dict[st
 
     return {
         'max_analyze_files': other_config.get('maxAnalyzeFiles', settings.MAX_ANALYZE_FILES),
-        'llm_concurrency': other_config.get('llmConcurrency') or settings.LLM_CONCURRENCY,
+        'llm_concurrency': other_config.get('llmConcurrency', settings.LLM_CONCURRENCY),
         'llm_gap_ms': other_config.get('llmGapMs', settings.LLM_GAP_MS),
     }
 
@@ -89,7 +91,7 @@ class TaskControlManager:
     """任务控制管理器 - 用于取消运行中的任务"""
     
     def __init__(self):
-        self._cancelled_tasks: set = set()
+        self._cancel_events: dict[str, asyncio.Event] = {}
         self._active_tasks: set = set()
 
     def start_task(self, task_id: str):
@@ -100,16 +102,20 @@ class TaskControlManager:
     
     def cancel_task(self, task_id: str):
         """取消任务"""
-        self._cancelled_tasks.add(task_id)
+        self._cancel_events.setdefault(task_id, asyncio.Event()).set()
         print(f"🛑 任务 {task_id} 已标记为取消")
     
     def is_cancelled(self, task_id: str) -> bool:
         """检查任务是否被取消"""
-        return task_id in self._cancelled_tasks
+        event = self._cancel_events.get(task_id)
+        return event is not None and event.is_set()
+
+    async def wait_cancelled(self, task_id: str):
+        await self._cancel_events.setdefault(task_id, asyncio.Event()).wait()
     
     def cleanup_task(self, task_id: str):
         """清理已完成任务的控制状态"""
-        self._cancelled_tasks.discard(task_id)
+        self._cancel_events.pop(task_id, None)
         self._active_tasks.discard(task_id)
 
 
@@ -418,9 +424,12 @@ def scan_quality(result):
     return score
 
 
-async def analyze_scan_file(service, content, language, scan_config, db):
+async def analyze_scan_file(service, content, language, scan_config=None, db=None, *, request=None):
+    """Batch scans supply a paced request with any custom rules already loaded."""
     async def analyze(text):
-        if scan_config.get("rule_set_id") or scan_config.get("prompt_template_id"):
+        if request is not None:
+            return await request(text, language)
+        if scan_config and (scan_config.get("rule_set_id") or scan_config.get("prompt_template_id")):
             return await service.analyze_code_with_rules(
                 text, language, rule_set_id=scan_config.get("rule_set_id"),
                 prompt_template_id=scan_config.get("prompt_template_id"), db_session=db,
@@ -447,6 +456,198 @@ async def analyze_scan_file(service, content, language, scan_config, db):
         if scores:
             merged["quality_score"] = sum(scores) / len(scores)
         return merged
+
+
+MAX_CONSECUTIVE_FAILURES = 5
+
+
+class _ScanCancelled(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class _ScanTotals:
+    files: int = 0
+    lines: int = 0
+    issues: int = 0
+    score_sum: float = 0
+    scored_files: int = 0
+
+    def with_file(self, lines, issues, score):
+        return _ScanTotals(
+            files=self.files + 1, lines=self.lines + lines, issues=self.issues + issues,
+            score_sum=self.score_sum + (score or 0), scored_files=self.scored_files + (score is not None),
+        )
+
+    def update_task(self, task):
+        task.scanned_files = self.files
+        task.total_lines = self.lines
+        task.issues_count = self.issues
+        task.quality_score = self.score_sum / self.scored_files if self.scored_files else 100.0
+
+
+async def _save_scan_file(db, task, totals, path, lines, result, issue_fields):
+    issues = result.get("issues", [])
+    for issue in issues:
+        line = source_position(issue.get("line"), len(lines))
+        db.add(AuditIssue(
+            task_id=task.id, file_path=path, line_number=line,
+            column_number=source_position(issue.get("column")),
+            issue_type=issue.get("type", "maintainability"),
+            severity=issue.get("severity", "low"), title=issue.get("title", "Issue"),
+            suggestion=issue.get("suggestion"), status="open", **issue_fields(issue, lines, line),
+        ))
+    updated = totals.with_file(len(lines), len(issues), scan_quality(result))
+    updated.update_task(task)
+    await db.commit()
+    return updated
+
+
+async def run_file_scan(db: AsyncSession, task: AuditTask, files, analysis_config, service, scan_config, *,
+                        load_content, analyze_file, issue_fields, max_consecutive_failures=None):
+    """Keep a bounded window of file jobs. Only the coordinator commits their results."""
+    try:
+        concurrency = max(1, min(int(analysis_config.get("llm_concurrency") or 1), 16))
+    except (TypeError, ValueError, OverflowError):
+        concurrency = 1
+    gap = max(0, analysis_config["llm_gap_ms"]) / 1000
+    task_id = task.id
+    print(f"📊 任务 {task_id}: {len(files)} 个文件 (max_analyze_files={analysis_config['max_analyze_files']}, "
+          f"llm_concurrency={concurrency}, llm_gap_ms={analysis_config['llm_gap_ms']})")
+
+    analyze = service.analyze_code
+    if scan_config.get("rule_set_id") or scan_config.get("prompt_template_id"):
+        analyze = await service.prepare_code_analysis(
+            db, scan_config.get("rule_set_id"), scan_config.get("prompt_template_id")
+        )
+
+    db_lock = asyncio.Lock()
+    start_lock = asyncio.Lock()
+    clock = asyncio.get_running_loop().time
+    next_start = 0.0
+    fatal_error = None
+    stopping = False
+
+    def check_status():
+        if stopping or task_control.is_cancelled(task_id) or task.status == "cancelled":
+            raise _ScanCancelled
+        if fatal_error is not None:
+            raise fatal_error
+
+    async def refresh_status(*, for_update=False):
+        await db.refresh(task, attribute_names=["status"], with_for_update=for_update)
+        check_status()
+
+    async def request(code, language):
+        nonlocal next_start
+        async with start_lock:
+            delay = next_start - clock()
+            if delay > 0:
+                await asyncio.sleep(delay)
+            async with db_lock:
+                await refresh_status()
+            next_start = clock() + gap
+        return await analyze(code, language)
+
+    async def scan_one(file_info):
+        nonlocal fatal_error
+        async with db_lock:
+            await refresh_status()
+        content = await load_content(file_info)
+        if content is None:
+            return None
+        if not content.strip():
+            print(f"⚠️ 文件内容为空，跳过: {file_info['path']}")
+            return None
+        try:
+            result = await analyze_file(service, content, get_language_from_path(file_info["path"]),
+                                        request=request)
+        except FatalLLMError as exc:
+            fatal_error = exc
+            raise
+        return content.split("\n"), result
+
+    remaining = iter(files)
+    pending = {}
+    finished = asyncio.Queue(maxsize=concurrency + 1)
+    cancellation = asyncio.create_task(task_control.wait_cancelled(task_id))
+    cancellation.add_done_callback(finished.put_nowait)
+
+    def start_next():
+        file_info = next(remaining, None)
+        if file_info is not None:
+            job = asyncio.create_task(scan_one(file_info))
+            pending[job] = file_info["path"]
+            job.add_done_callback(finished.put_nowait)
+
+    totals = _ScanTotals()
+    failed_files = consecutive_failures = 0
+    last_error = ""
+    try:
+        for _ in range(min(concurrency, len(files))):
+            start_next()
+        while pending:
+            job = await finished.get()
+            if job is cancellation:
+                return
+            async with db_lock:
+                path = pending.pop(job)
+                try:
+                    outcome = job.result()
+                    await refresh_status(for_update=outcome is not None)
+                    if outcome is not None:
+                        lines, result = outcome
+                        totals = await _save_scan_file(db, task, totals, path, lines, result, issue_fields)
+                        consecutive_failures = 0
+                        print(f"📈 任务 {task_id}: 进度 {totals.files}/{len(files)} ({path})")
+                except (_ScanCancelled, FatalLLMError):
+                    raise
+                except Exception as exc:
+                    await db.rollback()
+                    await db.refresh(task)
+                    check_status()
+                    failed_files += 1
+                    last_error = str(exc) if isinstance(exc, OutputLimitError) else type(exc).__name__
+                    consecutive_failures = 0 if isinstance(exc, OutputLimitError) else consecutive_failures + 1
+                    print(f"❌ 分析文件失败 ({path}): {exc}")
+                    if max_consecutive_failures and consecutive_failures >= max_consecutive_failures:
+                        raise ScanInputError(f"连续 {consecutive_failures} 个文件分析失败，最近一次错误为 {last_error}")
+                check_status()
+                start_next()
+
+        async with db_lock:
+            await db.refresh(task, with_for_update=True)
+            check_status()
+            totals.update_task(task)
+            if failed_files:
+                record_scan_failure(task, f"{failed_files} 个文件分析失败，最近一次错误为 {last_error}")
+                if not totals.files:
+                    task.quality_score = 0
+            task.status = "failed" if failed_files else "completed"
+            task.completed_at = datetime.now(timezone.utc)
+            await db.commit()
+    except _ScanCancelled:
+        return
+    except FatalLLMError as exc:
+        raise ScanInputError(str(exc)) from exc
+    finally:
+        # Let any status query finish before cancelling and joining the remaining I/O.
+        stopping = True
+        cancellation.cancel()
+        async with db_lock:
+            for job in pending:
+                job.cancel()
+        await asyncio.gather(cancellation, *pending, return_exceptions=True)
+
+
+def _repo_issue_fields(issue, lines, line):
+    snippet = issue.get("code_snippet")
+    if not snippet or len(snippet.strip()) < 5:
+        snippet = "\n".join(lines[max(0, line - 3):line + 2]) if line else ""
+    return {
+        "message": issue.get("description") or issue.get("title", "Issue"),
+        "code_snippet": snippet, "ai_explanation": issue.get("ai_explanation"),
+    }
 
 
 async def scan_repo_task(task_id: str, db_session_factory, user_config: dict = None):
@@ -594,11 +795,11 @@ async def scan_repo_task(task_id: str, db_session_factory, user_config: dict = N
             # 获取分析配置（优先使用用户配置）
             analysis_config = get_analysis_config(user_config)
             max_analyze_files = analysis_config['max_analyze_files']
-            llm_gap_ms = analysis_config['llm_gap_ms']
+            scan_config = (user_config or {}).get('scan_config', {})
 
             # 限制文件数量
             # 如果指定了特定文件，则只分析这些文件
-            target_files = (user_config or {}).get('scan_config', {}).get('file_paths', [])
+            target_files = scan_config.get('file_paths', [])
             if target_files:
                 print(f"🎯 指定分析 {len(target_files)} 个文件")
                 files = [f for f in files if f['path'] in target_files]
@@ -610,196 +811,33 @@ async def scan_repo_task(task_id: str, db_session_factory, user_config: dict = N
             task.total_files = len(files)
             await db.commit()
 
-            print(f"📊 获取到 {len(files)} 个文件，开始分析 (最大文件数: {max_analyze_files}, 请求间隔: {llm_gap_ms}ms)")
+            async def load_content(file_info):
+                if is_ssh_url:
+                    content = file_info.get("content", "")
+                else:
+                    headers = {}
+                    file_token = file_info.get("token") or token
+                    if repo_type == "gitlab" and file_token:
+                        headers["PRIVATE-TOKEN"] = file_token
+                    elif repo_type == "gitea" and file_token:
+                        headers["Authorization"] = f"token {file_token}"
+                    elif repo_type == "github" and token:
+                        headers["Authorization"] = f"Bearer {token}"
+                    content = await fetch_file_content(file_info["url"], headers)
 
-            # 4. 分析文件
-            total_issues = 0
-            total_lines = 0
-            quality_scores = []
-            scanned_files = 0
-            failed_files = 0
-            last_file_error = ""
-            skipped_files = 0  # 跳过的文件（空文件、太大等）
-            consecutive_failures = 0
-            MAX_CONSECUTIVE_FAILURES = 5
+                if content is None:
+                    raise ValueError("无法下载文件")
+                limit = settings.MAX_FILE_SIZE_BYTES
+                if len(content) > limit or len(content.encode("utf-8")) > limit:
+                    print(f"⚠️ 文件太大，跳过: {file_info['path']}")
+                    return None
+                return content
 
-            for file_info in files:
-                await db.refresh(task, attribute_names=["status"])
-                if task.status == "cancelled":
-                    return
-                # 检查是否取消
-                if task_control.is_cancelled(task_id):
-                    print(f"🛑 任务 {task_id} 已被用户取消")
-                    return
-
-                # 检查连续失败次数
-                if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
-                    print(f"❌ 任务 {task_id}: 连续失败 {consecutive_failures} 次，停止分析")
-                    raise ScanInputError(f"连续 {consecutive_failures} 个文件分析失败，最近一次错误为 {last_file_error}")
-
-                try:
-                    # 获取文件内容
-
-                    if is_ssh_url:
-                        # SSH方式已经包含了文件内容
-                        content = file_info.get('content', '')
-                        print(f"📥 正在处理SSH文件: {file_info['path']}")
-                    else:
-                        headers = {}
-                        # 使用提取的 token 或用户配置的 token
-                        
-                        if repo_type == "gitlab":
-                            token_to_use = file_info.get('token') or token
-                            if token_to_use:
-                                headers["PRIVATE-TOKEN"] = token_to_use
-                        elif repo_type == "gitea":
-                            token_to_use = file_info.get('token') or token
-                            if token_to_use:
-                                headers["Authorization"] = f"token {token_to_use}"
-                        elif repo_type == "github":
-                            # GitHub raw URL 也是直接下载，通常public不需要token，private需要
-                            # GitHub raw user content url: raw.githubusercontent.com
-                            if token:
-                                headers["Authorization"] = f"Bearer {token}"
-                        
-                        print(f"📥 正在获取文件: {file_info['path']}")
-                        content = await fetch_file_content(file_info["url"], headers)
-
-                    if content is None:
-                        raise ValueError("无法下载文件")
-                    if not content.strip():
-                        print(f"⚠️ 文件内容为空，跳过: {file_info['path']}")
-                        skipped_files += 1
-                        continue
-                    
-                    if len(content) > settings.MAX_FILE_SIZE_BYTES:
-                        print(f"⚠️ 文件太大，跳过: {file_info['path']}")
-                        skipped_files += 1
-                        continue
-                    
-                    file_lines = content.split('\n')
-                    file_line_count = len(file_lines)
-                    language = get_language_from_path(file_info["path"])
-                    
-                    print(f"🤖 正在调用 LLM 分析: {file_info['path']} ({language}, {len(content)} bytes)")
-                    # LLM分析 - 支持规则集和提示词模板
-                    scan_config = (user_config or {}).get('scan_config', {})
-                    analysis = await analyze_scan_file(llm_service, content, language, scan_config, db)
-                    print(f"✅ LLM 分析完成: {file_info['path']}")
-                    
-                    # 再次检查是否取消（LLM分析后）
-                    if task_control.is_cancelled(task_id):
-                        print(f"🛑 任务 {task_id} 在LLM分析后被取消")
-                        return
-                    
-                    await db.refresh(task, attribute_names=["status"], with_for_update=True)
-                    if task.status == "cancelled":
-                        return
-                    # 保存问题
-                    issues = analysis.get("issues", [])
-                    for issue in issues:
-                        line_num = source_position(issue.get("line"), file_line_count)
-                        
-                        # 健壮的代码片段提取逻辑
-                        # 优先使用 LLM 返回的片段，如果为空则从源码提取
-                        code_snippet = issue.get("code_snippet")
-                        if not code_snippet or len(code_snippet.strip()) < 5:
-                            # 从源码提取上下文 (前后2行)
-                            try:
-                                # line_num 是 1-based
-                                idx = max(0, int(line_num) - 1)
-                                start = max(0, idx - 2)
-                                end = min(len(file_lines), idx + 3)
-                                code_snippet = '\n'.join(file_lines[start:end])
-                            except Exception:
-                                code_snippet = ""
-
-                        audit_issue = AuditIssue(
-                            task_id=task.id,
-                            file_path=file_info["path"],
-                            line_number=line_num,
-                            column_number=source_position(issue.get("column")),
-                            issue_type=issue.get("type", "maintainability"),
-                            severity=issue.get("severity", "low"),
-                            title=issue.get("title", "Issue"),
-                            message=issue.get("description") or issue.get("title", "Issue"),
-                            suggestion=issue.get("suggestion"),
-                            code_snippet=code_snippet,
-                            ai_explanation=issue.get("ai_explanation"),
-                            status="open"
-                        )
-                        db.add(audit_issue)
-                    score = scan_quality(analysis)
-                    task.scanned_files = scanned_files + 1
-                    task.total_lines = total_lines + file_line_count
-                    task.issues_count = total_issues + len(issues)
-                    await db.commit()
-                    scanned_files += 1
-                    total_lines += file_line_count
-                    total_issues += len(issues)
-                    if score is not None:
-                        quality_scores.append(score)
-                    consecutive_failures = 0
-                    
-                    print(f"📈 任务 {task_id}: 进度 {scanned_files}/{len(files)} ({int(scanned_files/len(files)*100)}%)")
-                    
-                    # 请求间隔
-                    await asyncio.sleep(llm_gap_ms / 1000)
-                    
-                except Exception as file_error:
-                    await db.rollback()
-                    await db.refresh(task)
-                    if task.status == "cancelled":
-                        return
-                    failed_files += 1
-                    last_file_error = str(file_error) if isinstance(file_error, OutputLimitError) else type(file_error).__name__
-                    consecutive_failures = 0 if isinstance(file_error, OutputLimitError) else consecutive_failures + 1
-                    # 打印详细错误信息
-                    import traceback
-                    print(f"❌ 分析文件失败 ({file_info['path']}): {file_error}")
-                    print(f"   错误类型: {type(file_error).__name__}")
-                    print(f"   详细信息: {traceback.format_exc()}")
-                    await asyncio.sleep(llm_gap_ms / 1000)
-
-            # 5. 完成任务
-            await db.refresh(task, with_for_update=True)
-            if task.status == "cancelled" or task_control.is_cancelled(task_id):
-                task_control.cleanup_task(task_id)
-                return
-            if failed_files:
-                record_scan_failure(task, f"{failed_files} 个文件分析失败，最近一次错误为 {last_file_error}")
-            avg_quality_score = sum(quality_scores) / len(quality_scores) if quality_scores else 100.0
-            
-            # 判断任务状态
-            # 如果所有文件都被跳过（空文件等），标记为完成但给出提示
-            if len(files) > 0 and scanned_files == 0 and skipped_files == len(files):
-                task.status = "completed"
-                task.completed_at = datetime.now(timezone.utc)
-                task.scanned_files = 0
-                task.total_lines = 0
-                task.issues_count = 0
-                task.quality_score = 100.0
-                await db.commit()
-                print(f"⚠️ 任务 {task_id} 完成: 所有 {len(files)} 个文件均为空或被跳过，无需分析")
-            # 如果有文件需要分析但全部失败（LLM调用失败），标记为失败
-            elif len(files) > 0 and scanned_files == 0 and failed_files > 0:
-                task.status = "failed"
-                task.completed_at = datetime.now(timezone.utc)
-                task.scanned_files = 0
-                task.total_lines = total_lines
-                task.issues_count = 0
-                task.quality_score = 0
-                await db.commit()
-                print(f"❌ 任务 {task_id} 失败: {failed_files} 个文件分析失败，请检查 LLM API 配置")
-            else:
-                task.status = "failed" if failed_files else "completed"
-                task.completed_at = datetime.now(timezone.utc)
-                task.scanned_files = scanned_files
-                task.total_lines = total_lines
-                task.issues_count = total_issues
-                task.quality_score = avg_quality_score
-                await db.commit()
-                print(f"✅ 任务 {task_id} 完成: 扫描 {scanned_files} 个文件, 发现 {total_issues} 个问题, 质量分 {avg_quality_score:.1f}")
+            await run_file_scan(
+                db, task, files, analysis_config, llm_service, scan_config,
+                load_content=load_content, analyze_file=analyze_scan_file, issue_fields=_repo_issue_fields,
+                max_consecutive_failures=MAX_CONSECUTIVE_FAILURES,
+            )
 
         except asyncio.CancelledError:
             if not task_control.is_cancelled(task_id):
@@ -808,7 +846,7 @@ async def scan_repo_task(task_id: str, db_session_factory, user_config: dict = N
             print(f"❌ 扫描失败: {e}")
             await db.rollback()
             await db.refresh(task, with_for_update=True)
-            if task.status == "cancelled":
+            if task.status == "cancelled" or task_control.is_cancelled(task_id):
                 return
             record_scan_failure(task, str(e) if isinstance(e, ScanInputError) else f"扫描中止（{type(e).__name__}）")
             task.status = "failed"

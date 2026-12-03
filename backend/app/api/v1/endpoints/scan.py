@@ -17,13 +17,16 @@ from app.core.encryption import SENSITIVE_LLM_FIELDS, SENSITIVE_OTHER_FIELDS, de
 from app.api import deps
 from app.db.session import get_db, AsyncSessionLocal
 from app.utils.async_utils import prepare_in_thread
-from app.models.audit import AuditTask, AuditIssue, source_position
+from app.models.audit import AuditTask
 from app.models.user import User
 from app.models.project import Project
 from app.models.analysis import InstantAnalysis
 from app.models.user_config import UserConfig
-from app.services.llm.service import LLMService, OutputLimitError
-from app.services.scanner import task_control, is_text_file, should_exclude, get_language_from_path, get_analysis_config, analyze_scan_file, scan_quality, record_scan_failure, ScanInputError
+from app.services.llm.service import LLMService
+from app.services.scanner import (
+    ScanInputError, analyze_scan_file, get_analysis_config, is_text_file,
+    record_scan_failure, run_file_scan, should_exclude, task_control,
+)
 from app.services.zip_storage import is_valid_project_id, load_project_zip, save_project_zip
 from app.core.config import settings
 
@@ -45,6 +48,20 @@ TEXT_EXTENSIONS = [
     ".cpp", ".c", ".h", ".cc", ".hh", ".cs", ".php", ".rb",
     ".kt", ".swift", ".sql", ".sh", ".json", ".yml", ".yaml"
 ]
+
+
+def _read_zip_text(path, *, cancel_check):
+    if cancel_check():
+        raise asyncio.CancelledError
+    return path.read_text(errors="replace")
+
+
+def _zip_issue_fields(issue, _lines, _line):
+    return {
+        "message": issue.get("title", "Issue"), "description": issue.get("description"),
+        "code_snippet": issue.get("code_snippet"),
+        "ai_explanation": json.dumps(issue["xai"]) if issue.get("xai") else None,
+    }
 
 
 async def process_zip_task(task_id: str, file_path: str, db_session_factory, user_config: dict = None):
@@ -108,7 +125,6 @@ async def process_zip_task(task_id: str, file_path: str, db_session_factory, use
             # 获取分析配置（优先使用用户配置）
             analysis_config = get_analysis_config(user_config)
             max_analyze_files = analysis_config['max_analyze_files']
-            llm_gap_ms = analysis_config['llm_gap_ms']
 
             # 限制文件数量
             # 如果指定了特定文件，则只分析这些文件
@@ -126,109 +142,14 @@ async def process_zip_task(task_id: str, file_path: str, db_session_factory, use
             task.total_files = len(files_to_scan)
             await db.commit()
 
-            print(f"📊 ZIP任务 {task_id}: 找到 {len(files_to_scan)} 个文件 (最大文件数: {max_analyze_files}, 请求间隔: {llm_gap_ms}ms)")
+            async def load_content(file_info):
+                return await prepare_in_thread(_read_zip_text, file_info["source"])
 
-            total_issues = 0
-            total_lines = 0
-            quality_scores = []
-            scanned_files = 0
-            failed_files = 0
-            last_file_error = ""
+            await run_file_scan(
+                db, task, files_to_scan, analysis_config, llm_service, scan_config,
+                load_content=load_content, analyze_file=analyze_scan_file, issue_fields=_zip_issue_fields,
+            )
 
-            for file_info in files_to_scan:
-                await db.refresh(task, attribute_names=["status"])
-                if task.status == "cancelled":
-                    return
-                # 检查是否取消
-                if task_control.is_cancelled(task_id):
-                    print(f"🛑 ZIP任务 {task_id} 已被取消")
-                    return
-
-                try:
-                    content = file_info['source'].read_text(errors='replace')
-                    file_line_count = content.count('\n') + 1
-                    language = get_language_from_path(file_info['path'])
-                    
-                    result = await analyze_scan_file(llm_service, content, language, scan_config, db)
-                    if task_control.is_cancelled(task_id):
-                        return
-                    await db.refresh(task, attribute_names=["status"], with_for_update=True)
-                    if task.status == "cancelled":
-                        return
-                    issues = result.get("issues", [])
-                    for i in issues:
-                        issue = AuditIssue(
-                            task_id=task.id,
-                            file_path=file_info['path'],
-                            line_number=source_position(i.get('line'), file_line_count),
-                            column_number=source_position(i.get('column')),
-                            issue_type=i.get('type', 'maintainability'),
-                            severity=i.get('severity', 'low'),
-                            title=i.get('title', 'Issue'),
-                            message=i.get('title', 'Issue'),
-                            description=i.get('description'),
-                            suggestion=i.get('suggestion'),
-                            code_snippet=i.get('code_snippet'),
-                            ai_explanation=json.dumps(i.get('xai')) if i.get('xai') else None,
-                            status="open"
-                        )
-                        db.add(issue)
-                    score = scan_quality(result)
-                    task.scanned_files = scanned_files + 1
-                    task.total_lines = total_lines + file_line_count
-                    task.issues_count = total_issues + len(issues)
-                    await db.commit()
-                    scanned_files += 1
-                    total_lines += file_line_count
-                    total_issues += len(issues)
-                    if score is not None:
-                        quality_scores.append(score)
-                    
-                    print(f"📈 ZIP任务 {task_id}: 进度 {scanned_files}/{len(files_to_scan)}")
-                    
-                    # 请求间隔
-                    await asyncio.sleep(llm_gap_ms / 1000)
-
-                except Exception as file_error:
-                    await db.rollback()
-                    await db.refresh(task)
-                    if task.status == "cancelled":
-                        return
-                    failed_files += 1
-                    last_file_error = str(file_error) if isinstance(file_error, OutputLimitError) else type(file_error).__name__
-                    print(f"❌ ZIP任务分析文件失败 ({file_info['path']}): {file_error}")
-                    await asyncio.sleep(llm_gap_ms / 1000)
-
-            # 完成任务
-            await db.refresh(task, with_for_update=True)
-            if task.status == "cancelled" or task_control.is_cancelled(task_id):
-                task_control.cleanup_task(task_id)
-                return
-            if failed_files:
-                record_scan_failure(task, f"{failed_files} 个文件分析失败，最近一次错误为 {last_file_error}")
-            avg_quality_score = sum(quality_scores) / len(quality_scores) if quality_scores else 100.0
-            
-            # 如果有文件需要分析但全部失败，标记为失败
-            if len(files_to_scan) > 0 and scanned_files == 0:
-                task.status = "failed"
-                task.completed_at = datetime.now(timezone.utc)
-                task.scanned_files = 0
-                task.total_lines = total_lines
-                task.issues_count = 0
-                task.quality_score = 0
-                await db.commit()
-                print(f"❌ ZIP任务 {task_id} 失败: 所有 {len(files_to_scan)} 个文件分析均失败，请检查 LLM API 配置")
-            else:
-                task.status = "failed" if failed_files else "completed"
-                task.completed_at = datetime.now(timezone.utc)
-                task.scanned_files = scanned_files
-                task.total_lines = total_lines
-                task.issues_count = total_issues
-                task.quality_score = avg_quality_score
-                await db.commit()
-                print(f"✅ ZIP任务 {task_id} 完成: 扫描 {scanned_files} 个文件, 发现 {total_issues} 个问题")
-            task_control.cleanup_task(task_id)
-            
         except asyncio.CancelledError:
             if not task_control.is_cancelled(task_id):
                 raise
@@ -236,13 +157,12 @@ async def process_zip_task(task_id: str, file_path: str, db_session_factory, use
             print(f"❌ ZIP扫描失败: {e}")
             await db.rollback()
             await db.refresh(task, with_for_update=True)
-            if task.status == "cancelled":
+            if task.status == "cancelled" or task_control.is_cancelled(task_id):
                 return
             record_scan_failure(task, str(e) if isinstance(e, (ArchiveError, ScanInputError)) else f"ZIP 扫描中止（{type(e).__name__}）")
             task.status = "failed"
             task.completed_at = datetime.now(timezone.utc)
             await db.commit()
-            task_control.cleanup_task(task_id)
         finally:
             task_control.cleanup_task(task_id)
             # Cleanup - 只清理解压目录，不删除源ZIP文件（已持久化存储）

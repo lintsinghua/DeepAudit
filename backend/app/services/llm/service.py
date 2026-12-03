@@ -5,9 +5,10 @@ LLM服务 - 代码分析核心服务
 
 import json
 import os
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import aclosing
 from dataclasses import asdict
+from functools import partial
 import re
 import logging
 from typing import Dict, Any, Optional, List
@@ -950,6 +951,16 @@ Please analyze the following code:
             db_session: 数据库会话
             use_default_template: 当没有指定模板时是否使用数据库中的默认模板
         """
+        analyze = await self.prepare_code_analysis(
+            db_session, rule_set_id, prompt_template_id, use_default_template
+        )
+        return await analyze(code, language)
+
+    async def prepare_code_analysis(
+        self, db_session, rule_set_id: Optional[str] = None,
+        prompt_template_id: Optional[str] = None, use_default_template: bool = True,
+    ) -> Callable[[str, str], Awaitable[Dict[str, Any]]]:
+        """Resolve templates and rules once. The returned analyzer holds no ORM objects."""
         custom_prompt = None
         rules = None
         
@@ -1009,10 +1020,10 @@ Please analyze the following code:
         if rules and not custom_prompt:
             custom_prompt = self._build_system_prompt(self._get_output_language() == 'zh-CN')
         if custom_prompt:
-            return await self.analyze_code_with_custom_prompt(code, language, custom_prompt, rules)
+            return partial(self.analyze_code_with_custom_prompt, custom_prompt=custom_prompt, rules=rules)
         
         # 否则使用硬编码的默认分析（兜底）
-        return await self.analyze_code(code, language)
+        return self.analyze_code
 
 
 # 全局服务实例
