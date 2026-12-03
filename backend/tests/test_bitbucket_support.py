@@ -7,25 +7,28 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.api.v1.endpoints import agent_tasks, config
 from app.core.encryption import SENSITIVE_OTHER_FIELDS, decrypt_config, encrypt_config
 from app.models.audit import AuditTask
 from app.services import scanner
 from app.services.audit_engine import workspace_loader
 from app.utils import git_transport, repo_utils
-
+from sqlalchemy.ext.asyncio import AsyncSession
 
 REPO = "https://bitbucket.org/ws/repo"
 API = "https://api.bitbucket.org/2.0/repositories/ws/repo"
 
 
-@pytest.mark.parametrize("suffix", ["", ".git", "/", "/src/feature/path/to/file.py", ".git/src/main/"])
+@pytest.mark.parametrize(
+    "suffix", ["", ".git", "/", "/src/feature/path/to/file.py", ".git/src/main/"]
+)
 def test_bitbucket_repository_urls(suffix):
     assert repo_utils.parse_repository_url(REPO + suffix, "bitbucket") == {
-        "owner": "ws", "repo": "repo", "project_path": "ws/repo",
-        "base_url": "https://api.bitbucket.org/2.0", "server_url": "https://bitbucket.org",
+        "owner": "ws",
+        "repo": "repo",
+        "project_path": "ws/repo",
+        "base_url": "https://api.bitbucket.org/2.0",
+        "server_url": "https://bitbucket.org",
     }
 
 
@@ -34,11 +37,15 @@ async def test_custom_origin_applies_to_api_and_credentialed_git_urls(monkeypatc
     monkeypatch.setattr(repo_utils.settings, "BITBUCKET_ORIGIN", origin)
     info = repo_utils.parse_repository_url(f"{origin}/ws/repo.git", "bitbucket")
     assert info["base_url"] == f"{origin}/2.0"
-    assert git_transport.validate_git_url("https://user:pass@code.example:8443/ws/repo", "bitbucket")
+    assert git_transport.validate_git_url(
+        "https://user:pass@code.example:8443/ws/repo", "bitbucket"
+    )
     for other in (REPO, "http://code.example:8443/ws/repo", "https://code.example/ws/repo"):
         with pytest.raises(ValueError):
             repo_utils.parse_repository_url(other, "bitbucket")
-        assert not git_transport.validate_git_url(other.replace("://", "://user:pass@"), "bitbucket")
+        assert not git_transport.validate_git_url(
+            other.replace("://", "://user:pass@"), "bitbucket"
+        )
     client = MagicMock()
     monkeypatch.setattr(scanner, "git_http_client", client)
     with pytest.raises(ValueError):
@@ -55,7 +62,9 @@ def test_bitbucket_token_is_encrypted_and_operator_fallback_is_admin_only(monkey
     assert "personal-token" not in encrypted["bitbucketToken"]
     assert decrypt_config(encrypted, SENSITIVE_OTHER_FIELDS) == saved
     for admin in (True, False):
-        assert repo_utils.repository_token("bitbucket", saved, is_superuser=admin) == "personal-token"
+        assert (
+            repo_utils.repository_token("bitbucket", saved, is_superuser=admin) == "personal-token"
+        )
     assert repo_utils.repository_token("bitbucket", {}, is_superuser=True) == "operator-token"
     assert repo_utils.repository_token("bitbucket", {}, is_superuser=False) is None
 
@@ -68,12 +77,20 @@ async def test_branches_follow_opaque_next_with_basic_auth(monkeypatch):
     def respond(request):
         requests.append(str(request.url))
         assert request.headers["authorization"] == "Basic dXNlcjphcHBfcGFzc3dvcmQ="
-        page = ({"values": [{"name": "main"}], "next": second} if len(requests) == 1
-                else {"values": [{"name": "feature/api"}]})
+        page = (
+            {"values": [{"name": "main"}], "next": second}
+            if len(requests) == 1
+            else {"values": [{"name": "feature/api"}]}
+        )
         return httpx.Response(200, json=page)
 
-    monkeypatch.setattr(git_transport, "GitHTTPTransport", lambda **kw: httpx.MockTransport(respond))
-    assert await scanner.get_bitbucket_branches(REPO, "user:app_password") == ["main", "feature/api"]
+    monkeypatch.setattr(
+        git_transport, "GitHTTPTransport", lambda **kw: httpx.MockTransport(respond)
+    )
+    assert await scanner.get_bitbucket_branches(REPO, "user:app_password") == [
+        "main",
+        "feature/api",
+    ]
     assert requests == [first, second]
 
 
@@ -87,19 +104,38 @@ async def test_paginated_files_filter_and_encode_raw_urls_on_configured_origin(m
         requests.append(str(request.url))
         assert request.headers["authorization"] == "Bearer repo-token"
         if len(requests) == 1:
-            return httpx.Response(200, json={"values": [
-                {"type": "commit_directory", "path": "folder.py"},
-                {"type": "commit_file", "path": "one.go"},
-                {"type": "commit_file", "path": "logo.png"},
-                {"type": "commit_file", "path": "vendor/lib.js"},
-            ], "next": "?cursor=second"})
-        return httpx.Response(200, json={"values": [
-            {"type": "commit_file", "path": "src/private/key.py"},
-            {"type": "commit_file", "path": "src/two #1?.py", "links": {"self": {"href": "https://elsewhere.example/"}}},
-        ]})
+            return httpx.Response(
+                200,
+                json={
+                    "values": [
+                        {"type": "commit_directory", "path": "folder.py"},
+                        {"type": "commit_file", "path": "one.go"},
+                        {"type": "commit_file", "path": "logo.png"},
+                        {"type": "commit_file", "path": "vendor/lib.js"},
+                    ],
+                    "next": "?cursor=second",
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "values": [
+                    {"type": "commit_file", "path": "src/private/key.py"},
+                    {
+                        "type": "commit_file",
+                        "path": "src/two #1?.py",
+                        "links": {"self": {"href": "https://elsewhere.example/"}},
+                    },
+                ]
+            },
+        )
 
-    monkeypatch.setattr(git_transport, "GitHTTPTransport", lambda **kw: httpx.MockTransport(respond))
-    files = await scanner.get_bitbucket_files(f"{origin}/ws/repo", "release/v1", "repo-token", ["private/"])
+    monkeypatch.setattr(
+        git_transport, "GitHTTPTransport", lambda **kw: httpx.MockTransport(respond)
+    )
+    files = await scanner.get_bitbucket_files(
+        f"{origin}/ws/repo", "release/v1", "repo-token", ["private/"]
+    )
     assert requests == [source + "?max_depth=10&pagelen=100", source + "?cursor=second"]
     assert files == [
         {"path": "one.go", "url": source + "one.go"},
@@ -107,11 +143,16 @@ async def test_paginated_files_filter_and_encode_raw_urls_on_configured_origin(m
     ]
 
 
-@pytest.mark.parametrize("next_url", [
-    "https://bitbucket.org/2.0/next", "http://api.bitbucket.org/2.0/next",
-    "https://api.bitbucket.org:444/2.0/next", "//other.example/2.0/next",
-    "https://user@api.bitbucket.org/2.0/next",
-])
+@pytest.mark.parametrize(
+    "next_url",
+    [
+        "https://bitbucket.org/2.0/next",
+        "http://api.bitbucket.org/2.0/next",
+        "https://api.bitbucket.org:444/2.0/next",
+        "//other.example/2.0/next",
+        "https://user@api.bitbucket.org/2.0/next",
+    ],
+)
 async def test_untrusted_next_stops_before_sending_credentials(monkeypatch, next_url):
     api = AsyncMock(return_value={"values": [], "next": next_url})
     monkeypatch.setattr(scanner, "bitbucket_api", api)
@@ -120,13 +161,20 @@ async def test_untrusted_next_stops_before_sending_credentials(monkeypatch, next
     api.assert_awaited_once()
 
 
-@pytest.mark.parametrize("status,error", [(302, RuntimeError), (401, RuntimeError), (403, RuntimeError), (404, FileNotFoundError)])
+@pytest.mark.parametrize(
+    "status,error",
+    [(302, RuntimeError), (401, RuntimeError), (403, RuntimeError), (404, FileNotFoundError)],
+)
 async def test_api_errors_omit_response_body_and_never_follow_redirects(monkeypatch, status, error):
     def respond(request):
         assert request.url.host == "api.bitbucket.org"
-        return httpx.Response(status, headers={"Location": "https://elsewhere.example/"}, text="personal-token")
+        return httpx.Response(
+            status, headers={"Location": "https://elsewhere.example/"}, text="personal-token"
+        )
 
-    monkeypatch.setattr(git_transport, "GitHTTPTransport", lambda **kw: httpx.MockTransport(respond))
+    monkeypatch.setattr(
+        git_transport, "GitHTTPTransport", lambda **kw: httpx.MockTransport(respond)
+    )
     with pytest.raises(error, match=str(status)) as caught:
         await scanner.bitbucket_api(f"{API}/refs/branches", "personal-token")
     assert "personal-token" not in str(caught.value)
@@ -150,10 +198,19 @@ async def test_incomplete_bitbucket_listing_never_returns_partial_results(monkey
     assert api.await_count == 2
 
 
-@pytest.mark.parametrize("token,header", [("access", "Bearer access"), ("user:pass", "Basic dXNlcjpwYXNz"), (None, None)])
-async def test_scan_uses_same_auth_for_tree_and_raw_file(monkeypatch, public_git_dns, token, header):
+@pytest.mark.parametrize(
+    "token,header", [("access", "Bearer access"), ("user:pass", "Basic dXNlcjpwYXNz"), (None, None)]
+)
+async def test_scan_uses_same_auth_for_tree_and_raw_file(
+    monkeypatch, public_git_dns, token, header
+):
     task = AuditTask(id="audit", project_id="p", status="pending", branch_name="main")
-    project = SimpleNamespace(source_type="repository", repository_type="bitbucket", repository_url=REPO, default_branch="main")
+    project = SimpleNamespace(
+        source_type="repository",
+        repository_type="bitbucket",
+        repository_url=REPO,
+        default_branch="main",
+    )
     db = MagicMock(spec=AsyncSession)
     db.get.side_effect = [task, project]
     db.scalar.return_value = False
@@ -167,26 +224,43 @@ async def test_scan_uses_same_auth_for_tree_and_raw_file(monkeypatch, public_git
     def respond(request):
         requests.append((str(request.url), request.headers.get("authorization")))
         if request.url.path.endswith("/"):
-            return httpx.Response(200, json={"values": [{"type": "commit_file", "path": "main.py"}]})
+            return httpx.Response(
+                200, json={"values": [{"type": "commit_file", "path": "main.py"}]}
+            )
         return httpx.Response(200, text="print(42)")
 
     llm = AsyncMock()
     llm.analyze_code.return_value = {"issues": [], "quality_score": 100}
     monkeypatch.setattr(scanner, "LLMService", lambda **kw: llm)
-    monkeypatch.setattr(git_transport, "GitHTTPTransport", lambda **kw: httpx.MockTransport(respond))
+    monkeypatch.setattr(
+        git_transport, "GitHTTPTransport", lambda **kw: httpx.MockTransport(respond)
+    )
     await scanner.scan_repo_task(task.id, session, {"otherConfig": {"bitbucketToken": token}})
-    assert requests == [(f"{API}/src/main/?max_depth=10&pagelen=100", header), (f"{API}/src/main/main.py", header)]
+    assert requests == [
+        (f"{API}/src/main/?max_depth=10&pagelen=100", header),
+        (f"{API}/src/main/main.py", header),
+    ]
     llm.analyze_code.assert_awaited_once_with("print(42)", "python")
     assert (task.status, task.scanned_files) == ("completed", 1)
 
 
-@pytest.mark.parametrize("token,credentials", [
-    ("access-token", "x-token-auth:access-token"), ("user:app_password", "user:app_password"),
-    (None, "url-user:url-secret"),
-])
-async def test_bitbucket_workspace_clone_scopes_credentials(monkeypatch, public_git_dns, tmp_path, token, credentials):
-    project = SimpleNamespace(source_type="repository", repository_type="bitbucket", default_branch="main",
-                              repository_url="https://url-user:url-secret@bitbucket.org/ws/repo/src/main/")
+@pytest.mark.parametrize(
+    "token,credentials",
+    [
+        ("access-token", "x-token-auth:access-token"),
+        ("user:app_password", "user:app_password"),
+        (None, "url-user:url-secret"),
+    ],
+)
+async def test_bitbucket_workspace_clone_scopes_credentials(
+    monkeypatch, public_git_dns, tmp_path, token, credentials
+):
+    project = SimpleNamespace(
+        source_type="repository",
+        repository_type="bitbucket",
+        default_branch="main",
+        repository_url="https://url-user:url-secret@bitbucket.org/ws/repo/src/main/",
+    )
     monkeypatch.setattr(workspace_loader, "_WORKSPACE_ROOT", tmp_path)
 
     def clone(args, *, env, timeout, cancel_check):
@@ -211,12 +285,15 @@ async def test_bitbucket_workspace_clone_scopes_credentials(monkeypatch, public_
 
 async def test_clone_error_keeps_remote_output_private(monkeypatch, public_git_dns, tmp_path):
     monkeypatch.setattr(workspace_loader, "_WORKSPACE_ROOT", tmp_path)
-    project = SimpleNamespace(source_type="repository", repository_type="bitbucket", repository_url=REPO)
+    project = SimpleNamespace(
+        source_type="repository", repository_type="bitbucket", repository_url=REPO
+    )
 
     def fail(args, *, env, **kwargs):
         return CompletedProcess(args, 1, stderr="remote: " + env["DEEPAUDIT_GIT_AUTH"])
 
     with pytest.raises(RuntimeError, match="Bitbucket") as caught:
-        await workspace_loader.load_project_workspace(project, "audit", branch_name="main",
-                                                      bitbucket_token="secret", git_clone_fn=fail)
+        await workspace_loader.load_project_workspace(
+            project, "audit", branch_name="main", bitbucket_token="secret", git_clone_fn=fail
+        )
     assert "remote:" not in str(caught.value)

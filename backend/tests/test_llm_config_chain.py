@@ -9,9 +9,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
-from fastapi import FastAPI
-from pydantic import ValidationError
-
 from app.api.v1.endpoints import config as api
 from app.core.config import Settings, settings
 from app.core.encryption import SENSITIVE_LLM_FIELDS
@@ -20,14 +17,23 @@ from app.services.audit_engine import persistence
 from app.services.audit_engine.tools.registry import AuditToolContext, build_tools_for_role
 from app.services.llm.adapters import LiteLLMAdapter
 from app.services.llm.base_adapter import model_http_client
-from app.services.llm.factory import LLMFactory, NATIVE_ONLY_PROVIDERS
+from app.services.llm.factory import NATIVE_ONLY_PROVIDERS, LLMFactory
 from app.services.llm.service import LLMService
 from app.services.llm.types import (
-    DEFAULT_BASE_URLS, DEFAULT_MODELS, LLMConfig, LLMError, LLMProvider, LLMRequest,
-    LLMMessage, LLMResponse, trusted_model_endpoint, validate_outbound_endpoint_ip,
+    DEFAULT_BASE_URLS,
+    DEFAULT_MODELS,
+    LLMConfig,
+    LLMError,
+    LLMMessage,
+    LLMProvider,
+    LLMRequest,
+    LLMResponse,
+    trusted_model_endpoint,
+    validate_outbound_endpoint_ip,
 )
-from audit_engine.test_api_v2 import api_env
-
+from audit_engine.test_api_v2 import api_env  # noqa: F401 - pytest fixture
+from fastapi import FastAPI
+from pydantic import ValidationError
 
 RELAY = "https://relay.example.com/v1"
 USER = SimpleNamespace(id="member")
@@ -41,9 +47,16 @@ def clean_settings(monkeypatch):
             monkeypatch.setattr(settings, name, None)
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.delenv("LLM_REASONING_EFFORT", raising=False)
-    for name, value in dict(LLM_PROVIDER="openai", LLM_MODEL=None, LLM_BASE_URL=None,
-                            OPENAI_BASE_URL=None, LLM_REASONING_EFFORT=None, LLM_TOP_P=None, MODEL_ALLOWED_ENDPOINTS="",
-                            ALLOW_CUSTOM_MODEL_ENDPOINTS=True).items():
+    for name, value in {
+        "LLM_PROVIDER": "openai",
+        "LLM_MODEL": None,
+        "LLM_BASE_URL": None,
+        "OPENAI_BASE_URL": None,
+        "LLM_REASONING_EFFORT": None,
+        "LLM_TOP_P": None,
+        "MODEL_ALLOWED_ENDPOINTS": "",
+        "ALLOW_CUSTOM_MODEL_ENDPOINTS": True,
+    }.items():
         monkeypatch.setattr(settings, name, value)
 
 
@@ -74,43 +87,77 @@ async def test_catalog_matches_factory():
         assert row["defaultModel"] in row["models"]
         assert row["defaultBaseUrl"] == DEFAULT_BASE_URLS[provider]
         assert row["requiresApiKey"] == (provider != LLMProvider.OLLAMA)
-        assert row["requiresBaseUrl"] == (provider in {LLMProvider.AZURE, LLMProvider.OPENAI_COMPATIBLE})
+        assert row["requiresBaseUrl"] == (
+            provider in {LLMProvider.AZURE, LLMProvider.OPENAI_COMPATIBLE}
+        )
         adapter = LLMFactory.create_adapter(resolve(llmProvider=row["id"]))
         assert isinstance(adapter, LiteLLMAdapter) == (row["adapter"] == "litellm")
         assert row["supportsReasoningEffort"] == (provider not in NATIVE_ONLY_PROVIDERS)
 
 
-@pytest.mark.parametrize(("env", "saved", "override", "expected"), [
-    ("", {}, {}, None),
-    ("0.95", {"llmTopP": ""}, {}, 0.95),
-    ("0.95", {"llmTopP": None}, {}, 0.95),
-    ("0.5", {"llmTopP": 0.95}, {}, 0.95),
-    ("0.5", {"llmTopP": 0.7}, {"topP": 0.95}, 0.95),
-    ("0.95", {"llmTopP": 0.7}, {"topP": None}, 0.95),
-    ("", {"llmTopP": 0.95}, {"topP": ""}, None),
-])
+@pytest.mark.parametrize(
+    ("env", "saved", "override", "expected"),
+    [
+        ("", {}, {}, None),
+        ("0.95", {"llmTopP": ""}, {}, 0.95),
+        ("0.95", {"llmTopP": None}, {}, 0.95),
+        ("0.5", {"llmTopP": 0.95}, {}, 0.95),
+        ("0.5", {"llmTopP": 0.7}, {"topP": 0.95}, 0.95),
+        ("0.95", {"llmTopP": 0.7}, {"topP": None}, 0.95),
+        ("", {"llmTopP": 0.95}, {"topP": ""}, None),
+    ],
+)
 async def test_moonshot_connection_top_p(monkeypatch, env, saved, override, expected):
     monkeypatch.setenv("LLM_TOP_P", env)
-    monkeypatch.setattr(settings, "LLM_TOP_P", Settings(SECRET_KEY=settings.SECRET_KEY, _env_file=None).LLM_TOP_P)
+    monkeypatch.setattr(
+        settings, "LLM_TOP_P", Settings(SECRET_KEY=settings.SECRET_KEY, _env_file=None).LLM_TOP_P
+    )
     assert api.get_default_config()["llmConfig"]["llmTopP"] == (float(env) if env else None)
-    row = SimpleNamespace(id="config", user_id=USER.id, created_at=None, updated_at=None,
-                          llm_config=json.dumps({"llmProvider": "moonshot", **saved}), other_config=None)
-    assert (await api.get_my_config(db_with(row), USER)).llmConfig["llmTopP"] == resolve(**saved).top_p
+    row = SimpleNamespace(
+        id="config",
+        user_id=USER.id,
+        created_at=None,
+        updated_at=None,
+        llm_config=json.dumps({"llmProvider": "moonshot", **saved}),
+        other_config=None,
+    )
+    assert (await api.get_my_config(db_with(row), USER)).llmConfig["llmTopP"] == resolve(
+        **saved
+    ).top_p
     payloads = []
 
     async def send(_, request):
         payloads.append(json.loads(request.content))
-        return httpx.Response(200, json={
-            "id": "chatcmpl-test", "object": "chat.completion", "created": 1, "model": "kimi-k2.5",
-            "choices": [{"index": 0, "message": {"role": "assistant", "content": "Hello"}, "finish_reason": "stop"}],
-        })
+        return httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-test",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "kimi-k2.5",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "Hello"},
+                        "finish_reason": "stop",
+                    }
+                ],
+            },
+        )
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
-    result = await api.test_llm_connection(api.LLMTestRequest(
-        provider="moonshot", model="kimi-k2.5", apiKey="test-key", **override,
-    ), db_with(row), USER)
+    result = await api.test_llm_connection(
+        api.LLMTestRequest(
+            provider="moonshot",
+            model="kimi-k2.5",
+            apiKey="test-key",
+            **override,
+        ),
+        db_with(row),
+        USER,
+    )
     assert result.success, result.message
-    payload, = payloads
+    (payload,) = payloads
     assert payload["model"] == "kimi-k2.5"
     if expected is None:
         assert "top_p" not in payload
@@ -127,17 +174,26 @@ def test_litellm_top_p_request_override_and_claude_exclusion():
     assert "top_p" not in claude._request_kwargs(request)
 
 
-@pytest.mark.parametrize(("provider", "reply"), [
-    ("baidu", {"result": "ok"}),
-    ("doubao", {"choices": [{"message": {"content": "ok"}}]}),
-    ("minimax", {"choices": [{"message": {"content": "ok"}}], "base_resp": {"status_code": 0}}),
-])
-@pytest.mark.parametrize(("configured", "requested", "expected"), [
-    (None, None, None), (0.95, None, 0.95), (0.5, 0.95, 0.95),
-])
+@pytest.mark.parametrize(
+    ("provider", "reply"),
+    [
+        ("baidu", {"result": "ok"}),
+        ("doubao", {"choices": [{"message": {"content": "ok"}}]}),
+        ("minimax", {"choices": [{"message": {"content": "ok"}}], "base_resp": {"status_code": 0}}),
+    ],
+)
+@pytest.mark.parametrize(
+    ("configured", "requested", "expected"),
+    [
+        (None, None, None),
+        (0.95, None, 0.95),
+        (0.5, 0.95, 0.95),
+    ],
+)
 async def test_native_top_p_payload(provider, reply, configured, requested, expected):
-    adapter = LLMFactory.create_adapter(resolve(llmProvider=provider, llmApiKey="key:secret", llmTopP=configured),
-                                        use_cache=False)
+    adapter = LLMFactory.create_adapter(
+        resolve(llmProvider=provider, llmApiKey="key:secret", llmTopP=configured), use_cache=False
+    )
     payloads = []
 
     def respond(request):
@@ -150,7 +206,7 @@ async def test_native_top_p_payload(provider, reply, configured, requested, expe
         adapter._client = client
         request = LLMRequest([LLMMessage("user", "hello")], top_p=requested)
         assert (await adapter.complete(request)).content == "ok"
-    payload, = payloads
+    (payload,) = payloads
     if expected is None:
         assert "top_p" not in payload
     else:
@@ -165,12 +221,15 @@ def test_out_of_range_top_p_rejected(value):
         api.LLMTestRequest(provider="moonshot", topP=value)
 
 
-async def test_top_p_partial_save_and_clear(api_env, monkeypatch):
+async def test_top_p_partial_save_and_clear(api_env, monkeypatch):  # noqa: F811
     monkeypatch.setattr(settings, "LLM_TOP_P", 1.0)
     owner = api_env["owner"]
     async with api_env["session_factory"]() as db:
+
         async def update(**values):
-            result = await api.update_my_config(api.UserConfigRequest(llmConfig=api.LLMConfigSchema(**values)), db, owner)
+            result = await api.update_my_config(
+                api.UserConfigRequest(llmConfig=api.LLMConfigSchema(**values)), db, owner
+            )
             return result.llmConfig["llmTopP"]
 
         assert await update(llmTopP=0) == 0
@@ -185,6 +244,7 @@ async def test_connection_endpoint_uses_effective_provider(name, monkeypatch):
     provider = LLMService._parse_provider(name)
     base = RELAY if provider in {LLMProvider.AZURE, LLMProvider.OPENAI_COMPATIBLE} else None
     adapter = LLMFactory.create_adapter(resolve(llmProvider=name, llmBaseUrl=base))
+
     async def complete(self, request):
         assert self.config.provider == provider
         assert self.config.api_key == "user-value"
@@ -192,10 +252,19 @@ async def test_connection_endpoint_uses_effective_provider(name, monkeypatch):
         assert self.config.reasoning_effort == request.reasoning_effort == "none"
         assert self.config.custom_headers == request.custom_headers == {"X-Test": "yes"}
         return LLMResponse("Hello")
+
     monkeypatch.setattr(type(adapter), "complete", complete)
-    result = await api.test_llm_connection(api.LLMTestRequest(
-        provider=name, baseUrl=base, apiKey="user-value", reasoningEffort="none", customHeaders='{"X-Test":"yes"}'
-    ), db_with(), USER)
+    result = await api.test_llm_connection(
+        api.LLMTestRequest(
+            provider=name,
+            baseUrl=base,
+            apiKey="user-value",
+            reasoningEffort="none",
+            customHeaders='{"X-Test":"yes"}',
+        ),
+        db_with(),
+        USER,
+    )
     assert result.success, result.message
     assert result.debug["adapter_type"] == type(adapter).__name__
 
@@ -208,30 +277,43 @@ async def test_unknown_provider_and_isolated_connection_failure(monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [dns_record("8.8.8.8")])
     send = AsyncMock()
     monkeypatch.setattr(LiteLLMAdapter, "_send_request", send)
-    result = await api.test_llm_connection(api.LLMTestRequest(provider="openai", baseUrl=RELAY), db_with(), USER)
+    result = await api.test_llm_connection(
+        api.LLMTestRequest(provider="openai", baseUrl=RELAY), db_with(), USER
+    )
     assert not result.success and "API Key" in result.message
     assert "private" not in result.model_dump_json()
     send.assert_not_awaited()
 
 
-@pytest.mark.parametrize(("status", "category", "reason"), [
-    (401, "auth_invalid_key", "API key expired."),
-    (402, "insufficient_balance", "Account credit depleted."),
-    (403, "permission_denied", "Access to this model is disabled."),
-    (429, "rate_limit", "Request limit exceeded."),
-])
-async def test_connection_error_uses_status_and_sanitizes_upstream_detail(monkeypatch, capsys, status, category, reason):
+@pytest.mark.parametrize(
+    ("status", "category", "reason"),
+    [
+        (401, "auth_invalid_key", "API key expired."),
+        (402, "insufficient_balance", "Account credit depleted."),
+        (403, "permission_denied", "Access to this model is disabled."),
+        (429, "rate_limit", "Request limit exceeded."),
+    ],
+)
+async def test_connection_error_uses_status_and_sanitizes_upstream_detail(
+    monkeypatch, capsys, status, category, reason
+):
     key = "opaque-test-credential"
-    detail = (f"litellm.AuthenticationError: AuthenticationError: OpenAIException - {reason} "
-              f"{key} sk-or-v1-another-secret Bearer second-secret " + "extra " * 50)
+    detail = (
+        f"litellm.AuthenticationError: AuthenticationError: OpenAIException - {reason} "
+        f"{key} sk-or-v1-another-secret Bearer second-secret " + "extra " * 50
+    )
     error = LLMError(f"Request failed for {key}", status_code=status, api_response=detail)
     monkeypatch.setattr(LiteLLMAdapter, "complete", AsyncMock(side_effect=error))
     app = FastAPI()
     app.include_router(api.router, prefix="/api/v1/config")
     app.dependency_overrides[api.get_db] = lambda: db_with()
     app.dependency_overrides[api.deps.get_current_user] = lambda: USER
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
-        response = await client.post("/api/v1/config/test-llm", json={"provider": "openrouter", "apiKey": key})
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/api/v1/config/test-llm", json={"provider": "openrouter", "apiKey": key}
+        )
 
     assert response.status_code == 200
     result = response.json()
@@ -241,20 +323,31 @@ async def test_connection_error_uses_status_and_sanitizes_upstream_detail(monkey
     assert upstream.startswith(reason) and len(upstream) <= 160
     assert f"（上游返回: {upstream}）" in result["message"]
     output = response.text + capsys.readouterr().out
-    assert all(value not in output for value in (key, "another-secret", "second-secret", "OpenAIException"))
+    assert all(
+        value not in output for value in (key, "another-secret", "second-secret", "OpenAIException")
+    )
 
 
-@pytest.mark.parametrize(("status", "reason", "effective_status", "category"), [
-    (401, "User not found.", 401, "authentication"),
-    (402, "Account credit depleted.", 402, "quota_exceeded"),
-    (403, "This model is unavailable for your account.", 403, "permission_denied"),
-    (429, "Rate limit exceeded.", 429, "rate_limit"),
-    (429, "Insufficient quota.", 402, "quota_exceeded"),
-])
-async def test_litellm_keeps_provider_reason_in_probe_and_stream(monkeypatch, status, reason, effective_status, category):
+@pytest.mark.parametrize(
+    ("status", "reason", "effective_status", "category"),
+    [
+        (401, "User not found.", 401, "authentication"),
+        (402, "Account credit depleted.", 402, "quota_exceeded"),
+        (403, "This model is unavailable for your account.", 403, "permission_denied"),
+        (429, "Rate limit exceeded.", 429, "rate_limit"),
+        (429, "Insufficient quota.", 402, "quota_exceeded"),
+    ],
+)
+async def test_litellm_keeps_provider_reason_in_probe_and_stream(
+    monkeypatch, status, reason, effective_status, category
+):
     async def reject(_, request):
-        return httpx.Response(status, request=request, headers={"retry-after-ms": "1"},
-                              json={"error": {"message": reason, "code": status}})
+        return httpx.Response(
+            status,
+            request=request,
+            headers={"retry-after-ms": "1"},
+            json={"error": {"message": reason, "code": status}},
+        )
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", reject)
     adapter = LiteLLMAdapter(resolve(llmProvider="openrouter", llmApiKey="user-key"))
@@ -263,50 +356,114 @@ async def test_litellm_keeps_provider_reason_in_probe_and_stream(monkeypatch, st
         with pytest.raises(LLMError) as exc:
             await adapter.complete(request)
         assert exc.value.status_code == effective_status and reason in exc.value.api_response
-        frame, = [chunk async for chunk in adapter.stream_complete(request)]
-        assert (frame["type"], frame["status_code"], frame["error_type"]) == ("error", effective_status, category)
+        (frame,) = [chunk async for chunk in adapter.stream_complete(request)]
+        assert (frame["type"], frame["status_code"], frame["error_type"]) == (
+            "error",
+            effective_status,
+            category,
+        )
         assert reason in frame["api_response"]
     finally:
         await adapter.close()
 
 
-@pytest.mark.parametrize("provider", ["openai", "openai_compatible", "openrouter", "groq",
-                                      "siliconflow", "together", "fireworks", "azure"])
+@pytest.mark.parametrize(
+    "provider",
+    [
+        "openai",
+        "openai_compatible",
+        "openrouter",
+        "groq",
+        "siliconflow",
+        "together",
+        "fireworks",
+        "azure",
+    ],
+)
 async def test_relay_wire_preserves_full_slug_and_headers(provider, monkeypatch):
-    cfg = resolve(llmProvider=provider, llmBaseUrl=RELAY, llmApiKey="user-key",
-                  llmModel="openai/gpt-oss-120b", llmCustomHeaders={"X-Relay": "tenant"})
+    cfg = resolve(
+        llmProvider=provider,
+        llmBaseUrl=RELAY,
+        llmApiKey="user-key",
+        llmModel="openai/gpt-oss-120b",
+        llmCustomHeaders={"X-Relay": "tenant"},
+    )
     adapter = LiteLLMAdapter(cfg)
     assert adapter._request_kwargs(LLMRequest([]))["extra_headers"] == {"X-Relay": "tenant"}
     monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [dns_record("8.8.8.8")])
     captured = []
+
     async def send(_, request):
         captured.append(request)
-        return httpx.Response(200, json={"id": "1", "object": "chat.completion", "created": 1,
-            "model": cfg.model, "choices": [{"index": 0, "finish_reason": "stop",
-                                            "message": {"role": "assistant", "content": "hello"}}]})
+        return httpx.Response(
+            200,
+            json={
+                "id": "1",
+                "object": "chat.completion",
+                "created": 1,
+                "model": cfg.model,
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": "hello"},
+                    }
+                ],
+            },
+        )
+
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
     try:
-        assert (await adapter.complete(LLMRequest([LLMMessage("user", "hello")]))).content == "hello"
+        assert (
+            await adapter.complete(LLMRequest([LLMMessage("user", "hello")]))
+        ).content == "hello"
         assert adapter._request_client().default_headers["X-Relay"] == "tenant"
     finally:
         await adapter.close()
-    request, = captured
+    (request,) = captured
     assert request.url.host == "8.8.8.8" and request.url.path == "/v1/chat/completions"
     assert request.extensions["sni_hostname"] == request.headers["host"] == "relay.example.com"
-    assert request.headers["authorization"] == "Bearer user-key" and request.headers["x-relay"] == "tenant"
+    assert (
+        request.headers["authorization"] == "Bearer user-key"
+        and request.headers["x-relay"] == "tenant"
+    )
     assert json.loads(request.content)["model"] == "openai/gpt-oss-120b"
 
 
-@pytest.mark.parametrize("url", [
-    "https://127.0.0.2/v1", "https://10.2.3.4/v1", "https://172.18.0.1", "https://192.168.1.7",
-    "https://169.254.169.254", "https://100.64.0.1", "https://0.0.0.0", "https://224.2.3.4",
-    "https://[::1]", "https://[fc00::1]", "https://[fe80::1]", "https://[::ffff:127.0.0.1]",
-    "https://localhost/v1", "https://test.localhost", "https://db", "https://service.internal.",
-    "https://x.lan", "https://test.home.arpa", "https://host.local", "http://relay.example.com/v1",
-    "https://openrouter.ai/api/v1/unapproved", "https://OPENROUTER.AI./extra",
-    "https://user:pass@relay.example.com/v1", RELAY + "?x=1", RELAY + "#fragment",
-    RELAY + "\\x", RELAY + "\t", RELAY + "\x7f", "file:///tmp/config",
-])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://127.0.0.2/v1",
+        "https://10.2.3.4/v1",
+        "https://172.18.0.1",
+        "https://192.168.1.7",
+        "https://169.254.169.254",
+        "https://100.64.0.1",
+        "https://0.0.0.0",
+        "https://224.2.3.4",
+        "https://[::1]",
+        "https://[fc00::1]",
+        "https://[fe80::1]",
+        "https://[::ffff:127.0.0.1]",
+        "https://localhost/v1",
+        "https://test.localhost",
+        "https://db",
+        "https://service.internal.",
+        "https://x.lan",
+        "https://test.home.arpa",
+        "https://host.local",
+        "http://relay.example.com/v1",
+        "https://openrouter.ai/api/v1/unapproved",
+        "https://OPENROUTER.AI./extra",
+        "https://user:pass@relay.example.com/v1",
+        RELAY + "?x=1",
+        RELAY + "#fragment",
+        RELAY + "\\x",
+        RELAY + "\t",
+        RELAY + "\x7f",
+        "file:///tmp/config",
+    ],
+)
 def test_endpoint_rejections(url):
     with pytest.raises(ValueError):
         trusted_model_endpoint(url)
@@ -329,8 +486,14 @@ def test_allowlist_lockdown_and_wildcard(monkeypatch):
 
 
 async def test_dns_mixed_answers_rebinding_and_lookup_failure(monkeypatch):
-    lookup = MagicMock(side_effect=[[dns_record("8.8.8.8")], [dns_record("8.8.8.8"), dns_record("10.0.0.5")],
-                                    socket.gaierror(), socket.gaierror()])
+    lookup = MagicMock(
+        side_effect=[
+            [dns_record("8.8.8.8")],
+            [dns_record("8.8.8.8"), dns_record("10.0.0.5")],
+            socket.gaierror(),
+            socket.gaierror(),
+        ]
+    )
     monkeypatch.setattr(socket, "getaddrinfo", lookup)
     adapter = LiteLLMAdapter(resolve(llmProvider="custom", llmBaseUrl=RELAY, llmApiKey="key"))
     assert await adapter.validate_config()
@@ -357,7 +520,10 @@ def test_priority_placeholders_and_provider_switch(monkeypatch):
     monkeypatch.setattr(settings, "OPENAI_API_KEY", "operator-specific")
     assert resolve(llmApiKey=" user ", openaiApiKey="specific").api_key == "user"
     assert resolve(llmApiKey="your-api-key-here", openaiApiKey=" specific ").api_key == "specific"
-    assert resolve(llmApiKey="sk-your-api-key", openaiApiKey="sk-your-invalid").api_key == "operator-generic"
+    assert (
+        resolve(llmApiKey="sk-your-api-key", openaiApiKey="sk-your-invalid").api_key
+        == "operator-generic"
+    )
     monkeypatch.setattr(settings, "LLM_API_KEY", "***key")
     assert resolve().api_key == "operator-specific"
     assert resolve().model == "operator-model" and resolve().base_url == settings.LLM_BASE_URL
@@ -379,7 +545,9 @@ def test_unowned_urls_never_inherit_operator_secrets(monkeypatch):
     assert resolve(llmBaseUrl=RELAY + "/").api_key == "generic-secret"
 
 
-@pytest.mark.parametrize("headers", ["[1]", "{", {"bad\nname": "ok"}, {"X-Test": "one\r\ntwo"}, {"X": 1}])
+@pytest.mark.parametrize(
+    "headers", ["[1]", "{", {"bad\nname": "ok"}, {"X-Test": "one\r\ntwo"}, {"X": 1}]
+)
 def test_bad_saved_and_requested_headers(headers):
     with pytest.raises(ValueError):
         resolve(llmCustomHeaders=headers)
@@ -389,36 +557,69 @@ def test_bad_saved_and_requested_headers(headers):
         api.LLMTestRequest(provider="openai", customHeaders=headers)
 
 
-async def test_saved_config_to_worker_and_connection(api_env, tmp_path, monkeypatch):
+async def test_saved_config_to_worker_and_connection(api_env, tmp_path, monkeypatch):  # noqa: F811
     owner, factory = api_env["owner"], api_env["session_factory"]
     async with factory() as db:
-        updated = await api.update_my_config(api.UserConfigRequest(llmConfig=api.LLMConfigSchema(
-            llmProvider="ollama", ollamaBaseUrl=RELAY, llmCustomHeaders={"X-Relay": "header-secret"},
-            llmReasoningEffort="none", groqApiKey="personal-groq-key", subAgentTimeout=17,
-            toolTimeout=7, llmFirstTokenTimeout=3, llmStreamTimeout=2)), db, owner)
+        updated = await api.update_my_config(
+            api.UserConfigRequest(
+                llmConfig=api.LLMConfigSchema(
+                    llmProvider="ollama",
+                    ollamaBaseUrl=RELAY,
+                    llmCustomHeaders={"X-Relay": "header-secret"},
+                    llmReasoningEffort="none",
+                    groqApiKey="personal-groq-key",
+                    subAgentTimeout=17,
+                    toolTimeout=7,
+                    llmFirstTokenTimeout=3,
+                    llmStreamTimeout=2,
+                )
+            ),
+            db,
+            owner,
+        )
         assert updated.hasEnvApiKey and updated.allowCustomEndpoints
         assert updated.llmConfig["llmReasoningEffort"] == "none"
         from sqlalchemy import select
-        row = (await db.execute(select(UserConfig).where(UserConfig.user_id == owner.id))).scalar_one()
-        assert not any(secret in row.llm_config for secret in ("header-secret", "personal-groq-key"))
+
+        row = (
+            await db.execute(select(UserConfig).where(UserConfig.user_id == owner.id))
+        ).scalar_one()
+        assert not any(
+            secret in row.llm_config for secret in ("header-secret", "personal-groq-key")
+        )
 
         async def complete(self, request):
             assert self.config.base_url == RELAY and self.config.api_key == "ollama"
-            assert request.reasoning_effort == "none" and request.custom_headers == {"X-Relay": "header-secret"}
+            assert request.reasoning_effort == "none" and request.custom_headers == {
+                "X-Relay": "header-secret"
+            }
             return LLMResponse("ok")
+
         monkeypatch.setattr(LiteLLMAdapter, "complete", complete)
         result = await api.test_llm_connection(api.LLMTestRequest(provider="ollama"), db, owner)
         assert result.success, result.message
 
-    task = await api_env["client"].post("/api/v1/agent-tasks/", json={"project_id": api_env["project"].id})
+    task = await api_env["client"].post(
+        "/api/v1/agent-tasks/", json={"project_id": api_env["project"].id}
+    )
     run = AsyncMock()
     monkeypatch.setattr(persistence, "run_standalone_audit", run)
-    await persistence.run_v2_task_worker(task.json()["id"], factory, workspace_loader=AsyncMock(return_value=tmp_path))
+    await persistence.run_v2_task_worker(
+        task.json()["id"], factory, workspace_loader=AsyncMock(return_value=tmp_path)
+    )
     pipeline, service = run.await_args.args
     assert (pipeline.agent_timeout_seconds, pipeline.tool_timeout_seconds) == (17, 7)
     assert (service.config.llm_first_token_timeout, service.config.llm_stream_timeout) == (3, 2)
-    ctx = AuditToolContext("task", "review", "critic", tmp_path, MagicMock(), MagicMock(), MagicMock(),
-                           tool_timeout_seconds=pipeline.tool_timeout_seconds)
+    ctx = AuditToolContext(
+        "task",
+        "review",
+        "critic",
+        tmp_path,
+        MagicMock(),
+        MagicMock(),
+        MagicMock(),
+        tool_timeout_seconds=pipeline.tool_timeout_seconds,
+    )
     assert all(t.timeout_seconds == 7 for t in build_tools_for_role("critic", ctx).values())
 
 
@@ -426,7 +627,11 @@ async def test_env_metadata_hides_credentials_and_honors_lockdown(monkeypatch):
     monkeypatch.setattr(settings, "LLM_API_KEY", "sk-your-placeholder")
     monkeypatch.setattr(settings, "MODEL_ALLOWED_ENDPOINTS", RELAY)
     personal = await api.get_my_config(db_with(), USER)
-    assert not personal.hasEnvApiKey and not personal.allowCustomEndpoints and personal.envProvider == "openai"
+    assert (
+        not personal.hasEnvApiKey
+        and not personal.allowCustomEndpoints
+        and personal.envProvider == "openai"
+    )
     monkeypatch.setattr(settings, "OPENAI_API_KEY", "private-key")
     personal = await api.get_my_config(db_with(), USER)
     assert personal.hasEnvApiKey and "private-key" not in personal.model_dump_json()
@@ -438,11 +643,13 @@ async def test_env_metadata_hides_credentials_and_honors_lockdown(monkeypatch):
 @pytest.mark.parametrize("stage", ["connect", "first", "gap"])
 async def test_stream_timeouts_close_response(monkeypatch, stage):
     import litellm
+
     cfg = LLMConfig(LLMProvider.OPENAI, "user-key", "test")
     timed = replace(cfg, llm_first_token_timeout=0.02, llm_stream_timeout=0.02)
     assert LLMFactory._get_cache_key(timed) != LLMFactory._get_cache_key(cfg)
     adapter = LiteLLMAdapter(timed)
     closed = []
+
     async def stream():
         try:
             if stage == "gap":
@@ -450,31 +657,49 @@ async def test_stream_timeouts_close_response(monkeypatch, stage):
             await asyncio.Event().wait()
         finally:
             closed.append(True)
+
     async def complete(**kwargs):
         if stage == "connect":
             await asyncio.Event().wait()
         return stream()
+
     monkeypatch.setattr(litellm, "acompletion", complete)
     monkeypatch.setattr(adapter, "_request_client", lambda: None)
-    events = [event async for event in adapter.stream_complete(LLMRequest([LLMMessage("user", "hello")]))]
+    events = [
+        event async for event in adapter.stream_complete(LLMRequest([LLMMessage("user", "hello")]))
+    ]
     assert events[-1]["error_type"] == "timeout"
     if stage != "connect":
         assert closed
 
 
-@pytest.mark.parametrize("provider,streaming", [
-    (name, mode)
-    for name in ("openai_compatible", "deepseek", "gemini", "claude", "ollama", "baidu", "doubao", "minimax")
-    for mode in ((False,) if LLMProvider(name) in NATIVE_ONLY_PROVIDERS else (False, True))
-])
+@pytest.mark.parametrize(
+    "provider,streaming",
+    [
+        (name, mode)
+        for name in (
+            "openai_compatible",
+            "deepseek",
+            "gemini",
+            "claude",
+            "ollama",
+            "baidu",
+            "doubao",
+            "minimax",
+        )
+        for mode in ((False,) if LLMProvider(name) in NATIVE_ONLY_PROVIDERS else (False, True))
+    ],
+)
 async def test_custom_endpoint_redirect_stops_on_pinned_address(provider, streaming, monkeypatch):
     cfg = resolve(llmProvider=provider, llmBaseUrl=RELAY, llmApiKey="user:key")
     adapter = LLMFactory._instantiate_adapter(cfg)
     monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [dns_record("8.8.8.8")])
     targets = []
+
     async def redirect(_, request):
         targets.append((request.url.host, request.url.path))
         return httpx.Response(307, headers={"Location": "/moved"}, request=request)
+
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", redirect)
     request = LLMRequest([LLMMessage("user", "hello")])
     try:
@@ -482,7 +707,9 @@ async def test_custom_endpoint_redirect_stops_on_pinned_address(provider, stream
             events = [event async for event in adapter.stream_complete(request)]
             assert events[-1]["type"] == "error"
         else:
-            with pytest.raises(Exception):
+            from litellm.exceptions import InternalServerError
+
+            with pytest.raises((httpx.HTTPStatusError, LLMError, InternalServerError)):
                 await adapter._send_request(request)
     finally:
         await adapter.close()

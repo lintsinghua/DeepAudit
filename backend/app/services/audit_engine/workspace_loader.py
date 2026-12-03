@@ -13,7 +13,6 @@ import zipfile
 from collections.abc import Callable
 from hashlib import sha256
 from pathlib import Path
-from typing import Any, Optional
 from urllib.parse import quote, unquote, urlparse
 
 from app.models.project import Project
@@ -44,8 +43,13 @@ def _extract_workspace(archive, destination, with_fingerprint, *, cancel_check):
 def workspace_fingerprint(root: Path) -> str:
     """Identify a checkout, or the contents of a directory supplied by a custom loader."""
     if (root / ".git").exists():
-        head = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "HEAD"],
-                              check=True, capture_output=True, text=True, timeout=10).stdout.strip()
+        head = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--verify", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        ).stdout.strip()
         if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head):
             raise ValueError("Invalid Git HEAD")
         return head
@@ -75,14 +79,14 @@ async def load_project_workspace(
     project: Project,
     task_id: str,
     *,
-    branch_name: Optional[str] = None,
-    github_token: Optional[str] = None,
-    gitlab_token: Optional[str] = None,
-    gitea_token: Optional[str] = None,
-    bitbucket_token: Optional[str] = None,
-    gitblit_token: Optional[str] = None,
-    ssh_private_key: Optional[str] = None,
-    cancel_check: Optional[Callable[[], bool]] = None,
+    branch_name: str | None = None,
+    github_token: str | None = None,
+    gitlab_token: str | None = None,
+    gitea_token: str | None = None,
+    bitbucket_token: str | None = None,
+    gitblit_token: str | None = None,
+    ssh_private_key: str | None = None,
+    cancel_check: Callable[[], bool] | None = None,
     git_clone_fn: Callable[..., subprocess.CompletedProcess] = run_git_clone,
     with_fingerprint: bool = False,
     workspace_id: str | None = None,
@@ -106,8 +110,13 @@ async def load_project_workspace(
         try:
             check_cancelled()
             async with open_project_zip(project.id, project.owner_id) as archive:
-                fingerprint = await prepare_in_thread(_extract_workspace, archive, base_path, with_fingerprint,
-                                                      cancel_check=cancel_check)
+                fingerprint = await prepare_in_thread(
+                    _extract_workspace,
+                    archive,
+                    base_path,
+                    with_fingerprint,
+                    cancel_check=cancel_check,
+                )
             logger.info("Extracted ZIP project %s to %s", project.id, base_path)
         except FileNotFoundError:
             raise RuntimeError(f"项目 ZIP 文件不存在: {project.id}") from None
@@ -125,10 +134,17 @@ async def load_project_workspace(
         origin = ""
         url_credentials = None
         git_env = None
-        if repo_url.lower().startswith(("http://", "https://")) and repo_type in ("github", "gitlab", "gitea", "bitbucket"):
+        if repo_url.lower().startswith(("http://", "https://")) and repo_type in (
+            "github",
+            "gitlab",
+            "gitea",
+            "bitbucket",
+        ):
             repo_info = parse_repository_url(repo_url, repo_type)
         if repo_type == "gitblit" and not is_ssh_url:
-            repo_url, git_env = await asyncio.to_thread(gitblit_http_remote, repo_url, gitblit_token)
+            repo_url, git_env = await asyncio.to_thread(
+                gitblit_http_remote, repo_url, gitblit_token
+            )
         elif not await asyncio.to_thread(validate_git_url, repo_url, repo_type):
             raise RuntimeError("无效或未获授权的仓库 URL")
         if repo_type == "gitblit" and is_ssh_url and not ssh_private_key:
@@ -176,7 +192,7 @@ async def load_project_workspace(
                     zip_url = f"{origin}/api/v4/projects/{project_path}/repository/archive.zip?sha={branch}"
                     headers = {"PRIVATE-TOKEN": gitlab_token} if gitlab_token else {}
 
-                zip_temp_path: Optional[str] = None
+                zip_temp_path: str | None = None
                 try:
                     with tempfile.NamedTemporaryFile(
                         prefix="deepaudit-repo-", suffix=".zip", delete=False
@@ -215,7 +231,9 @@ async def load_project_workspace(
 
                     check_cancelled()
                     with open(zip_temp_path, "rb") as archive:
-                        await prepare_in_thread(_extract_workspace, archive, base_path, False, cancel_check=cancel_check)
+                        await prepare_in_thread(
+                            _extract_workspace, archive, base_path, False, cancel_check=cancel_check
+                        )
                     download_success = True
                     break
                 except (ArchiveError, asyncio.CancelledError):
@@ -246,12 +264,19 @@ async def load_project_workspace(
                     "github": f"x-access-token:{github_token}" if github_token else None,
                     "gitlab": f"oauth2:{gitlab_token}" if gitlab_token else None,
                     "gitea": f"{gitea_token}:" if gitea_token else None,
-                    "bitbucket": bitbucket_git_credentials(bitbucket_token) if bitbucket_token else None,
+                    "bitbucket": bitbucket_git_credentials(bitbucket_token)
+                    if bitbucket_token
+                    else None,
                 }
                 credential = credentials[repo_type] or url_credentials
                 if credential:
-                    git_env = {**os.environ, "DEEPAUDIT_GIT_AUTH": f"Authorization: {basic_auth_header(credential)}"}
-                    git_command.append(f"--config-env=http.{origin}/.extraHeader=DEEPAUDIT_GIT_AUTH")
+                    git_env = {
+                        **os.environ,
+                        "DEEPAUDIT_GIT_AUTH": f"Authorization: {basic_auth_header(credential)}",
+                    }
+                    git_command.append(
+                        f"--config-env=http.{origin}/.extraHeader=DEEPAUDIT_GIT_AUTH"
+                    )
 
             for branch in branches_to_try:
                 check_cancelled()
@@ -274,7 +299,17 @@ async def load_project_workspace(
                     else:
                         res = await prepare_in_thread(
                             git_clone_fn,
-                            [*git_command, "clone", "--depth", "1", "--branch", branch, "--", repo_url, base_path],
+                            [
+                                *git_command,
+                                "clone",
+                                "--depth",
+                                "1",
+                                "--branch",
+                                branch,
+                                "--",
+                                repo_url,
+                                base_path,
+                            ],
                             env=git_env,
                             timeout=120,
                         )
@@ -347,7 +382,9 @@ async def load_project_workspace(
             base_path = single_item
 
     if with_fingerprint:
-        return base_path, fingerprint or await asyncio.to_thread(workspace_fingerprint, Path(base_path))
+        return base_path, fingerprint or await asyncio.to_thread(
+            workspace_fingerprint, Path(base_path)
+        )
     return base_path
 
 

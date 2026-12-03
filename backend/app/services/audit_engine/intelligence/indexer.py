@@ -44,9 +44,13 @@ PRINTABLE_ASCII = bytes(range(32, 127)) + b"\t\n\r\f"
 
 
 def normalized_exclude_patterns(patterns: Iterable[str]) -> tuple[str, ...]:
-    return tuple(dict.fromkeys(
-        variant.rstrip("/") for pattern in patterns for variant in (pattern, pattern.removeprefix("**/"))
-    ))
+    return tuple(
+        dict.fromkeys(
+            variant.rstrip("/")
+            for pattern in patterns
+            for variant in (pattern, pattern.removeprefix("**/"))
+        )
+    )
 
 
 def excluded_path(path: str, patterns: tuple[str, ...]) -> bool:
@@ -55,7 +59,9 @@ def excluded_path(path: str, patterns: tuple[str, ...]) -> bool:
         name in EXCLUDE_DIRS
         or name.lower().endswith(".min.js")
         or any(
-            fnmatch.fnmatchcase(path, p) or fnmatch.fnmatchcase(name, p) or fnmatch.fnmatchcase(path + "/", p)
+            fnmatch.fnmatchcase(path, p)
+            or fnmatch.fnmatchcase(name, p)
+            or fnmatch.fnmatchcase(path + "/", p)
             for p in patterns
         )
     )
@@ -148,7 +154,9 @@ class CodeIndex:
     database can be reopened for queries by passing the same repo_root and db_path.
     """
 
-    def __init__(self, repo_root: str | Path, db_path: str | Path | None = None, *, read_only=False):
+    def __init__(
+        self, repo_root: str | Path, db_path: str | Path | None = None, *, read_only=False
+    ):
         self.repo_root = Path(repo_root).resolve(strict=True)
         if not self.repo_root.is_dir():
             raise NotADirectoryError(self.repo_root)
@@ -160,7 +168,8 @@ class CodeIndex:
         )
         self._db = sqlite3.connect(
             self.db_path.as_uri() + "?mode=ro" if read_only else self.db_path,
-            uri=read_only, timeout=30,
+            uri=read_only,
+            timeout=30,
         )
         self._db.row_factory = sqlite3.Row
         if not read_only:
@@ -170,6 +179,7 @@ class CodeIndex:
 
     async def read_in_thread(self, query, *args, **kwargs):
         """Give each off-loop query its own read transaction and join it before teardown."""
+
         def read(*, cancel_check):
             with CodeIndex(self.repo_root, self.db_path, read_only=True) as reader:
                 reader._db.set_progress_handler(cancel_check, 1000)
@@ -458,13 +468,13 @@ class CodeIndex:
 
     def mybatis_mapper_interfaces(self) -> Iterator[tuple[str, str]]:
         """Pair indexed mapper namespaces with fully qualified Java interface names."""
-        for mapper, interface in self._db.execute(
+        for row in self._db.execute(
             """SELECT DISTINCT m.file_path, s.file_path FROM files m
                JOIN symbols s ON s.qualified_name=m.package AND s.kind='interface'
                JOIN files j ON j.file_path=s.file_path AND j.language='java'
                WHERE m.language='xml' AND m.package<>'' ORDER BY m.file_path, s.file_path"""
         ):
-            yield mapper, interface
+            yield tuple(row)
 
     def get_file_outline(self, file_path: str) -> list[SymbolRecord]:
         return [

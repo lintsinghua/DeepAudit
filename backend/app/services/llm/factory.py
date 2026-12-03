@@ -8,16 +8,15 @@ LLM工厂类 - 统一创建和管理LLM适配器
 import hashlib
 import json
 from dataclasses import asdict
-from typing import Dict, List
-from .types import LLMConfig, LLMProvider, DEFAULT_MODELS
-from .base_adapter import BaseLLMAdapter
-from .adapters import (
-    LiteLLMAdapter,
-    BaiduAdapter,
-    MinimaxAdapter,
-    DoubaoAdapter,
-)
 
+from .adapters import (
+    BaiduAdapter,
+    DoubaoAdapter,
+    LiteLLMAdapter,
+    MinimaxAdapter,
+)
+from .base_adapter import BaseLLMAdapter
+from .types import DEFAULT_MODELS, LLMConfig, LLMProvider
 
 # 必须使用原生适配器的提供商（API 格式特殊）
 NATIVE_ONLY_PROVIDERS = {
@@ -30,7 +29,7 @@ NATIVE_ONLY_PROVIDERS = {
 class LLMFactory:
     """LLM工厂类"""
 
-    _adapters: Dict[str, BaseLLMAdapter] = {}
+    _adapters: dict[str, BaseLLMAdapter] = {}
 
     @classmethod
     def create_adapter(cls, config: LLMConfig, *, use_cache: bool = True) -> BaseLLMAdapter:
@@ -97,7 +96,7 @@ class LLMFactory:
         cls._adapters.clear()
 
     @classmethod
-    def get_supported_providers(cls) -> List[LLMProvider]:
+    def get_supported_providers(cls) -> list[LLMProvider]:
         """获取支持的提供商列表"""
         return list(LLMProvider)
 
@@ -107,7 +106,7 @@ class LLMFactory:
         return DEFAULT_MODELS.get(provider, "gpt-4o-mini")
 
     @classmethod
-    def get_available_models(cls, provider: LLMProvider) -> List[str]:
+    def get_available_models(cls, provider: LLMProvider) -> list[str]:
         """获取提供商的可用模型列表"""
         models = {
             LLMProvider.OPENROUTER: [

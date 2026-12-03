@@ -9,9 +9,10 @@ import json
 import logging
 from functools import lru_cache
 from typing import Optional
-from cryptography.fernet import Fernet, InvalidToken, MultiFernet
-from app.core.config import settings
 
+from cryptography.fernet import Fernet, InvalidToken, MultiFernet
+
+from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -37,9 +38,9 @@ def _keyring(configured_keys: str, legacy_secret: str) -> MultiFernet:
 
 class EncryptionService:
     """加密服务 - 用于加密和解密敏感信息"""
-    
-    _instance: Optional['EncryptionService'] = None
-    
+
+    _instance: Optional["EncryptionService"] = None
+
     def __new__(cls):
         if cls._instance is None:
             cls._instance = super().__new__(cls)
@@ -48,60 +49,62 @@ class EncryptionService:
     @property
     def keyring(self) -> MultiFernet:
         return _keyring(settings.ENCRYPTION_KEYS, settings.SECRET_KEY)
-    
+
     def encrypt(self, plaintext: str) -> str:
         """
         加密明文字符串
-        
+
         Args:
             plaintext: 要加密的明文
-            
+
         Returns:
             加密后的密文（base64编码）
         """
         if not plaintext:
             return ""
-        
-        encrypted = self.keyring.encrypt(plaintext.encode('utf-8'))
-        return encrypted.decode('utf-8')
-    
+
+        encrypted = self.keyring.encrypt(plaintext.encode("utf-8"))
+        return encrypted.decode("utf-8")
+
     def decrypt(self, ciphertext: str) -> str:
         """
         解密密文字符串
-        
+
         Args:
             ciphertext: 要解密的密文（base64编码）
-            
+
         Returns:
             解密后的明文
         """
         if not ciphertext:
             return ""
-        
+
         try:
-            decrypted = self.keyring.decrypt(ciphertext.encode('utf-8'))
-            return decrypted.decode('utf-8')
+            decrypted = self.keyring.decrypt(ciphertext.encode("utf-8"))
+            return decrypted.decode("utf-8")
         except InvalidToken:
             if ciphertext.startswith("gAAAAA"):
-                logger.warning("Cannot decrypt Fernet credential: invalid token or missing encryption key")
+                logger.warning(
+                    "Cannot decrypt Fernet credential: invalid token or missing encryption key"
+                )
             return ciphertext
-    
+
     def is_encrypted(self, value: str) -> bool:
         """
         检查值是否已加密
-        
+
         Args:
             value: 要检查的值
-            
+
         Returns:
             是否已加密
         """
         if not value:
             return False
-        
+
         try:
             # 尝试解密，如果成功说明是加密的
-            self.keyring.decrypt(value.encode('utf-8'))
+            self.keyring.decrypt(value.encode("utf-8"))
             return True
         except InvalidToken:
             return False
@@ -129,7 +132,9 @@ def reencrypt_value(value: str) -> str:
         return encryption_service.keyring.rotate(value.encode()).decode()
     except InvalidToken:
         if value.startswith("gAAAAA"):
-            logger.warning("Cannot rotate Fernet credential: invalid token or missing encryption key")
+            logger.warning(
+                "Cannot rotate Fernet credential: invalid token or missing encryption key"
+            )
             raise
         return encrypt_sensitive_data(value)
 
@@ -147,18 +152,42 @@ def without_embedding_key(other_config: dict) -> dict:
     embedding = other_config.get("embedding_config")
     if not isinstance(embedding, dict) or "api_key" not in embedding:
         return other_config
-    return {**other_config, "embedding_config": {k: v for k, v in embedding.items() if k != "api_key"}}
+    return {
+        **other_config,
+        "embedding_config": {k: v for k, v in embedding.items() if k != "api_key"},
+    }
 
 
 # 需要加密的敏感字段列表
 SENSITIVE_LLM_FIELDS = [
-    'llmApiKey', 'geminiApiKey', 'openaiApiKey', 'claudeApiKey',
-    'qwenApiKey', 'deepseekApiKey', 'zhipuApiKey', 'moonshotApiKey',
-    'baiduApiKey', 'minimaxApiKey', 'doubaoApiKey', 'openrouterApiKey',
-    'siliconflowApiKey', 'xaiApiKey', 'mistralApiKey', 'groqApiKey',
-    'togetherApiKey', 'fireworksApiKey', 'azureApiKey', 'llmCustomHeaders'
+    "llmApiKey",
+    "geminiApiKey",
+    "openaiApiKey",
+    "claudeApiKey",
+    "qwenApiKey",
+    "deepseekApiKey",
+    "zhipuApiKey",
+    "moonshotApiKey",
+    "baiduApiKey",
+    "minimaxApiKey",
+    "doubaoApiKey",
+    "openrouterApiKey",
+    "siliconflowApiKey",
+    "xaiApiKey",
+    "mistralApiKey",
+    "groqApiKey",
+    "togetherApiKey",
+    "fireworksApiKey",
+    "azureApiKey",
+    "llmCustomHeaders",
 ]
-SENSITIVE_OTHER_FIELDS = ['githubToken', 'gitlabToken', 'giteaToken', 'bitbucketToken', 'gitblitToken']
+SENSITIVE_OTHER_FIELDS = [
+    "githubToken",
+    "gitlabToken",
+    "giteaToken",
+    "bitbucketToken",
+    "gitblitToken",
+]
 
 
 def encrypt_config(config: dict, sensitive_fields: list, *, accept_encrypted: bool = False) -> dict:
@@ -169,7 +198,9 @@ def encrypt_config(config: dict, sensitive_fields: list, *, accept_encrypted: bo
             value = encrypted[field]
             if field == "llmCustomHeaders" and isinstance(value, dict):
                 value = json.dumps(value, ensure_ascii=False)
-            encrypted[field] = reencrypt_value(value) if accept_encrypted else encrypt_sensitive_data(value)
+            encrypted[field] = (
+                reencrypt_value(value) if accept_encrypted else encrypt_sensitive_data(value)
+            )
     return encrypted
 
 

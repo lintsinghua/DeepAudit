@@ -1,40 +1,47 @@
-from fastapi import APIRouter, UploadFile, File, Form, Depends, BackgroundTasks, HTTPException
+import asyncio
+import json
+import os
+import shutil
+import tempfile
+import zipfile
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from typing import Any, List, Optional
-from pydantic import BaseModel
-from datetime import datetime, timezone
-import shutil
-import os
-import json
-from pathlib import Path
-import zipfile
-import asyncio
-import tempfile
-from app.services.archive import ArchiveError, MAX_ARCHIVE_BYTES, extract_zip
 
-from app.core.encryption import SENSITIVE_LLM_FIELDS, SENSITIVE_OTHER_FIELDS, decrypt_config
 from app.api import deps
-from app.db.session import get_db, AsyncSessionLocal
-from app.utils.async_utils import prepare_in_thread
-from app.models.audit import AuditTask
-from app.models.user import User
-from app.models.project import Project
+from app.core.config import settings
+from app.core.encryption import SENSITIVE_LLM_FIELDS, SENSITIVE_OTHER_FIELDS, decrypt_config
+from app.db.session import AsyncSessionLocal, get_db
 from app.models.analysis import InstantAnalysis
+from app.models.audit import AuditTask
+from app.models.project import Project
+from app.models.user import User
 from app.models.user_config import UserConfig
+from app.services.archive import MAX_ARCHIVE_BYTES, ArchiveError, extract_zip
 from app.services.llm.service import LLMService
 from app.services.scanner import (
-    ScanInputError, analyze_scan_file, get_analysis_config, is_text_file,
-    record_scan_failure, run_file_scan, should_exclude, task_control,
+    ScanInputError,
+    analyze_scan_file,
+    get_analysis_config,
+    is_text_file,
+    record_scan_failure,
+    run_file_scan,
+    should_exclude,
+    task_control,
 )
 from app.services.zip_storage import is_valid_project_id, load_project_zip, save_project_zip
-from app.core.config import settings
+from app.utils.async_utils import prepare_in_thread
 
 router = APIRouter()
 
 
 def normalize_path(path: str) -> str:
-    """
+    r"""
     统一路径分隔符为正斜杠，确保跨平台兼容性
     Windows 使用反斜杠 (\)，Unix/Mac 使用正斜杠 (/)
     统一转换为正斜杠以保证一致性
@@ -50,13 +57,16 @@ def _read_zip_text(path, *, cancel_check):
 
 def _zip_issue_fields(issue, _lines, _line):
     return {
-        "message": issue.get("title", "Issue"), "description": issue.get("description"),
+        "message": issue.get("title", "Issue"),
+        "description": issue.get("description"),
         "code_snippet": issue.get("code_snippet"),
         "ai_explanation": json.dumps(issue["xai"]) if issue.get("xai") else None,
     }
 
 
-async def process_zip_task(task_id: str, file_path: str, db_session_factory, user_config: dict = None):
+async def process_zip_task(
+    task_id: str, file_path: str, db_session_factory, user_config: dict = None
+):
     """后台ZIP文件处理任务"""
     async with db_session_factory() as db:
         task = await db.get(AuditTask, task_id, with_for_update=True)
@@ -67,9 +77,9 @@ async def process_zip_task(task_id: str, file_path: str, db_session_factory, use
         extract_dir = None
         try:
             task.status = "running"
-            task.started_at = datetime.now(timezone.utc)
+            task.started_at = datetime.now(UTC)
             await db.commit()
-            
+
             # 创建使用用户配置的LLM服务实例
             llm_service = LLMService(user_config=user_config or {})
 
@@ -83,49 +93,56 @@ async def process_zip_task(task_id: str, file_path: str, db_session_factory, use
                 if not file_path:
                     raise ScanInputError("项目没有已存储的 ZIP 文件")
             extract_dir = Path(tempfile.mkdtemp(prefix="deepaudit-zip-"))
-            
-            with zipfile.ZipFile(file_path, 'r') as zip_ref:
-                await prepare_in_thread(extract_zip, zip_ref, str(extract_dir),
-                                        cancel_check=lambda: task_control.is_cancelled(task_id))
+
+            with zipfile.ZipFile(file_path, "r") as zip_ref:
+                await prepare_in_thread(
+                    extract_zip,
+                    zip_ref,
+                    str(extract_dir),
+                    cancel_check=lambda: task_control.is_cancelled(task_id),
+                )
 
             # 获取用户自定义排除模式
-            scan_config = (user_config or {}).get('scan_config', {})
-            custom_exclude_patterns = scan_config.get('exclude_patterns', [])
-            
+            scan_config = (user_config or {}).get("scan_config", {})
+            custom_exclude_patterns = scan_config.get("exclude_patterns", [])
+
             # Find files
             files_to_scan = []
             for root, dirs, files in os.walk(extract_dir):
                 # 排除常见非代码目录
-                dirs[:] = [d for d in dirs if d not in ['node_modules', '__pycache__', '.git', 'dist', 'build', 'vendor']]
-                
+                dirs[:] = [
+                    d
+                    for d in dirs
+                    if d not in ["node_modules", "__pycache__", ".git", "dist", "build", "vendor"]
+                ]
+
                 for file in files:
                     full_path = Path(root) / file
                     # 统一使用正斜杠，确保跨平台兼容性
                     rel_path = normalize_path(str(full_path.relative_to(extract_dir)))
-                    
+
                     # 检查文件类型和排除规则（包含用户自定义排除模式）
-                    if is_text_file(rel_path) and not should_exclude(rel_path, custom_exclude_patterns):
+                    if is_text_file(rel_path) and not should_exclude(
+                        rel_path, custom_exclude_patterns
+                    ):
                         try:
                             if full_path.stat().st_size <= settings.MAX_FILE_SIZE_BYTES:
-                                files_to_scan.append({
-                                    "path": rel_path,
-                                    "source": full_path
-                                })
-                        except:
+                                files_to_scan.append({"path": rel_path, "source": full_path})
+                        except Exception:
                             pass
 
             # 获取分析配置（优先使用用户配置）
             analysis_config = get_analysis_config(user_config)
-            max_analyze_files = analysis_config['max_analyze_files']
+            max_analyze_files = analysis_config["max_analyze_files"]
 
             # 限制文件数量
             # 如果指定了特定文件，则只分析这些文件
-            target_files = scan_config.get('file_paths', [])
+            target_files = scan_config.get("file_paths", [])
             if target_files:
                 # 统一目标文件路径的分隔符，确保匹配一致性
                 normalized_targets = {normalize_path(p) for p in target_files}
                 print(f"🎯 ZIP任务: 指定分析 {len(normalized_targets)} 个文件")
-                files_to_scan = [f for f in files_to_scan if f['path'] in normalized_targets]
+                files_to_scan = [f for f in files_to_scan if f["path"] in normalized_targets]
             elif max_analyze_files > 0:
                 files_to_scan = files_to_scan[:max_analyze_files]
 
@@ -138,8 +155,15 @@ async def process_zip_task(task_id: str, file_path: str, db_session_factory, use
                 return await prepare_in_thread(_read_zip_text, file_info["source"])
 
             await run_file_scan(
-                db, task, files_to_scan, analysis_config, llm_service, scan_config,
-                load_content=load_content, analyze_file=analyze_scan_file, issue_fields=_zip_issue_fields,
+                db,
+                task,
+                files_to_scan,
+                analysis_config,
+                llm_service,
+                scan_config,
+                load_content=load_content,
+                analyze_file=analyze_scan_file,
+                issue_fields=_zip_issue_fields,
             )
 
         except asyncio.CancelledError:
@@ -151,9 +175,14 @@ async def process_zip_task(task_id: str, file_path: str, db_session_factory, use
             await db.refresh(task, with_for_update=True)
             if task.status == "cancelled" or task_control.is_cancelled(task_id):
                 return
-            record_scan_failure(task, str(e) if isinstance(e, (ArchiveError, ScanInputError)) else f"ZIP 扫描中止（{type(e).__name__}）")
+            record_scan_failure(
+                task,
+                str(e)
+                if isinstance(e, (ArchiveError, ScanInputError))
+                else f"ZIP 扫描中止（{type(e).__name__}）",
+            )
             task.status = "failed"
-            task.completed_at = datetime.now(timezone.utc)
+            task.completed_at = datetime.now(UTC)
             await db.commit()
         finally:
             task_control.cleanup_task(task_id)
@@ -167,7 +196,7 @@ async def scan_zip(
     background_tasks: BackgroundTasks,
     project_id: str = Form(...),
     file: UploadFile = File(...),
-    scan_config: Optional[str] = Form(None),
+    scan_config: str | None = Form(None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
 ) -> Any:
@@ -181,15 +210,15 @@ async def scan_zip(
     project = await db.get(Project, project_id, with_for_update=True)
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在")
-    
+
     # 检查权限：只有项目所有者可以上传
     if project.owner_id != current_user.id:
         raise HTTPException(status_code=403, detail="无权操作此项目")
-    
+
     # Validate file
-    if not file.filename.lower().endswith('.zip'):
+    if not file.filename.lower().endswith(".zip"):
         raise HTTPException(status_code=400, detail="请上传ZIP格式文件")
-        
+
     with tempfile.TemporaryDirectory(prefix="deepaudit-upload-") as upload_dir:
         upload_path = Path(upload_dir) / "upload.zip"
         received = 0
@@ -199,12 +228,14 @@ async def scan_zip(
                 if received > MAX_ARCHIVE_BYTES:
                     raise HTTPException(status_code=400, detail="文件大小不能超过500MB")
                 buffer.write(chunk)
-        await save_project_zip(project_id, str(upload_path), file.filename, owner_id=project.owner_id)
+        await save_project_zip(
+            project_id, str(upload_path), file.filename, owner_id=project.owner_id
+        )
 
     stored_zip_path = await load_project_zip(project_id, owner_id=project.owner_id)
     if stored_zip_path is None:
         raise HTTPException(status_code=500, detail="无法读取已保存的ZIP文件")
-    
+
     # Parse scan_config if provided
     parsed_scan_config = {}
     if scan_config:
@@ -219,7 +250,7 @@ async def scan_zip(
         created_by=current_user.id,
         task_type="zip_upload",
         status="pending",
-        scan_config=scan_config if scan_config else "{}"
+        scan_config=scan_config if scan_config else "{}",
     )
     db.add(task)
     await db.commit()
@@ -227,35 +258,37 @@ async def scan_zip(
 
     # 获取用户配置
     user_config = await get_user_config_dict(db, current_user.id)
-    
+
     # 将扫描配置注入到 user_config 中（包括规则集、提示词模板和排除模式）
     if parsed_scan_config:
-        user_config['scan_config'] = {
-            'file_paths': parsed_scan_config.get('file_paths', []),
-            'exclude_patterns': parsed_scan_config.get('exclude_patterns', []),
-            'rule_set_id': parsed_scan_config.get('rule_set_id'),
-            'prompt_template_id': parsed_scan_config.get('prompt_template_id'),
+        user_config["scan_config"] = {
+            "file_paths": parsed_scan_config.get("file_paths", []),
+            "exclude_patterns": parsed_scan_config.get("exclude_patterns", []),
+            "rule_set_id": parsed_scan_config.get("rule_set_id"),
+            "prompt_template_id": parsed_scan_config.get("prompt_template_id"),
         }
 
     # Trigger Background Task - 使用持久化存储的文件路径
-    background_tasks.add_task(process_zip_task, task.id, stored_zip_path, AsyncSessionLocal, user_config)
+    background_tasks.add_task(
+        process_zip_task, task.id, stored_zip_path, AsyncSessionLocal, user_config
+    )
 
     return {"task_id": task.id, "status": "queued"}
 
 
 class ScanRequest(BaseModel):
-    file_paths: Optional[List[str]] = None
+    file_paths: list[str] | None = None
     full_scan: bool = True
-    exclude_patterns: Optional[List[str]] = None
-    rule_set_id: Optional[str] = None
-    prompt_template_id: Optional[str] = None
+    exclude_patterns: list[str] | None = None
+    rule_set_id: str | None = None
+    prompt_template_id: str | None = None
 
 
 @router.post("/scan-stored-zip")
 async def scan_stored_zip(
     project_id: str,
     background_tasks: BackgroundTasks,
-    scan_request: Optional[ScanRequest] = None,
+    scan_request: ScanRequest | None = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
 ) -> Any:
@@ -266,23 +299,23 @@ async def scan_stored_zip(
     project = await db.get(Project, project_id)
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在")
-    
+
     # 检查权限：只有项目所有者可以扫描
     if project.owner_id != current_user.id:
         raise HTTPException(status_code=403, detail="无权操作此项目")
-    
+
     # 检查是否有存储的ZIP文件
     stored_zip_path = await load_project_zip(project_id, owner_id=project.owner_id)
     if not stored_zip_path:
         raise HTTPException(status_code=400, detail="项目没有已存储的ZIP文件，请先上传")
-    
+
     # Create Task
     task = AuditTask(
         project_id=project_id,
         created_by=current_user.id,
         task_type="zip_upload",
         status="pending",
-        scan_config=json.dumps(scan_request.dict()) if scan_request else "{}"
+        scan_config=json.dumps(scan_request.dict()) if scan_request else "{}",
     )
     db.add(task)
     await db.commit()
@@ -290,18 +323,20 @@ async def scan_stored_zip(
 
     # 获取用户配置
     user_config = await get_user_config_dict(db, current_user.id)
-    
+
     # 将扫描配置注入到 user_config 中（包括规则集、提示词模板和排除模式）
     if scan_request:
-        user_config['scan_config'] = {
-            'file_paths': scan_request.file_paths or [],
-            'exclude_patterns': scan_request.exclude_patterns or [],
-            'rule_set_id': scan_request.rule_set_id,
-            'prompt_template_id': scan_request.prompt_template_id,
+        user_config["scan_config"] = {
+            "file_paths": scan_request.file_paths or [],
+            "exclude_patterns": scan_request.exclude_patterns or [],
+            "rule_set_id": scan_request.rule_set_id,
+            "prompt_template_id": scan_request.prompt_template_id,
         }
 
     # Trigger Background Task
-    background_tasks.add_task(process_zip_task, task.id, stored_zip_path, AsyncSessionLocal, user_config)
+    background_tasks.add_task(
+        process_zip_task, task.id, stored_zip_path, AsyncSessionLocal, user_config
+    )
 
     return {"task_id": task.id, "status": "queued"}
 
@@ -309,7 +344,7 @@ async def scan_stored_zip(
 class InstantAnalysisRequest(BaseModel):
     code: str
     language: str
-    prompt_template_id: Optional[str] = None
+    prompt_template_id: str | None = None
 
 
 class InstantAnalysisResponse(BaseModel):
@@ -328,24 +363,22 @@ class InstantAnalysisResponse(BaseModel):
 
 async def get_user_config_dict(db: AsyncSession, user_id: str) -> dict:
     """获取用户配置字典（包含解密敏感字段）"""
-    result = await db.execute(
-        select(UserConfig).where(UserConfig.user_id == user_id)
-    )
+    result = await db.execute(select(UserConfig).where(UserConfig.user_id == user_id))
     config = result.scalar_one_or_none()
     if not config:
         return {}
-    
+
     # 解析配置
     llm_config = json.loads(config.llm_config) if config.llm_config else {}
     other_config = json.loads(config.other_config) if config.other_config else {}
-    
+
     # 解密敏感字段
     llm_config = decrypt_config(llm_config, SENSITIVE_LLM_FIELDS)
     other_config = decrypt_config(other_config, SENSITIVE_OTHER_FIELDS)
-    
+
     return {
-        'llmConfig': llm_config,
-        'otherConfig': other_config,
+        "llmConfig": llm_config,
+        "otherConfig": other_config,
     }
 
 
@@ -353,38 +386,36 @@ async def get_user_config_dict(db: AsyncSession, user_id: str) -> dict:
 async def instant_analysis(
     req: InstantAnalysisRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(deps.get_current_user), 
+    current_user: User = Depends(deps.get_current_user),
 ) -> Any:
     """
     Perform instant code analysis.
     """
     # 获取用户配置
     user_config = await get_user_config_dict(db, current_user.id)
-    
+
     # 创建使用用户配置的LLM服务实例
     llm_service = LLMService(user_config=user_config)
-    
-    start_time = datetime.now(timezone.utc)
-    
+
+    start_time = datetime.now(UTC)
+
     try:
         # 如果指定了提示词模板，使用自定义分析
         # 统一使用 analyze_code_with_rules，会自动使用默认模板
         result = await llm_service.analyze_code_with_rules(
-            req.code, req.language,
+            req.code,
+            req.language,
             prompt_template_id=req.prompt_template_id,
             db_session=db,
-            use_default_template=True  # 没有指定模板时使用数据库中的默认模板
+            use_default_template=True,  # 没有指定模板时使用数据库中的默认模板
         )
     except Exception as e:
         # 分析失败，返回错误信息
         error_msg = str(e)
         print(f"❌ 即时分析失败: {error_msg}")
-        raise HTTPException(
-            status_code=500, 
-            detail=f"代码分析失败: {error_msg}"
-        )
-    
-    end_time = datetime.now(timezone.utc)
+        raise HTTPException(status_code=500, detail=f"代码分析失败: {error_msg}") from e
+
+    end_time = datetime.now(UTC)
     duration = (end_time - start_time).total_seconds()
 
     # Save record
@@ -395,21 +426,17 @@ async def instant_analysis(
         analysis_result=json.dumps(result),
         issues_count=len(result.get("issues", [])),
         quality_score=result.get("quality_score", 0),
-        analysis_time=duration
+        analysis_time=duration,
     )
     db.add(analysis)
     await db.commit()
     await db.refresh(analysis)
-    
+
     # Return result with analysis ID for export functionality
-    return {
-        **result,
-        "analysis_id": analysis.id,
-        "analysis_time": duration
-    }
+    return {**result, "analysis_id": analysis.id, "analysis_time": duration}
 
 
-@router.get("/instant/history", response_model=List[InstantAnalysisResponse])
+@router.get("/instant/history", response_model=list[InstantAnalysisResponse])
 async def get_instant_analysis_history(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
@@ -442,13 +469,13 @@ async def delete_instant_analysis(
         .where(InstantAnalysis.user_id == current_user.id)
     )
     analysis = result.scalar_one_or_none()
-    
+
     if not analysis:
         raise HTTPException(status_code=404, detail="分析记录不存在")
-    
+
     await db.delete(analysis)
     await db.commit()
-    
+
     return {"message": "删除成功"}
 
 
@@ -461,12 +488,10 @@ async def delete_all_instant_analyses(
     Delete all instant analysis records for current user.
     """
     from sqlalchemy import delete
-    
-    await db.execute(
-        delete(InstantAnalysis).where(InstantAnalysis.user_id == current_user.id)
-    )
+
+    await db.execute(delete(InstantAnalysis).where(InstantAnalysis.user_id == current_user.id))
     await db.commit()
-    
+
     return {"message": "已清空所有历史记录"}
 
 
@@ -480,8 +505,9 @@ async def export_instant_report_pdf(
     Export instant analysis report as PDF by analysis ID.
     """
     from fastapi.responses import Response
+
     from app.services.report_generator import ReportGenerator
-    
+
     # 获取即时分析记录
     result = await db.execute(
         select(InstantAnalysis)
@@ -489,29 +515,25 @@ async def export_instant_report_pdf(
         .where(InstantAnalysis.user_id == current_user.id)
     )
     analysis = result.scalar_one_or_none()
-    
+
     if not analysis:
         raise HTTPException(status_code=404, detail="分析记录不存在")
-    
+
     # 解析分析结果
     try:
         analysis_result = json.loads(analysis.analysis_result) if analysis.analysis_result else {}
     except json.JSONDecodeError:
         analysis_result = {}
-    
+
     # 生成 PDF
     pdf_bytes = ReportGenerator.generate_instant_report(
-        analysis_result,
-        analysis.language,
-        analysis.analysis_time
+        analysis_result, analysis.language, analysis.analysis_time
     )
-    
+
     # 返回 PDF 文件
     filename = f"instant-analysis-{analysis.language}-{analysis.id[:8]}.pdf"
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
-        headers={
-            "Content-Disposition": f'attachment; filename="{filename}"'
-        }
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )

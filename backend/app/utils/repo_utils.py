@@ -1,7 +1,6 @@
-from base64 import b64encode
 import re
+from base64 import b64encode
 from urllib.parse import quote, unquote, urlparse
-from typing import Dict
 
 from app.core.config import settings
 
@@ -29,13 +28,22 @@ def trusted_repository_origin(url: str, repo_type: str) -> str:
         raise ValueError("仓库 URL 格式错误")
 
     trusted = urlparse(configured)
-    if (trusted.scheme not in ("https", "http") or not trusted.hostname or
-            trusted.username is not None or trusted.path not in ("", "/") or
-            trusted.params or trusted.query or trusted.fragment):
+    if (
+        trusted.scheme not in ("https", "http")
+        or not trusted.hostname
+        or trusted.username is not None
+        or trusted.path not in ("", "/")
+        or trusted.params
+        or trusted.query
+        or trusted.fragment
+    ):
         raise ValueError(f"{repo_type} 来源配置必须仅包含协议、主机及可选端口")
     parsed = urlparse(url)
+
     def origin(parts):
-        port = parts.port if parts.port is not None else {"https": 443, "http": 80}.get(parts.scheme)
+        port = (
+            parts.port if parts.port is not None else {"https": 443, "http": 80}.get(parts.scheme)
+        )
         return parts.scheme, parts.hostname, port
 
     if origin(parsed) != origin(trusted):
@@ -66,7 +74,7 @@ def bitbucket_git_credentials(token: str) -> str:
     return token if ":" in token else f"x-token-auth:{token}"
 
 
-def parse_repository_url(repo_url: str, repo_type: str) -> Dict[str, str]:
+def parse_repository_url(repo_url: str, repo_type: str) -> dict[str, str]:
     """
     Parses a repository URL and returns its components.
 
@@ -92,8 +100,8 @@ def parse_repository_url(repo_url: str, repo_type: str) -> Dict[str, str]:
 
     # Check scheme to prevent SSRF (only allow http and https)
     parsed = urlparse(repo_url)
-    if parsed.scheme not in ('http', 'https'):
-         raise ValueError(f"{repo_type} 仓库 URL 必须使用 http 或 https 协议")
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"{repo_type} 仓库 URL 必须使用 http 或 https 协议")
 
     if repo_type == "gitblit":
         base = trusted_repository_origin(repo_url, repo_type)
@@ -104,24 +112,31 @@ def parse_repository_url(repo_url: str, repo_type: str) -> Dict[str, str]:
         if route == "summary":
             path = path.replace("!", "/")
         # Reject empty/dot components, backslashes and residual (double) encoding.
-        if (any(part in ("", ".", "..") for part in path.split("/")) or re.search(r"%[0-9a-fA-F]{2}", path)
-                or any(c == "\\" or ord(c) < 32 or ord(c) == 127 for c in path)):
+        if (
+            any(part in ("", ".", "..") for part in path.split("/"))
+            or re.search(r"%[0-9a-fA-F]{2}", path)
+            or any(c == "\\" or ord(c) < 32 or ord(c) == 127 for c in path)
+        ):
             raise ValueError("Gitblit 仓库路径无效")
         owner, _, repo = path.rpartition("/")
         return {
-            "base_url": f"{base}/r", "server_url": base, "owner": owner, "repo": repo,
-            "project_path": path, "clone_url": f"{base}/r/{quote(path)}.git",
+            "base_url": f"{base}/r",
+            "server_url": base,
+            "owner": owner,
+            "repo": repo,
+            "project_path": path,
+            "clone_url": f"{base}/r/{quote(path)}.git",
         }
 
     # Remove .git suffix if present
-    path = parsed.path.strip('/')
+    path = parsed.path.strip("/")
     if repo_type == "bitbucket":
         # A web URL may include /src/{branch}/{path} after the repository slug.
         path = "/".join(path.split("/")[:2])
-    if path.endswith('.git'):
+    if path.endswith(".git"):
         path = path[:-4]
 
-    path_parts = path.split('/')
+    path_parts = path.split("/")
     if len(path_parts) < 2:
         raise ValueError(f"{repo_type} 仓库 URL 格式错误")
 
@@ -158,6 +173,6 @@ def parse_repository_url(repo_url: str, repo_type: str) -> Dict[str, str]:
         "base_url": api_base,
         "owner": owner,
         "repo": repo,
-        "project_path": path, # Useful for GitLab
-        "server_url": base
+        "project_path": path,  # Useful for GitLab
+        "server_url": base,
     }

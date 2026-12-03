@@ -18,7 +18,18 @@ from .models import CandidateFinding
 
 _TOKEN = re.compile(r"[\w$]+|===|!==|==|!=|<=|>=|=>|->|::|&&|\|\||\.\.\.|[^\s]")
 _LAYOUT = {"(", ")", "[", "]", "{", "}", ",", ";", "..."}
-_CONFIG_SUFFIXES = {".yml", ".yaml", ".env", ".toml", ".json", ".ini", ".cfg", ".conf", ".xml", ".properties"}
+_CONFIG_SUFFIXES = {
+    ".yml",
+    ".yaml",
+    ".env",
+    ".toml",
+    ".json",
+    ".ini",
+    ".cfg",
+    ".conf",
+    ".xml",
+    ".properties",
+}
 _Lexeme = tuple[bool, str]
 
 
@@ -73,7 +84,11 @@ class _Source:
         language = LANGUAGE_BY_SUFFIX.get(self.path.suffix.lower())
         if language is None:
             return []
-        return SourceExtractor().extract(self.path.name, "\n".join(self.lines).encode(), language).symbols
+        return (
+            SourceExtractor()
+            .extract(self.path.name, "\n".join(self.lines).encode(), language)
+            .symbols
+        )
 
 
 class _Match(NamedTuple):
@@ -133,15 +148,20 @@ def _has_symbol(symbol: str, source: _Source, start: int, end: int) -> bool:
     bare = re.split(r"::|->|[.#/]", symbol.partition("(")[0])[-1].strip()
     if not re.fullmatch(r"(?:[^\W\d]|\$)[\w$]*", bare):
         return False
-    if any((False, bare) in row for row in source.tokens[start - 1:end]):
+    if any((False, bare) in row for row in source.tokens[start - 1 : end]):
         return True
-    return any(s.name == bare and s.line_start <= start and end <= s.line_end for s in source.symbols)
+    return any(
+        s.name == bare and s.line_start <= start and end <= s.line_end for s in source.symbols
+    )
 
 
 def _is_config_file(path: Path) -> bool:
     name = path.name.lower()
-    return (path.suffix.lower() in _CONFIG_SUFFIXES or name in {"dockerfile", "makefile", "procfile", ".env"}
-            or name.startswith((".env.", "dockerfile.")))
+    return (
+        path.suffix.lower() in _CONFIG_SUFFIXES
+        or name in {"dockerfile", "makefile", "procfile", ".env"}
+        or name.startswith((".env.", "dockerfile."))
+    )
 
 
 class HardGateValidator:
@@ -154,7 +174,9 @@ class HardGateValidator:
         passed, errors, matches = self.validate_aligned(finding)
         return passed, errors, {key: match.code_snippet for key, match in matches.items()}
 
-    def validate_aligned(self, finding: CandidateFinding) -> tuple[bool, list[str], dict[int, _Match]]:
+    def validate_aligned(
+        self, finding: CandidateFinding
+    ) -> tuple[bool, list[str], dict[int, _Match]]:
         errors: list[str] = []
         repairs: dict[int, _Match] = {}
         files: dict[Path, _Source] = {}
@@ -196,17 +218,27 @@ class HardGateValidator:
             matched = _match_snippet(step.code_snippet, source, start, end)
             if matched is None and not config:
                 matched = _match_snippet(step.code_snippet, source, max(0, start - 3), end + 3)
-            if matched is None or (config and step.code_snippet.strip() not in matched.code_snippet):
+            if matched is None or (
+                config and step.code_snippet.strip() not in matched.code_snippet
+            ):
                 errors.append(f"{label}: snippet does not match the cited source")
                 continue
-            if path == primary and matched.line_start <= finding.line_end and matched.line_end >= finding.line_start:
+            if (
+                path == primary
+                and matched.line_start <= finding.line_end
+                and matched.line_end >= finding.line_start
+            ):
                 primary_covered = True
             if matched != (step.line_start, step.line_end, step.code_snippet):
                 repairs[step.step] = matched
-            if not config and step.symbol is not None and not _has_symbol(
-                step.symbol, source, matched.line_start, matched.line_end
+            if (
+                not config
+                and step.symbol is not None
+                and not _has_symbol(step.symbol, source, matched.line_start, matched.line_end)
             ):
-                errors.append(f"{label}: symbol {step.symbol!r} does not match the located evidence")
+                errors.append(
+                    f"{label}: symbol {step.symbol!r} does not match the located evidence"
+                )
         if primary and finding.evidence_chain and not primary_covered:
             errors.append("Primary location is not covered by an evidence step")
         finding.hard_gate_passed = not errors

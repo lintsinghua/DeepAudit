@@ -2,19 +2,17 @@
 审计报告生成服务（Markdown 和 PDF）
 """
 
-import io
+import base64
 import html
-from datetime import datetime
-from typing import List, Dict, Any
-import math
+import io
 import os
 import sys
-import base64
-
-from jinja2 import Template
-from markupsafe import Markup
+from datetime import datetime
+from typing import Any
 
 from app.services.task_markdown_report import build_task_markdown_report
+from jinja2 import Template
+from markupsafe import Markup
 
 
 class ReportGenerator:
@@ -22,7 +20,7 @@ class ReportGenerator:
     基于 HTML/CSS 的专业 PDF 报告生成器
     风格：严谨、高密度、企业级审计报告风格
     """
-    
+
     # --- HTML 模板 ---
     _TEMPLATE = """
     <!DOCTYPE html>
@@ -51,7 +49,7 @@ class ReportGenerator:
                     font-family: serif;
                 }
             }
-            
+
             body {
                 font-family: "WenQuanYi Micro Hei", "WenQuanYi Zen Hei", "Noto Sans CJK SC", "Songti SC", "SimSun", "Times New Roman", serif;
                 color: #000;
@@ -59,7 +57,7 @@ class ReportGenerator:
                 font-size: 10pt;
                 margin: 0;
             }
-            
+
             /* 页眉 Logo 定义 */
             .running-logo {
                 position: running(logoRunning);
@@ -67,32 +65,32 @@ class ReportGenerator:
                 width: auto;
                 margin-bottom: 10px;
             }
-            
+
             /* 头部 */
             .header {
                 padding-bottom: 10px;
-                display: table; 
+                display: table;
                 width: 100%;
             }
-            
+
             .header-line {
                 border-bottom: 2px solid #000;
                 margin-bottom: 20px;
                 margin-top: 5px;
             }
-            
+
             .header-left {
                 display: table-cell;
                 vertical-align: middle;
             }
-            
+
             /* Logo removed from here */
-            
+
             .title-group {
                 display: block; /* Changed to block since it's the only child */
                 vertical-align: middle;
             }
-            
+
             .title {
                 font-size: 18pt;
                 font-weight: bold;
@@ -101,7 +99,7 @@ class ReportGenerator:
                 color: #000;
                 line-height: 1.1;
             }
-            
+
             .subtitle {
                 font-size: 10pt;
                 color: #444;
@@ -109,7 +107,7 @@ class ReportGenerator:
                 margin: 0;
                 line-height: 1.3;
             }
-            
+
             .meta-info {
                 display: table-cell;
                 text-align: right;
@@ -118,17 +116,17 @@ class ReportGenerator:
                 color: #333;
                 width: 250px;
             }
-            
+
             .meta-item {
                 margin-bottom: 2px;
             }
-            
+
             /* 通用工具类 */
             .text-right { text-align: right; }
             .text-center { text-align: center; }
             .bold { font-weight: bold; }
             .mono { font-family: "Menlo", "Consolas", "Courier New", "PingFang SC", "Microsoft YaHei", monospace; }
-            
+
             /* 概览表格 */
             .section-header {
                 font-size: 11pt;
@@ -142,7 +140,7 @@ class ReportGenerator:
                 padding-top: 5px;
                 padding-bottom: 5px;
             }
-            
+
             /* 评分栏 */
             .score-box {
                 border: 1px solid #000;
@@ -152,43 +150,43 @@ class ReportGenerator:
                 width: 100%;
                 box-sizing: border-box;
             }
-            
+
             .score-left {
                 display: table-cell;
                 vertical-align: middle;
                 width: 40%;
             }
-            
+
             .score-right {
                 display: table-cell;
                 vertical-align: middle;
                 text-align: right;
                 width: 60%;
             }
-            
+
             .score-val {
                 font-size: 24pt;
                 font-weight: bold;
                 font-family: sans-serif;
                 line-height: 1;
             }
-            
+
             /* 统计数据表格 */
             .stats-table {
                 width: 100%;
                 border-collapse: collapse;
             }
-            
+
             .stats-table td {
                 text-align: center;
                 padding: 0 10px;
                 border-left: 1px solid #ddd;
             }
-            
+
             .stats-table td:first-child {
                 border-left: none;
             }
-            
+
             .stat-label {
                 font-size: 8pt;
                 color: #666;
@@ -196,24 +194,24 @@ class ReportGenerator:
                 margin-bottom: 3px;
                 display: block;
             }
-            
+
             .stat-value {
                 font-size: 11pt;
                 font-weight: bold;
                 display: block;
             }
-            
+
             /* 问题列表 - 高密度排版 */
             .issue-item {
                 border-bottom: 1px solid #e5e7eb;
                 padding: 10px 0; /* Reduced padding */
                 /* 移除 break-inside: avoid，允许问题块跨页 */
             }
-            
+
             .issue-item:last-child {
                 border-bottom: none;
             }
-            
+
             .issue-title-row {
                 display: flex;
                 justify-content: space-between;
@@ -222,7 +220,7 @@ class ReportGenerator:
                 break-inside: avoid; /* 标题行不断开 */
                 break-after: avoid; /* 标题后不断页 */
             }
-            
+
             .issue-title {
                 font-size: 10.5pt;
                 font-weight: bold;
@@ -230,7 +228,7 @@ class ReportGenerator:
                 flex: 1;
                 margin-right: 15px;
             }
-            
+
             .issue-severity {
                 font-size: 8.5pt;
                 font-weight: bold;
@@ -238,7 +236,7 @@ class ReportGenerator:
                 font-family: sans-serif;
                 white-space: nowrap;
             }
-            
+
             .issue-meta {
                 font-size: 8pt;
                 color: #555;
@@ -250,14 +248,14 @@ class ReportGenerator:
                 font-family: monospace;
                 break-after: avoid; /* 元信息后不断页 */
             }
-            
+
             .issue-desc {
                 text-align: justify;
                 margin-bottom: 8px; /* Reduced margin */
                 line-height: 1.4;
                 font-size: 9.5pt;
             }
-            
+
             /* 代码块 - 浅色主题，紧凑 */
             .code-snippet {
                 background-color: #f8f9fa;
@@ -272,7 +270,7 @@ class ReportGenerator:
                 margin: 8px 0; /* Reduced margin */
                 font-family: "Menlo", "Consolas", "Courier New", "PingFang SC", "Microsoft YaHei", monospace;
             }
-            
+
             /* 建议 - 无框风格 */
             .suggestion {
                 margin-top: 6px;
@@ -288,7 +286,7 @@ class ReportGenerator:
         {% if logo_b64 %}
         <img src="data:image/png;base64,{{ logo_b64 }}" class="running-logo" alt="Logo"/>
         {% endif %}
-        
+
         <div class="header">
             <div class="header-left">
                 <div class="title-group">
@@ -302,7 +300,7 @@ class ReportGenerator:
             </div>
         </div>
         <div class="header-line"></div>
-        
+
         <!-- 概览区域 -->
         <div class="score-box">
             <div class="score-left">
@@ -323,11 +321,11 @@ class ReportGenerator:
                 </table>
             </div>
         </div>
-        
+
         <!-- 问题详情 -->
         {% if issues %}
         <div class="section-header">审计发现明细 ({{ issues|length }})</div>
-        
+
         <div class="issue-list">
             {% for issue in issues %}
             <div class="issue-item">
@@ -335,18 +333,18 @@ class ReportGenerator:
                     <div class="issue-title">{{ loop.index }}. {{ issue.title }}</div>
                     <div class="issue-severity color-{{ issue.severity }}">[{{ issue.severity_label }}]</div>
                 </div>
-                
+
                 {% if issue.file_path or issue.line %}
                 <div class="issue-meta mono">
                     {% if issue.file_path %}FILE: {{ issue.file_path }}{% endif %}
                     {% if issue.line %}{% if issue.file_path %} | {% endif %}LINE: {{ issue.line }}{% endif %}
                 </div>
                 {% endif %}
-                
+
                 {% if issue.description %}
                 <div class="issue-desc">{{ issue.description }}</div>
                 {% endif %}
-                
+
                 {% if issue.code_snippet %}
                 <div class="code-snippet mono">{{ issue.code_snippet }}</div>
                 {% endif %}
@@ -389,7 +387,7 @@ class ReportGenerator:
             <p style="font-size: 9pt; color: #666; margin-top: 5px;">本次扫描未发现任何违规或潜在风险，代码质量符合标准。</p>
         </div>
         {% endif %}
-        
+
         <!-- 页脚声明 -->
         <div style="margin-top: 40px; font-size: 8pt; color: #999; text-align: center; border-top: 1px solid #eee; padding-top: 10px;">
             本报告由 AI 自动生成，注意核实鉴别。
@@ -397,16 +395,16 @@ class ReportGenerator:
     </body>
     </html>
     """
-    
+
     @classmethod
     def _get_logo_base64(cls) -> str:
         """读取并编码 Logo 图片"""
         try:
             current_dir = os.path.dirname(os.path.abspath(__file__))
-            logo_path = os.path.join(current_dir, '../../static/images/logo_nobg.png')
+            logo_path = os.path.join(current_dir, "../../static/images/logo_nobg.png")
             if os.path.exists(logo_path):
                 with open(logo_path, "rb") as image_file:
-                    return base64.b64encode(image_file.read()).decode('utf-8')
+                    return base64.b64encode(image_file.read()).decode("utf-8")
         except Exception as e:
             print(f"Error loading logo: {e}")
             return ""
@@ -420,81 +418,79 @@ class ReportGenerator:
         return Markup(html.escape(str(text)))
 
     @classmethod
-    def _process_issues(cls, issues: List[Dict]) -> List[Dict]:
+    def _process_issues(cls, issues: list[dict]) -> list[dict]:
         processed = []
-        order = {'critical': 0, 'high': 1, 'medium': 2, 'low': 3}
-        sorted_issues = sorted(issues, key=lambda x: order.get(x.get('severity', 'low'), 4))
+        order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+        sorted_issues = sorted(issues, key=lambda x: order.get(x.get("severity", "low"), 4))
 
-        sev_labels = {
-            'critical': 'CRITICAL',
-            'high': 'HIGH',
-            'medium': 'MEDIUM',
-            'low': 'LOW'
-        }
+        sev_labels = {"critical": "CRITICAL", "high": "HIGH", "medium": "MEDIUM", "low": "LOW"}
 
         for i in sorted_issues:
             item = i.copy()
-            item['severity'] = item.get('severity', 'low')
-            item['severity_label'] = sev_labels.get(item['severity'], 'UNKNOWN')
-            item['line'] = item.get('line_number') or item.get('line')
+            item["severity"] = item.get("severity", "low")
+            item["severity_label"] = sev_labels.get(item["severity"], "UNKNOWN")
+            item["line"] = item.get("line_number") or item.get("line")
 
             # 确保代码片段存在 (处理可能的字段名差异)
-            code = item.get('code_snippet') or item.get('code') or item.get('context')
+            code = item.get("code_snippet") or item.get("code") or item.get("context")
             if isinstance(code, list):
-                code = '\n'.join(code)
-            item['code_snippet'] = cls._escape_html(code) if code else None
+                code = "\n".join(code)
+            item["code_snippet"] = cls._escape_html(code) if code else None
 
             # 确保 description 不为 None
-            desc = item.get('description')
-            if not desc or desc == 'None':
-                desc = item.get('title', '')  # 如果没有描述，使用标题
-            item['description'] = cls._escape_html(desc)
+            desc = item.get("description")
+            if not desc or desc == "None":
+                desc = item.get("title", "")  # 如果没有描述，使用标题
+            item["description"] = cls._escape_html(desc)
 
             # 确保 suggestion 不为 None
-            suggestion = item.get('suggestion')
-            if suggestion == 'None' or suggestion is None:
-                item['suggestion'] = None
+            suggestion = item.get("suggestion")
+            if suggestion == "None" or suggestion is None:
+                item["suggestion"] = None
             else:
-                item['suggestion'] = cls._escape_html(suggestion)
+                item["suggestion"] = cls._escape_html(suggestion)
 
             # 转义标题和文件路径
-            item['title'] = cls._escape_html(item.get('title', ''))
-            item['file_path'] = cls._escape_html(item.get('file_path'))
+            item["title"] = cls._escape_html(item.get("title", ""))
+            item["file_path"] = cls._escape_html(item.get("file_path"))
 
             # v2 扩展字段（可选，向后兼容）
-            item['critic_verdict'] = cls._escape_html(item.get('critic_verdict'))
-            item['critic_reasoning'] = cls._escape_html(item.get('critic_reasoning'))
-            fix_code = item.get('fix_code')
-            item['fix_code'] = cls._escape_html(fix_code) if fix_code else None
-            raw_chain = item.get('evidence_chain') or []
+            item["critic_verdict"] = cls._escape_html(item.get("critic_verdict"))
+            item["critic_reasoning"] = cls._escape_html(item.get("critic_reasoning"))
+            fix_code = item.get("fix_code")
+            item["fix_code"] = cls._escape_html(fix_code) if fix_code else None
+            raw_chain = item.get("evidence_chain") or []
             escaped_chain = []
             if isinstance(raw_chain, list):
                 for step in raw_chain:
                     if isinstance(step, dict):
-                        escaped_chain.append({
-                            'step': cls._escape_html(step.get('step', '')),
-                            'role': cls._escape_html(step.get('role', 'propagator')),
-                            'file_path': cls._escape_html(step.get('file_path', '')),
-                            'line_start': cls._escape_html(step.get('line_start', '')),
-                            'symbol': cls._escape_html(step.get('symbol')),
-                            'explanation': cls._escape_html(step.get('explanation', '')),
-                            'code_snippet': cls._escape_html(step.get('code_snippet')),
-                        })
-            item['evidence_chain'] = escaped_chain
+                        escaped_chain.append(
+                            {
+                                "step": cls._escape_html(step.get("step", "")),
+                                "role": cls._escape_html(step.get("role", "propagator")),
+                                "file_path": cls._escape_html(step.get("file_path", "")),
+                                "line_start": cls._escape_html(step.get("line_start", "")),
+                                "symbol": cls._escape_html(step.get("symbol")),
+                                "explanation": cls._escape_html(step.get("explanation", "")),
+                                "code_snippet": cls._escape_html(step.get("code_snippet")),
+                            }
+                        )
+            item["evidence_chain"] = escaped_chain
 
             processed.append(item)
         return processed
 
     @classmethod
-    def _render_pdf(cls, context: Dict[str, Any]) -> bytes:
+    def _render_pdf(cls, context: dict[str, Any]) -> bytes:
         # Load the native renderer only for PDF downloads.
-        if sys.platform == 'darwin':
-            fallback = os.environ.get('DYLD_FALLBACK_LIBRARY_PATH', '')
-            if '/opt/homebrew/lib' not in fallback.split(os.pathsep):
-                os.environ['DYLD_FALLBACK_LIBRARY_PATH'] = '/opt/homebrew/lib:' + fallback
+        if sys.platform == "darwin":
+            fallback = os.environ.get("DYLD_FALLBACK_LIBRARY_PATH", "")
+            if "/opt/homebrew/lib" not in fallback.split(os.pathsep):
+                os.environ["DYLD_FALLBACK_LIBRARY_PATH"] = "/opt/homebrew/lib:" + fallback
 
         from weasyprint import HTML
         from weasyprint.text.fonts import FontConfiguration
+
         try:
             from weasyprint.urls import URLFetcherResponse
         except ImportError:
@@ -502,7 +498,7 @@ class ReportGenerator:
 
         # 注入 Logo
         logo_b64 = cls._get_logo_base64()
-        context['logo_b64'] = logo_b64
+        context["logo_b64"] = logo_b64
 
         def fetch_report_resource(url):
             if logo_b64 and url == f"data:image/png;base64,{logo_b64}":
@@ -511,77 +507,79 @@ class ReportGenerator:
                     return URLFetcherResponse(url, payload, headers={"Content-Type": "image/png"})
                 return {"string": payload, "mime_type": "image/png"}
             raise ValueError("报告仅支持内嵌的项目 Logo")
-        
+
         template = Template(cls._TEMPLATE, autoescape=True)
         html_content = template.render(**context)
         font_config = FontConfiguration()
         pdf_file = io.BytesIO()
         HTML(string=html_content, url_fetcher=fetch_report_resource).write_pdf(
-            pdf_file,
-            font_config=font_config,
-            presentational_hints=True
+            pdf_file, font_config=font_config, presentational_hints=True
         )
         pdf_file.seek(0)
         return pdf_file.getvalue()
 
     @classmethod
-    def generate_instant_report(cls, result: Dict[str, Any], language: str, time: float) -> bytes:
-        score = result.get('quality_score', 0)
-        issues = result.get('issues', [])
-        
+    def generate_instant_report(cls, result: dict[str, Any], language: str, time: float) -> bytes:
+        score = result.get("quality_score", 0)
+        issues = result.get("issues", [])
+
         context = {
-            'title': '代码审计报告',
-            'subtitle': f'即时分析 | 语言: {language.capitalize()}',
-            'generated_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-            'report_id': f"INST-{int(datetime.now().timestamp())}",
-            'score': score,
-            'stats': [
-                ('问题总数', len(issues)),
-                ('耗时', f"{time:.2f}s"),
+            "title": "代码审计报告",
+            "subtitle": f"即时分析 | 语言: {language.capitalize()}",
+            "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "report_id": f"INST-{int(datetime.now().timestamp())}",
+            "score": score,
+            "stats": [
+                ("问题总数", len(issues)),
+                ("耗时", f"{time:.2f}s"),
             ],
-            'issues': cls._process_issues(issues)
+            "issues": cls._process_issues(issues),
         }
         return cls._render_pdf(context)
 
     generate_task_markdown_report = staticmethod(build_task_markdown_report)
 
     @classmethod
-    def generate_task_report(cls, task: Dict[str, Any], issues: List[Dict[str, Any]], project: str = "项目") -> bytes:
-        score = task.get('quality_score', 0)
-        
+    def generate_task_report(
+        cls, task: dict[str, Any], issues: list[dict[str, Any]], project: str = "项目"
+    ) -> bytes:
+        score = task.get("quality_score", 0)
+
         context = {
-            'title': '项目代码审计报告',
-            'subtitle': f"项目: {project} | 分支: {task.get('branch_name', 'default')}",
-            'generated_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-            'report_id': f"TASK-{task.get('id', '')[:8]}",
-            'score': score,
-            'stats': [
-                ('扫描文件', task.get('scanned_files', 0)),
-                ('代码行数', f"{task.get('total_lines', 0):,}"),
-                ('问题总数', len(issues))
+            "title": "项目代码审计报告",
+            "subtitle": f"项目: {project} | 分支: {task.get('branch_name', 'default')}",
+            "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "report_id": f"TASK-{task.get('id', '')[:8]}",
+            "score": score,
+            "stats": [
+                ("扫描文件", task.get("scanned_files", 0)),
+                ("代码行数", f"{task.get('total_lines', 0):,}"),
+                ("问题总数", len(issues)),
             ],
-            'issues': cls._process_issues(issues)
+            "issues": cls._process_issues(issues),
         }
         return cls._render_pdf(context)
 
     @classmethod
-    def generate_agent_report(cls, task: Dict[str, Any], findings: List[Dict[str, Any]], project: str = "项目") -> bytes:
-        score = task.get('security_score')
+    def generate_agent_report(
+        cls, task: dict[str, Any], findings: list[dict[str, Any]], project: str = "项目"
+    ) -> bytes:
+        score = task.get("security_score")
         if score is None:
-            score = task.get('quality_score', 0)
-        engine_label = task.get('engine_version', 'v2')
-        mode_label = task.get('engine_mode', 'standard')
+            score = task.get("quality_score", 0)
+        engine_label = task.get("engine_version", "v2")
+        mode_label = task.get("engine_mode", "standard")
         context = {
-            'title': 'Agent 白盒安全审计报告',
-            'subtitle': f"项目: {project} | 引擎: {engine_label} ({mode_label})",
-            'generated_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-            'report_id': f"AGENT-{str(task.get('id', ''))[:8]}",
-            'score': score or 0,
-            'stats': [
-                ('有效漏洞', len(findings)),
-                ('已验证', sum(1 for f in findings if f.get('is_verified'))),
-                ('分析文件', task.get('analyzed_files', 0)),
+            "title": "Agent 白盒安全审计报告",
+            "subtitle": f"项目: {project} | 引擎: {engine_label} ({mode_label})",
+            "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "report_id": f"AGENT-{str(task.get('id', ''))[:8]}",
+            "score": score or 0,
+            "stats": [
+                ("有效漏洞", len(findings)),
+                ("已验证", sum(1 for f in findings if f.get("is_verified"))),
+                ("分析文件", task.get("analyzed_files", 0)),
             ],
-            'issues': cls._process_issues(findings),
+            "issues": cls._process_issues(findings),
         }
         return cls._render_pdf(context)

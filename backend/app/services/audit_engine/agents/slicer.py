@@ -34,7 +34,9 @@ def _chunks(files, signals_by_file):
     signal_count = 0
     for path in files:
         count = len(signals_by_file.get(path, ()))
-        if chunk and (len(chunk) == FILES_PER_SLICE or signal_count + count > MAX_SIGNALS_PER_SLICE):
+        if chunk and (
+            len(chunk) == FILES_PER_SLICE or signal_count + count > MAX_SIGNALS_PER_SLICE
+        ):
             yield chunk
             chunk, signal_count = [], 0
         chunk.append(path)
@@ -100,24 +102,37 @@ def _coalesce(slices: list[AuditSlice], *, mixed: bool = False) -> list[AuditSli
             if _small(item, max_small_files):
                 # Only inspect occupied capacities. The oldest compatible head gives
                 # exactly the previous first-fit order, even after a merge is requeued.
-                fits = (key for key in buckets if key[0] >= len(item.target_files)
-                        and key[1] >= len(item.signal_ids) and (not key[2] or item.slice_type == "sast_cluster"))
+                fits = (
+                    key
+                    for key in buckets
+                    if key[0] >= len(item.target_files)
+                    and key[1] >= len(item.signal_ids)
+                    and (not key[2] or item.slice_type == "sast_cluster")
+                )
                 key = min(fits, key=lambda k: buckets[k][0][0], default=None)
                 if key is not None:
                     _, other = buckets[key].popleft()
                     if not buckets[key]:
                         del buckets[key]
                     item = _merge(other, item, directory)
-            if len(item.target_files) >= FILES_PER_SLICE or len(item.signal_ids) > MAX_SIGNALS_PER_SLICE:
+            if (
+                len(item.target_files) >= FILES_PER_SLICE
+                or len(item.signal_ids) > MAX_SIGNALS_PER_SLICE
+            ):
                 result.append(item)
             else:
-                key = (FILES_PER_SLICE - len(item.target_files), MAX_SIGNALS_PER_SLICE - len(item.signal_ids),
-                       mixed and item.slice_type == "sast_cluster" and not _small(item, 5))
+                key = (
+                    FILES_PER_SLICE - len(item.target_files),
+                    MAX_SIGNALS_PER_SLICE - len(item.signal_ids),
+                    mixed and item.slice_type == "sast_cluster" and not _small(item, 5),
+                )
                 buckets.setdefault(key, deque()).append((order, item))
         # Root-level files have their own group. Never join separate top-level modules.
         destination = by_directory[directory.parent] if len(directory.parts) > 1 else result
         for buckets in groups.values():
-            destination.extend(item for _, item in sorted(pair for bucket in buckets.values() for pair in bucket))
+            destination.extend(
+                item for _, item in sorted(pair for bucket in buckets.values() for pair in bucket)
+            )
     return result
 
 
@@ -159,7 +174,9 @@ class RiskWeightedSlicer:
                 priority[signal.signal_id] = "P0"
             else:
                 priority[signal.signal_id] = (
-                    "P1" if signal.severity.lower() == "medium" or path in interpolated_mappers else "P2"
+                    "P1"
+                    if signal.severity.lower() == "medium" or path in interpolated_mappers
+                    else "P2"
                 )
 
         entries = defaultdict(list)
@@ -199,8 +216,12 @@ class RiskWeightedSlicer:
                 except ValueError:
                     continue
                 source = index.repo_root / path
-                if (path in indexed and (path in required or not TEST_PATH.search(path))
-                        and source.is_file() and source.resolve() == source):
+                if (
+                    path in indexed
+                    and (path in required or not TEST_PATH.search(path))
+                    and source.is_file()
+                    and source.resolve() == source
+                ):
                     files.add(path)
             add(
                 item.slice_type,
@@ -214,7 +235,9 @@ class RiskWeightedSlicer:
 
         for (directory, family), members in sorted(signal_groups.items()):
             ranks = {p: min(priority[s] for s in ids) for p, ids in members.items()}
-            for chunk in _chunks(sorted(members, key=lambda p: (ranks[p], -severity[p], p)), by_file):
+            for chunk in _chunks(
+                sorted(members, key=lambda p: (ranks[p], -severity[p], p)), by_file
+            ):
                 add("sast_cluster", f"{family} in {directory}", chunk, min(ranks[p] for p in chunk))
         for directory, paths in sorted(entry_groups.items()):
             for chunk in _chunks(sorted(paths), by_file):
@@ -246,7 +269,9 @@ class RiskWeightedSlicer:
         # Explicit file selections also cover files without a known sink or entrypoint.
         if required:
             remaining = defaultdict(list)
-            for path in sorted(required.difference(p for item in candidates for p in item.target_files)):
+            for path in sorted(
+                required.difference(p for item in candidates for p in item.target_files)
+            ):
                 remaining[_module(path)].append(path)
             for directory, paths in remaining.items():
                 for chunk in _chunks(paths, by_file):
@@ -289,7 +314,7 @@ class RiskWeightedSlicer:
             used_ids.add(item.slice_id)
         result.sort(key=lambda item: (*order(item), item.slice_id))
         if self.cap is not None:
-            for item in result[self.cap:]:
+            for item in result[self.cap :]:
                 item.status = "skipped_budget"
         return result
 
@@ -305,15 +330,17 @@ class RiskWeightedSlicer:
             if item.assigned_agent_id:
                 author_files[item.assigned_agent_id].update(item.target_files)
         existing = {
-            key: AuditSlice.model_validate(value) for key, value in snapshot.get("slices", {}).items()
+            key: AuditSlice.model_validate(value)
+            for key, value in snapshot.get("slices", {}).items()
             if value["slice_type"] == "variant_expansion"
         }
         reserved_files = {path for item in existing.values() for path in item.target_files}
         active_variants = sum(s.status != "skipped_budget" for s in existing.values())
         available = MAX_VARIANT_SLICES - active_variants
         if self.cap is not None:
-            active_count = active_variants + sum(item.status != "skipped_budget" for item in initial
-                                                 if item.slice_id not in existing)
+            active_count = active_variants + sum(
+                item.status != "skipped_budget" for item in initial if item.slice_id not in existing
+            )
             available = min(available, max(0, self.cap - active_count))
         matches = defaultdict(set)
         signals_by_file = defaultdict(set)

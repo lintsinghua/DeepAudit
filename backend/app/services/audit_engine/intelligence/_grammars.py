@@ -539,7 +539,8 @@ class Xml(Grammar):
         prolog = child(document, "prolog")
         doctype = child(prolog, "doctypedecl") if prolog else None
         if (
-            doctype and text(first(doctype)) == "mapper"
+            doctype
+            and text(first(doctype)) == "mapper"
             and "mybatis" in text(child(doctype, "ExternalID")).lower()
         ):
             return namespace, statements

@@ -12,33 +12,31 @@ Covers:
 """
 
 import json
-import httpx
-import pytest
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from fastapi import HTTPException
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-
+import httpx
+import pytest
 from app.api import deps
+from app.api.v1.endpoints.projects import (
+    ProjectCreate,
+    ProjectUpdate,
+    create_project,
+    delete_project,
+    permanently_delete_project,
+    read_project,
+    read_projects,
+    restore_project,
+    update_project,
+)
 from app.db.base import Base
 from app.db.session import get_db
 from app.models.project import Project
 from app.models.user import User
 from app.models.user_config import UserConfig
 from app.utils import git_transport
-from app.api.v1.endpoints.projects import (
-    create_project,
-    read_projects,
-    read_project,
-    update_project,
-    delete_project,
-    restore_project,
-    permanently_delete_project,
-    ProjectCreate,
-    ProjectUpdate,
-)
-
+from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -74,7 +72,7 @@ def _make_project(
     proj.programming_languages = '["python"]'
     proj.owner_id = owner_id
     proj.is_active = is_active
-    proj.created_at = datetime.now(timezone.utc)
+    proj.created_at = datetime.now(UTC)
     proj.updated_at = None
     proj.owner = MagicMock()
     proj.owner.id = owner_id
@@ -120,8 +118,8 @@ def _mock_db_for_create():
 # create_project
 # ===================================================================
 
-class TestCreateProject:
 
+class TestCreateProject:
     @pytest.mark.asyncio
     async def test_create_repository_project(self, public_git_dns):
         """Create a repository-type project."""
@@ -157,7 +155,7 @@ class TestCreateProject:
             repository_url="https://github.com/org/repo",  # should be ignored
         )
 
-        result = await create_project(db=db, project_in=project_in, current_user=user)
+        await create_project(db=db, project_in=project_in, current_user=user)
 
         db.add.assert_called_once()
         # Inspect the object passed to db.add
@@ -170,6 +168,7 @@ class TestCreateProject:
 # read_projects
 # ===================================================================
 
+
 @pytest.fixture
 async def projects_client(monkeypatch):
     from app.main import app
@@ -177,14 +176,18 @@ async def projects_client(monkeypatch):
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     try:
         async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all, tables=[User.__table__, Project.__table__, UserConfig.__table__])
+            await conn.run_sync(
+                Base.metadata.create_all,
+                tables=[User.__table__, Project.__table__, UserConfig.__table__],
+            )
         async with async_sessionmaker(engine, expire_on_commit=False)() as db:
             owner = User(id=USER_ID, email="owner@example.org", hashed_password="unused")
             other = User(id=OTHER_USER_ID, email="other@example.org", hashed_password="unused")
-            newest = datetime(2026, 1, 1, tzinfo=timezone.utc)
+            newest = datetime(2026, 1, 1, tzinfo=UTC)
             projects = [
                 Project(
-                    name=f"Project {i:03}", owner_id=owner.id,
+                    name=f"Project {i:03}",
+                    owner_id=owner.id,
                     source_type="repository" if i % 2 else "zip",
                     created_at=newest - timedelta(minutes=i),
                 )
@@ -193,48 +196,74 @@ async def projects_client(monkeypatch):
             target = projects[104]
             target.description = r"75% of Team_A\Notes"
             target.repository_url = "https://example.org/LegacyMirror"
-            db.add_all([owner, other, *projects,
-                        Project(name=target.name, owner_id=owner.id, is_active=False),
-                        Project(name=target.name, owner_id=other.id)])
+            db.add_all(
+                [
+                    owner,
+                    other,
+                    *projects,
+                    Project(name=target.name, owner_id=owner.id, is_active=False),
+                    Project(name=target.name, owner_id=other.id),
+                ]
+            )
             await db.commit()
             monkeypatch.setitem(app.dependency_overrides, get_db, lambda: db)
             monkeypatch.setitem(app.dependency_overrides, deps.get_current_user, lambda: owner)
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as client:
                 yield client
     finally:
         await engine.dispose()
 
 
-async def test_bitbucket_project_branch_and_file_routes(projects_client, public_git_dns, monkeypatch):
+async def test_bitbucket_project_branch_and_file_routes(
+    projects_client, public_git_dns, monkeypatch
+):
     def respond(request):
         assert request.url.host == "api.bitbucket.org"
         assert request.headers["authorization"] == "Bearer personal-token"
         if request.url.path == "/2.0/repositories/ws/repo/refs/branches":
             return httpx.Response(200, json={"values": [{"name": "main"}, {"name": "dev"}]})
         assert request.url.path == "/2.0/repositories/ws/repo/src/main/"
-        return httpx.Response(200, json={"values": [
-            {"type": "commit_file", "path": "app.py"}, {"type": "commit_file", "path": "skip/test.py"},
-        ]})
+        return httpx.Response(
+            200,
+            json={
+                "values": [
+                    {"type": "commit_file", "path": "app.py"},
+                    {"type": "commit_file", "path": "skip/test.py"},
+                ]
+            },
+        )
 
-    monkeypatch.setattr(git_transport, "GitHTTPTransport", lambda **kw: httpx.MockTransport(respond))
-    saved = await projects_client.put("/api/v1/config/me", json={"otherConfig": {"bitbucketToken": "personal-token"}})
+    monkeypatch.setattr(
+        git_transport, "GitHTTPTransport", lambda **kw: httpx.MockTransport(respond)
+    )
+    saved = await projects_client.put(
+        "/api/v1/config/me", json={"otherConfig": {"bitbucketToken": "personal-token"}}
+    )
     assert saved.status_code == 200
-    project = await projects_client.post(PROJECTS_URL, json={
-        "name": "Bitbucket repo", "repository_type": "bitbucket", "repository_url": "https://bitbucket.org/ws/repo",
-        "default_branch": "dev",
-    })
+    project = await projects_client.post(
+        PROJECTS_URL,
+        json={
+            "name": "Bitbucket repo",
+            "repository_type": "bitbucket",
+            "repository_url": "https://bitbucket.org/ws/repo",
+            "default_branch": "dev",
+        },
+    )
     assert project.status_code == 200
     url = PROJECTS_URL + project.json()["id"]
     branches = await projects_client.get(url + "/branches")
     assert branches.status_code == 200
     assert branches.json() == {"branches": ["dev", "main"], "default_branch": "dev"}
-    files = await projects_client.get(url + "/files", params={"branch": "main", "exclude_patterns": '["skip/"]'})
+    files = await projects_client.get(
+        url + "/files", params={"branch": "main", "exclude_patterns": '["skip/"]'}
+    )
     assert files.status_code == 200
     assert files.json() == [{"path": "app.py", "size": 0}]
 
 
 class TestReadProjects:
-
     async def test_http_pages_past_100_and_cors_count(self, projects_client):
         first = await projects_client.get(PROJECTS_URL, headers={"Origin": "http://frontend.test"})
         assert first.status_code == 200
@@ -258,18 +287,24 @@ class TestReadProjects:
             assert result.headers["X-Total-Count"] == "1", search
             assert [p["name"] for p in result.json()] == ["Project 105"], search
 
-        deleted = await projects_client.get(PROJECTS_URL, params={"search": "Project 105", "include_deleted": True})
+        deleted = await projects_client.get(
+            PROJECTS_URL, params={"search": "Project 105", "include_deleted": True}
+        )
         assert deleted.headers["X-Total-Count"] == "2"
         assert {p["is_active"] for p in deleted.json()} == {False, True}
         assert all(p["owner_id"] == USER_ID for p in deleted.json())
 
     async def test_http_source_filters_share_the_search_and_count(self, projects_client):
         for source in ("repository", "zip"):
-            result = await projects_client.get(PROJECTS_URL, params={"source_type": source, "search": "  ", "limit": 2})
+            result = await projects_client.get(
+                PROJECTS_URL, params={"source_type": source, "search": "  ", "limit": 2}
+            )
             assert result.headers["X-Total-Count"] == "53"
             assert [p["source_type"] for p in result.json()] == [source, source]
 
-        result = await projects_client.get(PROJECTS_URL, params={"source_type": "zip", "search": "Project 105"})
+        result = await projects_client.get(
+            PROJECTS_URL, params={"source_type": "zip", "search": "Project 105"}
+        )
         assert result.headers["X-Total-Count"] == "0"
         assert result.json() == []
 
@@ -295,9 +330,7 @@ class TestReadProjects:
         db.execute.return_value = _scalars_all_result([proj1, proj2])
 
         user = _make_user()
-        result = await read_projects(
-            include_deleted=True, db=db, current_user=user
-        )
+        result = await read_projects(include_deleted=True, db=db, current_user=user)
 
         assert len(result) == 2
 
@@ -317,8 +350,8 @@ class TestReadProjects:
 # read_project
 # ===================================================================
 
-class TestReadProject:
 
+class TestReadProject:
     @pytest.mark.asyncio
     async def test_read_project_success(self):
         """Returns project when it exists and belongs to current user."""
@@ -360,8 +393,8 @@ class TestReadProject:
 # update_project
 # ===================================================================
 
-class TestUpdateProject:
 
+class TestUpdateProject:
     @pytest.mark.asyncio
     async def test_update_project_name(self):
         """Successfully update a project's name."""
@@ -371,9 +404,7 @@ class TestUpdateProject:
 
         user = _make_user()
         update = ProjectUpdate(name="Updated Name")
-        result = await update_project(
-            id="proj-001", project_in=update, db=db, current_user=user
-        )
+        await update_project(id="proj-001", project_in=update, db=db, current_user=user)
 
         assert proj.name == "Updated Name"
         db.commit.assert_called_once()
@@ -387,9 +418,7 @@ class TestUpdateProject:
         user = _make_user()
         update = ProjectUpdate(name="New Name")
         with pytest.raises(HTTPException) as exc_info:
-            await update_project(
-                id="nonexistent", project_in=update, db=db, current_user=user
-            )
+            await update_project(id="nonexistent", project_in=update, db=db, current_user=user)
         assert exc_info.value.status_code == 404
 
     @pytest.mark.asyncio
@@ -402,9 +431,7 @@ class TestUpdateProject:
         user = _make_user()
         update = ProjectUpdate(name="Hacked")
         with pytest.raises(HTTPException) as exc_info:
-            await update_project(
-                id="proj-001", project_in=update, db=db, current_user=user
-            )
+            await update_project(id="proj-001", project_in=update, db=db, current_user=user)
         assert exc_info.value.status_code == 403
 
     @pytest.mark.asyncio
@@ -416,9 +443,7 @@ class TestUpdateProject:
 
         user = _make_user()
         update = ProjectUpdate(programming_languages=["python", "javascript"])
-        await update_project(
-            id="proj-001", project_in=update, db=db, current_user=user
-        )
+        await update_project(id="proj-001", project_in=update, db=db, current_user=user)
 
         assert proj.programming_languages == json.dumps(["python", "javascript"])
 
@@ -427,8 +452,8 @@ class TestUpdateProject:
 # delete_project (soft delete)
 # ===================================================================
 
-class TestDeleteProject:
 
+class TestDeleteProject:
     @pytest.mark.asyncio
     async def test_soft_delete_success(self):
         """Soft-deletes a project by setting is_active=False."""
@@ -471,8 +496,8 @@ class TestDeleteProject:
 # restore_project
 # ===================================================================
 
-class TestRestoreProject:
 
+class TestRestoreProject:
     @pytest.mark.asyncio
     async def test_restore_success(self):
         """Restores a soft-deleted project."""
@@ -514,8 +539,8 @@ class TestRestoreProject:
 # permanently_delete_project
 # ===================================================================
 
-class TestPermanentlyDeleteProject:
 
+class TestPermanentlyDeleteProject:
     @pytest.mark.asyncio
     async def test_permanent_delete_success(self):
         """Permanently deletes a repository project."""
@@ -524,9 +549,7 @@ class TestPermanentlyDeleteProject:
         db.execute.return_value = _scalar_result(proj)
 
         user = _make_user()
-        result = await permanently_delete_project(
-            id="proj-001", db=db, current_user=user
-        )
+        result = await permanently_delete_project(id="proj-001", db=db, current_user=user)
 
         assert result["message"] == "项目已永久删除"
         db.delete.assert_called_once_with(proj)
@@ -540,10 +563,10 @@ class TestPermanentlyDeleteProject:
         db.execute.return_value = _scalar_result(proj)
 
         user = _make_user()
-        with patch("app.api.v1.endpoints.projects.delete_project_zip", new_callable=AsyncMock) as mock_del_zip:
-            result = await permanently_delete_project(
-                id="proj-001", db=db, current_user=user
-            )
+        with patch(
+            "app.api.v1.endpoints.projects.delete_project_zip", new_callable=AsyncMock
+        ) as mock_del_zip:
+            result = await permanently_delete_project(id="proj-001", db=db, current_user=user)
 
         mock_del_zip.assert_called_once_with("proj-001")
         assert result["message"] == "项目已永久删除"
@@ -556,9 +579,7 @@ class TestPermanentlyDeleteProject:
 
         user = _make_user()
         with pytest.raises(HTTPException) as exc_info:
-            await permanently_delete_project(
-                id="nonexistent", db=db, current_user=user
-            )
+            await permanently_delete_project(id="nonexistent", db=db, current_user=user)
         assert exc_info.value.status_code == 404
 
     @pytest.mark.asyncio
@@ -570,7 +591,5 @@ class TestPermanentlyDeleteProject:
 
         user = _make_user()
         with pytest.raises(HTTPException) as exc_info:
-            await permanently_delete_project(
-                id="proj-001", db=db, current_user=user
-            )
+            await permanently_delete_project(id="proj-001", db=db, current_user=user)
         assert exc_info.value.status_code == 403

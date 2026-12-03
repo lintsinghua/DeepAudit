@@ -11,30 +11,29 @@ Covers:
 - fetch_file_content: success, failure, timeout
 """
 
-import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from app.services.scanner import (
     TEXT_EXTENSIONS,
-    get_analysis_config,
-    is_text_file,
-    should_exclude,
-    get_language_from_path,
     TaskControlManager,
+    fetch_file_content,
+    get_analysis_config,
+    get_language_from_path,
+    gitea_api,
     github_api,
     gitlab_api,
-    gitea_api,
-    fetch_file_content,
+    is_text_file,
+    should_exclude,
 )
 from app.utils.file_extensions import get_text_extensions
-
 
 # ---------------------------------------------------------------------------
 # get_analysis_config
 # ---------------------------------------------------------------------------
 
-class TestGetAnalysisConfig:
 
+class TestGetAnalysisConfig:
     def test_default_config_no_user_config(self):
         with patch("app.services.scanner.settings") as mock_settings:
             mock_settings.MAX_ANALYZE_FILES = 50
@@ -75,8 +74,8 @@ class TestGetAnalysisConfig:
             }
             result = get_analysis_config(user_config)
         assert result["max_analyze_files"] == 100
-        assert result["llm_concurrency"] == 3   # falls back to settings
-        assert result["llm_gap_ms"] == 2000     # falls back to settings
+        assert result["llm_concurrency"] == 3  # falls back to settings
+        assert result["llm_gap_ms"] == 2000  # falls back to settings
 
     def test_empty_other_config(self):
         with patch("app.services.scanner.settings") as mock_settings:
@@ -93,8 +92,8 @@ class TestGetAnalysisConfig:
 # is_text_file
 # ---------------------------------------------------------------------------
 
-class TestIsTextFile:
 
+class TestIsTextFile:
     def test_python_extension(self):
         assert is_text_file("main.py") is True
 
@@ -110,12 +109,15 @@ class TestIsTextFile:
     def test_yaml_extension(self):
         assert is_text_file("config.yaml") is True
 
-    @pytest.mark.parametrize("path", [
-        "src/main/resources/mapper/UserMapper.xml",
-        "src/main/resources/mapper/UserMapper.XML",
-        "src/main/resources/mapper/user.mapper.xml",
-        "src/main/resources/com.example.mapper/UserMapper.xml",
-    ])
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "src/main/resources/mapper/UserMapper.xml",
+            "src/main/resources/mapper/UserMapper.XML",
+            "src/main/resources/mapper/user.mapper.xml",
+            "src/main/resources/com.example.mapper/UserMapper.xml",
+        ],
+    )
     def test_mapper_xml(self, path):
         assert is_text_file(path) and not should_exclude(path)
         assert get_language_from_path(path) == "xml"
@@ -131,16 +133,31 @@ class TestIsTextFile:
 
     def test_case_insensitive(self):
         assert is_text_file("README.MD") is False  # .md not in TEXT_EXTENSIONS
-        assert is_text_file("script.PY") is True   # .py is in extensions, and lower() matches
+        assert is_text_file("script.PY") is True  # .py is in extensions, and lower() matches
 
-    @pytest.mark.parametrize(("path", "language"), [
-        ("src/App.vue", "vue"), ("Page.SVELTE", "svelte"),
-        ("main.mjs", "javascript"), ("main.cjs", "javascript"),
-        ("build.gradle.kts", "kotlin"), ("lib.hpp", "cpp"), ("lib.cxx", "cpp"), ("lib.hxx", "cpp"),
-        ("index.html", "html"), ("index.htm", "html"), ("schema.sql", "sql"), ("run.sh", "shell"),
-        ("app.json", "json"), ("app.yml", "yaml"), ("app.yaml", "yaml"), ("app.toml", "toml"),
-        ("app.properties", "properties"), ("build.gradle", "groovy"),
-    ])
+    @pytest.mark.parametrize(
+        ("path", "language"),
+        [
+            ("src/App.vue", "vue"),
+            ("Page.SVELTE", "svelte"),
+            ("main.mjs", "javascript"),
+            ("main.cjs", "javascript"),
+            ("build.gradle.kts", "kotlin"),
+            ("lib.hpp", "cpp"),
+            ("lib.cxx", "cpp"),
+            ("lib.hxx", "cpp"),
+            ("index.html", "html"),
+            ("index.htm", "html"),
+            ("schema.sql", "sql"),
+            ("run.sh", "shell"),
+            ("app.json", "json"),
+            ("app.yml", "yaml"),
+            ("app.yaml", "yaml"),
+            ("app.toml", "toml"),
+            ("app.properties", "properties"),
+            ("build.gradle", "groovy"),
+        ],
+    )
     def test_scannable_languages(self, path, language):
         assert is_text_file(path)
         assert get_language_from_path(path) == language
@@ -169,8 +186,8 @@ class TestIsTextFile:
 # should_exclude
 # ---------------------------------------------------------------------------
 
-class TestShouldExclude:
 
+class TestShouldExclude:
     def test_node_modules(self):
         assert should_exclude("src/node_modules/react/index.js") is True
 
@@ -201,8 +218,8 @@ class TestShouldExclude:
 # get_language_from_path
 # ---------------------------------------------------------------------------
 
-class TestGetLanguageFromPath:
 
+class TestGetLanguageFromPath:
     def test_python(self):
         assert get_language_from_path("main.py") == "python"
 
@@ -241,8 +258,8 @@ class TestGetLanguageFromPath:
 # TaskControlManager
 # ---------------------------------------------------------------------------
 
-class TestTaskControlManager:
 
+class TestTaskControlManager:
     def test_initial_state(self):
         mgr = TaskControlManager()
         assert mgr.is_cancelled("task-1") is False
@@ -281,8 +298,8 @@ class TestTaskControlManager:
 # github_api
 # ---------------------------------------------------------------------------
 
-class TestGithubApi:
 
+class TestGithubApi:
     async def test_success_with_token(self):
         mock_response = MagicMock()
         mock_response.status_code = 200
@@ -334,8 +351,8 @@ class TestGithubApi:
 # gitlab_api
 # ---------------------------------------------------------------------------
 
-class TestGitlabApi:
 
+class TestGitlabApi:
     async def test_success_with_token(self):
         mock_response = MagicMock()
         mock_response.status_code = 200
@@ -398,11 +415,12 @@ class TestGitlabApi:
 # gitea_api
 # ---------------------------------------------------------------------------
 
-class TestGiteaApi:
 
+class TestGiteaApi:
     @pytest.fixture(autouse=True)
     def trusted_gitea(self, monkeypatch):
         from app.utils.repo_utils import settings
+
         monkeypatch.setattr(settings, "GITEA_ORIGIN", "https://gitea.example.com")
 
     async def test_success_with_token(self):
@@ -467,8 +485,8 @@ class TestGiteaApi:
 # fetch_file_content
 # ---------------------------------------------------------------------------
 
-class TestFetchFileContent:
 
+class TestFetchFileContent:
     async def test_success(self):
         mock_response = MagicMock()
         mock_response.status_code = 200
@@ -520,7 +538,9 @@ class TestFetchFileContent:
         mock_client.__aexit__ = AsyncMock(return_value=False)
 
         with patch("app.services.scanner.httpx.AsyncClient", return_value=mock_client):
-            await fetch_file_content("https://example.com/file.py", headers={"Authorization": "Bearer x"})
+            await fetch_file_content(
+                "https://example.com/file.py", headers={"Authorization": "Bearer x"}
+            )
 
         call_kwargs = mock_client.get.call_args
         headers = call_kwargs.kwargs.get("headers") or call_kwargs[1].get("headers")

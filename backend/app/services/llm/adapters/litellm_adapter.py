@@ -13,24 +13,29 @@ import json
 import logging
 import re
 from dataclasses import asdict
+from typing import Any
 from urllib.parse import urlsplit
-from typing import Dict, Any, Optional
 
 import httpx
+
+from ..base_adapter import BaseLLMAdapter, _reject_redirect, model_http_client
+from ..prompt_cache import estimate_tokens, prompt_cache_manager
 from ..tokenizer import TokenEstimator
-from ..base_adapter import BaseLLMAdapter, model_http_client, _reject_redirect
 from ..types import (
+    DEFAULT_BASE_URLS,
+    FatalLLMError,
     LLMConfig,
+    LLMError,
+    LLMProvider,
     LLMRequest,
     LLMResponse,
     LLMUsage,
-    LLMProvider,
-    LLMError,
-    FatalLLMError,
-    DEFAULT_BASE_URLS,
-    is_allowlisted_endpoint, parse_custom_headers, sanitized_llm_detail, trusted_model_endpoint, validate_outbound_endpoint_ip,
+    is_allowlisted_endpoint,
+    parse_custom_headers,
+    sanitized_llm_detail,
+    trusted_model_endpoint,
+    validate_outbound_endpoint_ip,
 )
-from ..prompt_cache import prompt_cache_manager, estimate_tokens
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +56,9 @@ def _reasoning(message):
 
 
 def _usage(raw):
-    if raw is None or all(_field(raw, key) is None for key in ("prompt_tokens", "completion_tokens", "total_tokens")):
+    if raw is None or all(
+        _field(raw, key) is None for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+    ):
         return None
     prompt = _field(raw, "prompt_tokens") or 0
     completion = _field(raw, "completion_tokens") or 0
@@ -59,7 +66,8 @@ def _usage(raw):
     if cached is None:
         cached = _field(raw, "cache_read_input_tokens") or 0
     return LLMUsage(
-        prompt_tokens=prompt, completion_tokens=completion,
+        prompt_tokens=prompt,
+        completion_tokens=completion,
         total_tokens=_field(raw, "total_tokens") or prompt + completion,
         cached_tokens=cached,
         reasoning_tokens=_field(_field(raw, "completion_tokens_details"), "reasoning_tokens") or 0,
@@ -73,7 +81,8 @@ def _tool_call(raw):
     if arguments is not None and not isinstance(arguments, str):
         arguments = json.dumps(arguments, ensure_ascii=False)
     return {
-        "id": _field(raw, "id") or "", "type": _field(raw, "type") or "function",
+        "id": _field(raw, "id") or "",
+        "type": _field(raw, "type") or "function",
         "function": {"name": _field(function, "name") or "", "arguments": arguments or ""},
     }
 
@@ -81,7 +90,7 @@ def _tool_call(raw):
 class LiteLLMAdapter(BaseLLMAdapter):
     """
     LiteLLM 统一适配器
-    
+
     支持的提供商:
     - OpenAI (openai/gpt-4o-mini)
     - Claude (anthropic/claude-3-5-sonnet-20241022)
@@ -132,14 +141,16 @@ class LiteLLMAdapter(BaseLLMAdapter):
     def __init__(self, config: LLMConfig):
         super().__init__(config)
         self._api_base = self._get_api_base()
-        self._is_openrouter = (config.provider == LLMProvider.OPENROUTER
-                               or urlsplit(self._api_base or "").hostname == "openrouter.ai")
+        self._is_openrouter = (
+            config.provider == LLMProvider.OPENROUTER
+            or urlsplit(self._api_base or "").hostname == "openrouter.ai"
+        )
         self._litellm_model = self._get_litellm_model()
         self._provider_client = None
 
     def _get_litellm_model(self) -> str:
         """获取 LiteLLM 格式的模型名称
-        
+
         对于使用第三方 OpenAI 兼容 API（如 SiliconFlow）的情况：
         - 如果用户设置了自定义 base_url，且模型名包含 / (如 Qwen/Qwen3-8B)
         - 需要将其转换为 openai/Qwen/Qwen3-8B 格式
@@ -148,11 +159,23 @@ class LiteLLMAdapter(BaseLLMAdapter):
         provider = self.config.provider
         model = self.config.model
 
-        if (self._is_openrouter or provider in {
-            LLMProvider.OPENAI_COMPATIBLE, LLMProvider.SILICONFLOW, LLMProvider.TOGETHER,
-            LLMProvider.FIREWORKS, LLMProvider.GROQ, LLMProvider.AZURE,
-        } or (provider == LLMProvider.OPENAI and self._api_base
-              and self._api_base != DEFAULT_BASE_URLS[LLMProvider.OPENAI])):
+        if (
+            self._is_openrouter
+            or provider
+            in {
+                LLMProvider.OPENAI_COMPATIBLE,
+                LLMProvider.SILICONFLOW,
+                LLMProvider.TOGETHER,
+                LLMProvider.FIREWORKS,
+                LLMProvider.GROQ,
+                LLMProvider.AZURE,
+            }
+            or (
+                provider == LLMProvider.OPENAI
+                and self._api_base
+                and self._api_base != DEFAULT_BASE_URLS[LLMProvider.OPENAI]
+            )
+        ):
             # LiteLLM consumes the outer prefix. The relay needs the complete vendor/model slug.
             return f"openai/{model}"
         prefix = self.PROVIDER_PREFIX_MAP[provider]
@@ -178,8 +201,9 @@ class LiteLLMAdapter(BaseLLMAdapter):
             shared.event_hooks = shared.client.event_hooks
 
         if self._provider_client is None or self._client is None:
-            if (self._litellm_model.startswith("openai/")
-                    and not get_secret_bool("EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER")):
+            if self._litellm_model.startswith("openai/") and not get_secret_bool(
+                "EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER"
+            ):
                 self._provider_client = AsyncOpenAI(
                     api_key=self.config.api_key,
                     base_url=self._api_base or DEFAULT_BASE_URLS[LLMProvider.OPENAI],
@@ -198,14 +222,15 @@ class LiteLLMAdapter(BaseLLMAdapter):
                             return model_http_client(base_url, timeout)
 
                     handler_type = RelayHTTPHandler
-                handler = handler_type(timeout=self.config.timeout,
-                                       event_hooks={"response": [_reject_redirect]})
+                handler = handler_type(
+                    timeout=self.config.timeout, event_hooks={"response": [_reject_redirect]}
+                )
                 handler.client.follow_redirects = False
                 self._client = handler.client
                 self._provider_client = handler
         return self._provider_client
 
-    def _extract_api_response(self, error: Exception) -> Optional[str]:
+    def _extract_api_response(self, error: Exception) -> str | None:
         """Prefer the provider's message to the SDK's exception wrapper."""
         body = getattr(error, "body", None)
         response = getattr(error, "response", None)
@@ -220,10 +245,17 @@ class LiteLLMAdapter(BaseLLMAdapter):
             body = body.get("error", body)
         if isinstance(body, dict):
             body = body.get("message")
-        detail = body if isinstance(body, str) and body else getattr(error, "api_response", None) or str(error)
-        return sanitized_llm_detail(detail, self.config.api_key, *self.config.custom_headers.values()) or None
+        detail = (
+            body
+            if isinstance(body, str) and body
+            else getattr(error, "api_response", None) or str(error)
+        )
+        return (
+            sanitized_llm_detail(detail, self.config.api_key, *self.config.custom_headers.values())
+            or None
+        )
 
-    def _get_api_base(self) -> Optional[str]:
+    def _get_api_base(self) -> str | None:
         """获取 API 基础 URL"""
         # 优先使用用户配置的 base_url
         if self.config.base_url:
@@ -247,7 +279,7 @@ class LiteLLMAdapter(BaseLLMAdapter):
         except Exception as error:
             self.handle_error(error, f"LiteLLM ({self.config.provider.value}) API调用失败")
 
-    def _request_kwargs(self, request: LLMRequest) -> Dict[str, Any]:
+    def _request_kwargs(self, request: LLMRequest) -> dict[str, Any]:
         messages = [msg.to_dict() for msg in request.messages]
         if self._is_openrouter:
             for msg in messages:
@@ -260,15 +292,22 @@ class LiteLLMAdapter(BaseLLMAdapter):
 
         effort = request.reasoning_effort or self.config.reasoning_effort
         kwargs = {
-            "model": self._litellm_model, "messages": messages, "timeout": self.config.timeout,
-            "temperature": request.temperature if request.temperature is not None else self.config.temperature,
+            "model": self._litellm_model,
+            "messages": messages,
+            "timeout": self.config.timeout,
+            "temperature": request.temperature
+            if request.temperature is not None
+            else self.config.temperature,
             "max_tokens": self.config.output_token_limit(request.max_tokens, effort),
         }
         top_p = request.top_p if request.top_p is not None else self.config.top_p
         if top_p is not None and self.config.provider != LLMProvider.CLAUDE:
             kwargs["top_p"] = top_p
         if self.config.provider == LLMProvider.OPENAI:
-            kwargs.update(frequency_penalty=self.config.frequency_penalty, presence_penalty=self.config.presence_penalty)
+            kwargs.update(
+                frequency_penalty=self.config.frequency_penalty,
+                presence_penalty=self.config.presence_penalty,
+            )
         headers = {**self.config.custom_headers, **parse_custom_headers(request.custom_headers)}
         if headers:
             kwargs["extra_headers"] = headers
@@ -284,7 +323,10 @@ class LiteLLMAdapter(BaseLLMAdapter):
             if self._is_openrouter:
                 body = dict(request.extra_body or {})
                 reasoning = body.get("reasoning")
-                body["reasoning"] = {**(reasoning if isinstance(reasoning, dict) else {}), "effort": effort}
+                body["reasoning"] = {
+                    **(reasoning if isinstance(reasoning, dict) else {}),
+                    "effort": effort,
+                }
                 kwargs["extra_body"] = body
             else:
                 kwargs["reasoning_effort"] = effort
@@ -306,17 +348,26 @@ class LiteLLMAdapter(BaseLLMAdapter):
             if fatal is not None:
                 raise fatal from None
             if isinstance(e, litellm.exceptions.RateLimitError):
-                raise LLMError("API 调用频率超限，请稍后重试", self.config.provider, 429, api_response=api_response)
+                raise LLMError(
+                    "API 调用频率超限，请稍后重试",
+                    self.config.provider,
+                    429,
+                    api_response=api_response,
+                ) from None
             if isinstance(e, litellm.exceptions.APIConnectionError):
-                raise LLMError("无法连接到 API 服务", self.config.provider, api_response=api_response)
+                raise LLMError(
+                    "无法连接到 API 服务", self.config.provider, api_response=api_response
+                ) from None
             if isinstance(e, litellm.exceptions.APIError):
-                raise LLMError("API 错误", self.config.provider, e.status_code, api_response=api_response)
+                raise LLMError(
+                    "API 错误", self.config.provider, e.status_code, api_response=api_response
+                ) from None
             raise
 
         # 解析响应
         if not response:
             raise LLMError("API 返回空响应", self.config.provider)
-            
+
         choice = response.choices[0] if response.choices else None
         if not choice:
             raise LLMError("API响应格式异常: 缺少choices字段", self.config.provider)
@@ -326,13 +377,18 @@ class LiteLLMAdapter(BaseLLMAdapter):
         if usage and self.config.provider == LLMProvider.CLAUDE:
             prompt_cache_manager.update_stats(
                 cache_creation_input_tokens=_field(raw_usage, "cache_creation_input_tokens") or 0,
-                cache_read_input_tokens=usage.cached_tokens, total_input_tokens=usage.prompt_tokens,
+                cache_read_input_tokens=usage.cached_tokens,
+                total_input_tokens=usage.prompt_tokens,
             )
 
         return LLMResponse(
-            content=choice.message.content or "", model=response.model, usage=usage,
-            finish_reason=choice.finish_reason, reasoning_content=_reasoning(choice.message),
-            tool_calls=[_tool_call(call) for call in (_field(choice.message, "tool_calls") or [])] or None,
+            content=choice.message.content or "",
+            model=response.model,
+            usage=usage,
+            finish_reason=choice.finish_reason,
+            reasoning_content=_reasoning(choice.message),
+            tool_calls=[_tool_call(call) for call in (_field(choice.message, "tool_calls") or [])]
+            or None,
         )
 
     async def stream_complete(self, request: LLMRequest):
@@ -349,7 +405,9 @@ class LiteLLMAdapter(BaseLLMAdapter):
         kwargs["stream_options"] = {"include_usage": True}
 
         input_tokens_estimate = TokenEstimator.estimate_messages_tokens(
-            [m.to_dict() for m in request.messages], self.config.model, request.tools,
+            [m.to_dict() for m in request.messages],
+            self.config.model,
+            request.tools,
         )
         accumulated_content = ""
         accumulated_reasoning = ""
@@ -375,13 +433,21 @@ class LiteLLMAdapter(BaseLLMAdapter):
 
         try:
             first_timeout = self.config.llm_first_token_timeout
-            deadline = asyncio.get_running_loop().time() + first_timeout if first_timeout is not None else None
+            deadline = (
+                asyncio.get_running_loop().time() + first_timeout
+                if first_timeout is not None
+                else None
+            )
             async with asyncio.timeout_at(deadline):
                 client = self._request_client()
                 response = await litellm.acompletion(client=client, **kwargs)
                 # Deferred native streams otherwise switch to LiteLLM's shared HTTP client.
-                if (self._api_base and not is_allowlisted_endpoint(self._api_base)
-                        and getattr(response, "completion_stream", None) is None and getattr(response, "make_call", None)):
+                if (
+                    self._api_base
+                    and not is_allowlisted_endpoint(self._api_base)
+                    and getattr(response, "completion_stream", None) is None
+                    and getattr(response, "make_call", None)
+                ):
                     response.completion_stream = await response.make_call(client=client)
                     response._stream_iter = aiter(response.completion_stream)
             sdk_stream = getattr(response, "completion_stream", None)
@@ -407,10 +473,18 @@ class LiteLLMAdapter(BaseLLMAdapter):
                 content = _field(delta, "content")
                 if reasoning or content or _field(delta, "tool_calls"):
                     interval = self.config.llm_stream_timeout
-                    deadline = asyncio.get_running_loop().time() + interval if interval is not None else None
+                    deadline = (
+                        asyncio.get_running_loop().time() + interval
+                        if interval is not None
+                        else None
+                    )
                 if reasoning:
                     accumulated_reasoning += reasoning
-                    yield {"type": "reasoning", "content": reasoning, "accumulated": accumulated_reasoning}
+                    yield {
+                        "type": "reasoning",
+                        "content": reasoning,
+                        "accumulated": accumulated_reasoning,
+                    }
                 if content:
                     accumulated_content += content
                     yield {"type": "token", "content": content, "accumulated": accumulated_content}
@@ -435,17 +509,33 @@ class LiteLLMAdapter(BaseLLMAdapter):
                 reasoning_tokens = estimate_tokens(accumulated_reasoning, self.config.model)
                 output = estimate_tokens(accumulated_content, self.config.model) + reasoning_tokens
                 if tool_calls:
-                    output += estimate_tokens(json.dumps(tool_calls, ensure_ascii=False), self.config.model)
-                final_usage = LLMUsage(input_tokens_estimate, output, input_tokens_estimate + output,
-                                       reasoning_tokens=reasoning_tokens)
+                    output += estimate_tokens(
+                        json.dumps(tool_calls, ensure_ascii=False), self.config.model
+                    )
+                final_usage = LLMUsage(
+                    input_tokens_estimate,
+                    output,
+                    input_tokens_estimate + output,
+                    reasoning_tokens=reasoning_tokens,
+                )
             yield {
-                "type": "done", "content": accumulated_content, "reasoning_content": accumulated_reasoning,
-                "tool_calls": tool_calls, "usage": asdict(final_usage), "finish_reason": finish_reason or "complete",
+                "type": "done",
+                "content": accumulated_content,
+                "reasoning_content": accumulated_reasoning,
+                "tool_calls": tool_calls,
+                "usage": asdict(final_usage),
+                "finish_reason": finish_reason or "complete",
             }
 
         except TimeoutError:
-            yield {"type": "error", "error_type": "timeout", "error": "Model stream timed out",
-                   "user_message": "等待模型输出超时", "accumulated": accumulated_content, "usage": None}
+            yield {
+                "type": "error",
+                "error_type": "timeout",
+                "error": "Model stream timed out",
+                "user_message": "等待模型输出超时",
+                "accumulated": accumulated_content,
+                "usage": None,
+            }
 
         except Exception as e:
             detail = self._extract_api_response(e)
@@ -453,12 +543,19 @@ class LiteLLMAdapter(BaseLLMAdapter):
             status = getattr(e, "status_code", None)
             if fatal is not None:
                 status = fatal.status_code
-                error_type = {401: "authentication", 402: "quota_exceeded", 403: "permission_denied"}[status]
+                error_type = {
+                    401: "authentication",
+                    402: "quota_exceeded",
+                    403: "permission_denied",
+                }[status]
                 user_message = str(fatal)
             elif isinstance(e, litellm.exceptions.APIConnectionError):
                 error_type, user_message = "connection", "无法连接到 API 服务，请检查网络连接"
-            elif status == 429 or re.search(r"ratelimiterror|rate limit|\b429\b|resource_exhausted|quota exceeded|too many requests",
-                                            str(e), re.I):
+            elif status == 429 or re.search(
+                r"ratelimiterror|rate limit|\b429\b|resource_exhausted|quota exceeded|too many requests",
+                str(e),
+                re.I,
+            ):
                 error_type = "rate_limit"
                 retry_match = re.search(r"retry\s*(?:in|after)\s*(\d+(?:\.\d+)?)\s*s", str(e), re.I)
                 retry_seconds = float(retry_match[1]) if retry_match else 60
@@ -467,9 +564,11 @@ class LiteLLMAdapter(BaseLLMAdapter):
                 error_type = "unknown"
                 user_message = "LLM 调用发生错误，请重试"
             logger.error("Stream %s error: %s", error_type, detail)
-            output_tokens_estimate = estimate_tokens(
-                accumulated_content, self.config.model
-            ) if accumulated_content else 0
+            output_tokens_estimate = (
+                estimate_tokens(accumulated_content, self.config.model)
+                if accumulated_content
+                else 0
+            )
             yield {
                 "type": "error",
                 "error_type": error_type,
@@ -482,7 +581,9 @@ class LiteLLMAdapter(BaseLLMAdapter):
                     "prompt_tokens": input_tokens_estimate,
                     "completion_tokens": output_tokens_estimate,
                     "total_tokens": input_tokens_estimate + output_tokens_estimate,
-                } if accumulated_content else None,
+                }
+                if accumulated_content
+                else None,
             }
 
         finally:
@@ -501,7 +602,10 @@ class LiteLLMAdapter(BaseLLMAdapter):
 
     def _validate_request_config(self) -> bool:
         """Actual requests resolve and pin the destination in the HTTP request hook."""
-        if self.config.provider in {LLMProvider.OPENAI_COMPATIBLE, LLMProvider.AZURE} and not self._api_base:
+        if (
+            self.config.provider in {LLMProvider.OPENAI_COMPATIBLE, LLMProvider.AZURE}
+            and not self._api_base
+        ):
             raise LLMError("该提供商需要配置 Base URL", self.config.provider)
         if self._api_base:
             trusted_model_endpoint(self._api_base)
@@ -522,13 +626,12 @@ class LiteLLMAdapter(BaseLLMAdapter):
             )
 
         # check for placeholder keys
-        if (self.config.api_key.lower().startswith("sk-your-") or "***" in self.config.api_key
-                or self.config.api_key.lower() == "your-api-key-here"):
-             raise LLMError(
-                "无效的 API Key (使用了占位符)",
-                self.config.provider,
-                401
-            )
+        if (
+            self.config.api_key.lower().startswith("sk-your-")
+            or "***" in self.config.api_key
+            or self.config.api_key.lower() == "your-api-key-here"
+        ):
+            raise LLMError("无效的 API Key (使用了占位符)", self.config.provider, 401)
 
         if not self.config.model:
             raise LLMError(

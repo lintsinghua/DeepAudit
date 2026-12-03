@@ -329,7 +329,9 @@ def _vue_scripts(root: Node) -> Iterator[tuple[str, Range]]:
         for attr in tag.named_children:
             if g.text(g.child(attr, "attribute_name")).lower() == "lang":
                 value = g.text(g.child(attr, "attribute_value", "quoted_attribute_value"))
-                dialect = {"ts": "typescript", "tsx": "tsx"}.get(value.strip("\"'").lower(), dialect)
+                dialect = {"ts": "typescript", "tsx": "tsx"}.get(
+                    value.strip("\"'").lower(), dialect
+                )
                 break
         yield dialect, body.range
 
@@ -382,7 +384,10 @@ class SourceExtractor:
             record,
             walker.package,
             frameworks(
-                path, language, walker.imports, walker.symbols,
+                path,
+                language,
+                walker.imports,
+                walker.symbols,
                 is_mybatis_mapper=walker.mybatis_statements is not None,
             ),
             walker.symbols,

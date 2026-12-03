@@ -3,7 +3,6 @@ import json
 from pathlib import Path
 
 import pytest
-
 from app.services.audit_engine.blackboard import (
     ArtifactStore,
     AuditBlackboard,
@@ -309,26 +308,56 @@ async def test_digest_prioritizes_submitted_candidates_in_scope_and_omits_reject
     base = candidate()
     await board.add_finding(base.model_copy(update={"critic_verdict": "rejected_fp"}))
     assert "Submitted candidates" not in await board.render_prompt_digest()
-    await board.add_finding(base.model_copy(update={"finding_id": "a", "file_path": "other.py", "cwe_id": None}))
-    await board.add_finding(base.model_copy(update={"finding_id": "z", "file_path": "./app.py", "title": "x" * 100}))
+    await board.add_finding(
+        base.model_copy(update={"finding_id": "a", "file_path": "other.py", "cwe_id": None})
+    )
+    await board.add_finding(
+        base.model_copy(update={"finding_id": "z", "file_path": "./app.py", "title": "x" * 100})
+    )
     digest = await board.render_prompt_digest(relevant_files=["/workspace/app.py"])
     candidates = digest.split("Submitted candidates\n")[1].splitlines()
     assert [line.strip() for line in candidates] == [
-        f"z [high] CWE-89 ./app.py:22 {'x' * 90}", "a [high] SQL injection other.py:22 Department report query",
+        f"z [high] CWE-89 ./app.py:22 {'x' * 90}",
+        "a [high] SQL injection other.py:22 Department report query",
     ]
 
 
-@pytest.mark.parametrize("filename", ["docker-compose.prod.yml", ".env.production", "Dockerfile.dev", "Makefile", "service.PROPERTIES"])
-def test_hard_gate_accepts_descriptive_config_symbols_only_with_verbatim_located_evidence(tmp_path, filename):
+@pytest.mark.parametrize(
+    "filename",
+    [
+        "docker-compose.prod.yml",
+        ".env.production",
+        "Dockerfile.dev",
+        "Makefile",
+        "service.PROPERTIES",
+    ],
+)
+def test_hard_gate_accepts_descriptive_config_symbols_only_with_verbatim_located_evidence(
+    tmp_path, filename
+):
     (tmp_path / filename).write_text("first\nsetting=value\n")
-    step = EvidenceStep(step=1, role="source", file_path=filename, line_start=2, line_end=2,
-                        symbol="production configuration setting", code_snippet="setting=value", explanation="Setting.")
-    finding = candidate().model_copy(update={"file_path": filename, "line_start": 2, "line_end": 2, "evidence_chain": [step]})
+    step = EvidenceStep(
+        step=1,
+        role="source",
+        file_path=filename,
+        line_start=2,
+        line_end=2,
+        symbol="production configuration setting",
+        code_snippet="setting=value",
+        explanation="Setting.",
+    )
+    finding = candidate().model_copy(
+        update={"file_path": filename, "line_start": 2, "line_end": 2, "evidence_chain": [step]}
+    )
     gate = HardGateValidator(tmp_path)
     assert gate.validate(finding)[:2] == (True, [])
-    for change, error in [({"code_snippet": "setting = value"}, "snippet"), ({"code_snippet": "setting=val"}, "snippet"),
-                          ({"code_snippet": "first"}, "snippet"),
-                          ({"line_end": 3}, "line range"), ({"file_path": "absent.yml"}, "absent.yml")]:
+    for change, error in [
+        ({"code_snippet": "setting = value"}, "snippet"),
+        ({"code_snippet": "setting=val"}, "snippet"),
+        ({"code_snippet": "first"}, "snippet"),
+        ({"line_end": 3}, "line range"),
+        ({"file_path": "absent.yml"}, "absent.yml"),
+    ]:
         finding.evidence_chain = [step.model_copy(update=change)]
         passed, errors, _ = gate.validate(finding)
         assert not passed and any(error in message for message in errors)
@@ -337,13 +366,28 @@ def test_hard_gate_accepts_descriptive_config_symbols_only_with_verbatim_located
 def test_hard_gate_validates_exact_mybatis_sql_evidence(tmp_path):
     path = "UserMapper.xml"
     sql = "SELECT id FROM users ORDER BY ${sort}"
-    (tmp_path / path).write_text(f'<mapper namespace="demo.Users">\n<select id="list">\n{sql}\n</select>\n</mapper>')
-    step = EvidenceStep(step=1, role="sink", file_path=path, line_start=3, line_end=3,
-                        symbol="demo.Users.list", code_snippet=sql, explanation="Sort expression.")
-    finding = candidate().model_copy(update={"file_path": path, "line_start": 3, "line_end": 3, "evidence_chain": [step]})
+    (tmp_path / path).write_text(
+        f'<mapper namespace="demo.Users">\n<select id="list">\n{sql}\n</select>\n</mapper>'
+    )
+    step = EvidenceStep(
+        step=1,
+        role="sink",
+        file_path=path,
+        line_start=3,
+        line_end=3,
+        symbol="demo.Users.list",
+        code_snippet=sql,
+        explanation="Sort expression.",
+    )
+    finding = candidate().model_copy(
+        update={"file_path": path, "line_start": 3, "line_end": 3, "evidence_chain": [step]}
+    )
     gate = HardGateValidator(tmp_path)
     assert gate.validate(finding)[:2] == (True, [])
-    for change in ({"code_snippet": sql.replace("${sort}", "#{sort}")}, {"line_start": 2, "line_end": 2}):
+    for change in (
+        {"code_snippet": sql.replace("${sort}", "#{sort}")},
+        {"line_start": 2, "line_end": 2},
+    ):
         finding.evidence_chain = [step.model_copy(update=change)]
         assert not gate.validate(finding)[0]
 
@@ -433,7 +477,9 @@ def test_hard_gate_rejects_escape_and_symlink_to_external_file(tmp_path):
 
 def test_hard_gate_accepts_three_line_drift_and_trimmed_comments(tmp_path):
     path = tmp_path / "a.py"
-    path.write_text("def qualified():\n    pass\n\n\n\n    x = f(1)  # first\n    y = g(x)  # second\n")
+    path.write_text(
+        "def qualified():\n    pass\n\n\n\n    x = f(1)  # first\n    y = g(x)  # second\n"
+    )
     step = EvidenceStep(
         step=1,
         role="source",
@@ -488,10 +534,7 @@ def test_hard_gate_distinguishes_operators_comments_and_string_contents(
 
 
 def test_hard_gate_accepts_inline_php_snippets_with_string_literals(tmp_path):
-    php_code = (
-        "<?php\n"
-        "$profile = $controller->loadProfile($_COOKIE['user_profile'] ?? '');\n"
-    )
+    php_code = "<?php\n$profile = $controller->loadProfile($_COOKIE['user_profile'] ?? '');\n"
     (tmp_path / "index.php").write_text(php_code)
     step = EvidenceStep(
         step=1,
@@ -514,13 +557,16 @@ def test_hard_gate_accepts_inline_php_snippets_with_string_literals(tmp_path):
     assert passed, errors
 
 
-@pytest.mark.parametrize(("line", "symbol", "snippet", "valid"), [
-    (2, None, 'v-html="caption"', True),
-    (6, "display", 'return format("label", value);', True),
-    (6, "unrelated", 'return format("label", value);', False),
-    (6, "display", 'return format("other", value);', False),
-    (8, None, "discard(value)", False),
-])
+@pytest.mark.parametrize(
+    ("line", "symbol", "snippet", "valid"),
+    [
+        (2, None, 'v-html="caption"', True),
+        (6, "display", 'return format("label", value);', True),
+        (6, "unrelated", 'return format("label", value);', False),
+        (6, "display", 'return format("other", value);', False),
+        (8, None, "discard(value)", False),
+    ],
+)
 def test_hard_gate_vue_template_and_script_evidence(tmp_path, line, symbol, snippet, valid):
     path = "Panel.VUE"
     (tmp_path / path).write_text("""<template>
@@ -533,10 +579,23 @@ function display(value: string) {
 const note = "discard(value)";
 </script>
 """)
-    step = EvidenceStep(step=1, role="sink", file_path=path, line_start=line, line_end=line,
-                        symbol=symbol, code_snippet=snippet, explanation="Cited component line.")
-    finding = candidate().model_copy(update={
-        "file_path": path, "line_start": line, "line_end": line, "evidence_chain": [step],
-    })
+    step = EvidenceStep(
+        step=1,
+        role="sink",
+        file_path=path,
+        line_start=line,
+        line_end=line,
+        symbol=symbol,
+        code_snippet=snippet,
+        explanation="Cited component line.",
+    )
+    finding = candidate().model_copy(
+        update={
+            "file_path": path,
+            "line_start": line,
+            "line_end": line,
+            "evidence_chain": [step],
+        }
+    )
     passed, errors, _ = HardGateValidator(tmp_path).validate(finding)
     assert passed is valid, errors

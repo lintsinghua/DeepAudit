@@ -1,42 +1,69 @@
-from typing import Annotated, Any, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, UploadFile, File, Query, Response
-from fastapi.responses import FileResponse
+import asyncio
+import json
+import os
+import shutil
+import uuid
+import zipfile
+from datetime import UTC, datetime
+from typing import Annotated, Any
+
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    HTTPException,
+    Query,
+    Response,
+    UploadFile,
+)
+from pydantic import BaseModel
 from sqlalchemy import func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
-from pydantic import BaseModel
-from datetime import datetime, timezone
-import asyncio
-import shutil
-import os
-import uuid
-import json
 
-from app.core.config import settings
-from app.core.encryption import SENSITIVE_LLM_FIELDS, SENSITIVE_OTHER_FIELDS, decrypt_config, decrypt_sensitive_data
 from app.api import deps
-from app.db.session import get_db, AsyncSessionLocal
+from app.core.config import settings
+from app.core.encryption import (
+    SENSITIVE_LLM_FIELDS,
+    SENSITIVE_OTHER_FIELDS,
+    decrypt_config,
+    decrypt_sensitive_data,
+)
+from app.db.session import AsyncSessionLocal, get_db
+from app.models.agent_task import AgentFinding, AgentTask, AgentTaskStatus
+from app.models.audit import AuditIssue, AuditTask
 from app.models.project import Project
 from app.models.user import User
-from app.models.audit import AuditTask, AuditIssue
-from app.models.agent_task import AgentTask, AgentTaskStatus, AgentFinding
 from app.models.user_config import UserConfig
-import zipfile
 from app.services.archive import MAX_ARCHIVE_BYTES
 from app.services.git_ssh_service import GitSSHOperations
+from app.services.scanner import (
+    get_bitbucket_branches,
+    get_bitbucket_files,
+    get_gitblit_branches,
+    get_gitblit_files,
+    get_gitea_branches,
+    get_gitea_files,
+    get_github_branches,
+    get_github_files,
+    get_gitlab_branches,
+    get_gitlab_files,
+    is_text_file,
+    scan_repo_task,
+    should_exclude,
+)
+from app.services.zip_storage import (
+    delete_project_zip,
+    get_project_zip_meta,
+    is_valid_project_id,
+    open_project_zip,
+    save_project_zip,
+)
 from app.utils.async_utils import prepare_in_thread
 from app.utils.git_transport import validate_git_url
 from app.utils.repo_utils import repository_token
-from app.services.scanner import (
-    get_bitbucket_branches, get_bitbucket_files, get_gitblit_branches, get_gitblit_files,
-    get_gitea_branches, get_gitea_files, get_github_branches, get_github_files,
-    get_gitlab_branches, get_gitlab_files, is_text_file, scan_repo_task, should_exclude,
-)
-from app.services.zip_storage import (
-    save_project_zip, open_project_zip, get_project_zip_meta,
-    delete_project_zip, is_valid_project_id
-)
 
 router = APIRouter()
 
@@ -45,52 +72,57 @@ async def _require_git_url(url: str | None, repo_type: str | None) -> None:
     if not await asyncio.to_thread(validate_git_url, url, repo_type):
         raise HTTPException(status_code=400, detail="无效或未获授权的仓库 URL")
 
+
 # Schemas
 class ProjectCreate(BaseModel):
     name: str
-    source_type: Optional[str] = "repository"  # 'repository' 或 'zip'
-    repository_url: Optional[str] = None
-    repository_type: Optional[str] = "other"  # github, gitlab, other
-    description: Optional[str] = None
-    default_branch: Optional[str] = "main"
-    programming_languages: Optional[List[str]] = None
+    source_type: str | None = "repository"  # 'repository' 或 'zip'
+    repository_url: str | None = None
+    repository_type: str | None = "other"  # github, gitlab, other
+    description: str | None = None
+    default_branch: str | None = "main"
+    programming_languages: list[str] | None = None
+
 
 class ProjectUpdate(BaseModel):
-    name: Optional[str] = None
-    source_type: Optional[str] = None
-    repository_url: Optional[str] = None
-    repository_type: Optional[str] = None
-    description: Optional[str] = None
-    default_branch: Optional[str] = None
-    programming_languages: Optional[List[str]] = None
+    name: str | None = None
+    source_type: str | None = None
+    repository_url: str | None = None
+    repository_type: str | None = None
+    description: str | None = None
+    default_branch: str | None = None
+    programming_languages: list[str] | None = None
+
 
 class OwnerSchema(BaseModel):
     id: str
-    email: Optional[str] = None
-    full_name: Optional[str] = None
-    avatar_url: Optional[str] = None
-    role: Optional[str] = None
+    email: str | None = None
+    full_name: str | None = None
+    avatar_url: str | None = None
+    role: str | None = None
 
     class Config:
         from_attributes = True
+
 
 class ProjectResponse(BaseModel):
     id: str
     name: str
-    description: Optional[str] = None
-    source_type: Optional[str] = "repository"  # 'repository' 或 'zip'
-    repository_url: Optional[str] = None
-    repository_type: Optional[str] = None  # github, gitlab, other
-    default_branch: Optional[str] = None
-    programming_languages: Optional[str] = None
+    description: str | None = None
+    source_type: str | None = "repository"  # 'repository' 或 'zip'
+    repository_url: str | None = None
+    repository_type: str | None = None  # github, gitlab, other
+    default_branch: str | None = None
+    programming_languages: str | None = None
     owner_id: str
     is_active: bool
     created_at: datetime
-    updated_at: Optional[datetime] = None
-    owner: Optional[OwnerSchema] = None
+    updated_at: datetime | None = None
+    owner: OwnerSchema | None = None
 
     class Config:
         from_attributes = True
+
 
 class StatsResponse(BaseModel):
     total_projects: int
@@ -100,6 +132,7 @@ class StatsResponse(BaseModel):
     total_issues: int
     resolved_issues: int
     avg_quality_score: float = 0.0
+
 
 @router.post("/", response_model=ProjectResponse)
 async def create_project(
@@ -112,35 +145,39 @@ async def create_project(
     Create new project.
     """
     import json
+
     # 根据 source_type 设置默认值
     source_type = project_in.source_type or "repository"
     if source_type == "repository" and project_in.repository_url is not None:
         await _require_git_url(project_in.repository_url, project_in.repository_type)
-    
+
     project = Project(
         name=project_in.name,
         source_type=source_type,
         repository_url=project_in.repository_url if source_type == "repository" else None,
-        repository_type=project_in.repository_type or "other" if source_type == "repository" else "other",
+        repository_type=project_in.repository_type or "other"
+        if source_type == "repository"
+        else "other",
         description=project_in.description,
         default_branch=project_in.default_branch or "main",
         programming_languages=json.dumps(project_in.programming_languages or []),
-        owner_id=current_user.id
+        owner_id=current_user.id,
     )
     db.add(project)
     await db.commit()
     await db.refresh(project)
     return project
 
-@router.get("/", response_model=List[ProjectResponse])
+
+@router.get("/", response_model=list[ProjectResponse])
 async def read_projects(
     db: AsyncSession = Depends(get_db),
     skip: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     include_deleted: bool = False,
     current_user: User = Depends(deps.get_current_user),
-    search: Annotated[Optional[str], Query()] = None,
-    source_type: Annotated[Optional[str], Query()] = None,
+    search: Annotated[str | None, Query()] = None,
+    source_type: Annotated[str | None, Query()] = None,
     response: Response = None,
 ) -> Any:
     """
@@ -155,24 +192,31 @@ async def read_projects(
     if term:
         escaped = term.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_")
         pattern = f"%{escaped}%"
-        filters.append(or_(
-            Project.name.ilike(pattern, escape="\\"),
-            Project.description.ilike(pattern, escape="\\"),
-            Project.repository_url.ilike(pattern, escape="\\"),
-        ))
+        filters.append(
+            or_(
+                Project.name.ilike(pattern, escape="\\"),
+                Project.description.ilike(pattern, escape="\\"),
+                Project.repository_url.ilike(pattern, escape="\\"),
+            )
+        )
 
     if response is not None:
         total = await db.scalar(select(func.count(Project.id)).where(*filters))
         response.headers["X-Total-Count"] = str(total)
 
     query = (
-        select(Project).options(selectinload(Project.owner)).where(*filters)
-        .order_by(Project.created_at.desc(), Project.id.desc()).offset(skip).limit(limit)
+        select(Project)
+        .options(selectinload(Project.owner))
+        .where(*filters)
+        .order_by(Project.created_at.desc(), Project.id.desc())
+        .offset(skip)
+        .limit(limit)
     )
     result = await db.execute(query)
     return result.scalars().all()
 
-@router.get("/deleted", response_model=List[ProjectResponse])
+
+@router.get("/deleted", response_model=list[ProjectResponse])
 async def read_deleted_projects(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
@@ -184,10 +228,11 @@ async def read_deleted_projects(
         select(Project)
         .options(selectinload(Project.owner))
         .where(Project.owner_id == current_user.id)
-        .where(Project.is_active == False)
+        .where(Project.is_active.is_(False))
         .order_by(Project.updated_at.desc())
     )
     return result.scalars().all()
+
 
 @router.get("/stats", response_model=StatsResponse)
 async def get_stats(
@@ -198,55 +243,64 @@ async def get_stats(
     Get statistics for current user.
     """
     # 只统计当前用户的项目
-    projects_result = await db.execute(
-        select(Project).where(Project.owner_id == current_user.id)
-    )
+    projects_result = await db.execute(select(Project).where(Project.owner_id == current_user.id))
     projects = projects_result.scalars().all()
     project_ids = [p.id for p in projects]
 
     # 统计旧的 AuditTask
     tasks_result = await db.execute(
-        select(AuditTask).where(AuditTask.project_id.in_(project_ids)) if project_ids else select(AuditTask).where(False)
+        select(AuditTask).where(AuditTask.project_id.in_(project_ids))
+        if project_ids
+        else select(AuditTask).where(False)
     )
     tasks = tasks_result.scalars().all()
     task_ids = [t.id for t in tasks]
 
     # 统计旧的 AuditIssue
     issues_result = await db.execute(
-        select(AuditIssue).where(AuditIssue.task_id.in_(task_ids)) if task_ids else select(AuditIssue).where(False)
+        select(AuditIssue).where(AuditIssue.task_id.in_(task_ids))
+        if task_ids
+        else select(AuditIssue).where(False)
     )
     issues = issues_result.scalars().all()
 
     # 🔥 同时统计新的 AgentTask
     agent_tasks_result = await db.execute(
-        select(AgentTask).where(AgentTask.project_id.in_(project_ids)) if project_ids else select(AgentTask).where(False)
+        select(AgentTask).where(AgentTask.project_id.in_(project_ids))
+        if project_ids
+        else select(AgentTask).where(False)
     )
     agent_tasks = agent_tasks_result.scalars().all()
     agent_task_ids = [t.id for t in agent_tasks]
 
     # 🔥 统计 AgentFinding
     agent_findings_result = await db.execute(
-        select(AgentFinding).where(AgentFinding.task_id.in_(agent_task_ids)) if agent_task_ids else select(AgentFinding).where(False)
+        select(AgentFinding).where(AgentFinding.task_id.in_(agent_task_ids))
+        if agent_task_ids
+        else select(AgentFinding).where(False)
     )
     agent_findings = agent_findings_result.scalars().all()
 
     # 合并统计（旧任务 + 新 Agent 任务）
     total_tasks = len(tasks) + len(agent_tasks)
-    completed_tasks = (
-        len([t for t in tasks if t.status == "completed"]) +
-        len([t for t in agent_tasks if t.status == AgentTaskStatus.COMPLETED])
+    completed_tasks = len([t for t in tasks if t.status == "completed"]) + len(
+        [t for t in agent_tasks if t.status == AgentTaskStatus.COMPLETED]
     )
     total_issues = len(issues) + len(agent_findings)
-    resolved_issues = (
-        len([i for i in issues if i.status == "resolved"]) +
-        len([f for f in agent_findings if f.status in ("fixed", "wont_fix", "false_positive")])
+    resolved_issues = len([i for i in issues if i.status == "resolved"]) + len(
+        [f for f in agent_findings if f.status in ("fixed", "wont_fix", "false_positive")]
     )
 
     # 计算平均质量分（只统计已完成且有质量分的任务）
-    quality_scores = (
-        [t.quality_score for t in tasks if t.status == "completed" and t.quality_score and t.quality_score > 0] +
-        [t.quality_score for t in agent_tasks if t.status == AgentTaskStatus.COMPLETED and t.quality_score and t.quality_score > 0]
-    )
+    quality_scores = [
+        t.quality_score
+        for t in tasks
+        if t.status == "completed" and t.quality_score and t.quality_score > 0
+    ] + [
+        t.quality_score
+        for t in agent_tasks
+        if t.status == AgentTaskStatus.COMPLETED and t.quality_score and t.quality_score > 0
+    ]
     avg_quality_score = sum(quality_scores) / len(quality_scores) if quality_scores else 0.0
 
     return {
@@ -259,6 +313,7 @@ async def get_stats(
         "avg_quality_score": avg_quality_score,
     }
 
+
 @router.get("/{id}", response_model=ProjectResponse)
 async def read_project(
     id: str,
@@ -269,19 +324,18 @@ async def read_project(
     Get project by ID.
     """
     result = await db.execute(
-        select(Project)
-        .options(selectinload(Project.owner))
-        .where(Project.id == id)
+        select(Project).options(selectinload(Project.owner)).where(Project.id == id)
     )
     project = result.scalars().first()
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在")
-    
+
     # 检查权限：只有项目所有者可以查看
     if project.owner_id != current_user.id:
         raise HTTPException(status_code=403, detail="无权查看此项目")
-    
+
     return project
+
 
 @router.put("/{id}", response_model=ProjectResponse)
 async def update_project(
@@ -295,15 +349,16 @@ async def update_project(
     Update project.
     """
     import json
+
     result = await db.execute(select(Project).where(Project.id == id))
     project = result.scalars().first()
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在")
-    
+
     # 检查权限：只有项目所有者可以更新
     if project.owner_id != current_user.id:
         raise HTTPException(status_code=403, detail="无权更新此项目")
-    
+
     update_data = project_in.model_dump(exclude_unset=True)
     if {"source_type", "repository_type", "repository_url"} & update_data.keys():
         url = update_data.get("repository_url", project.repository_url)
@@ -314,14 +369,15 @@ async def update_project(
             await _require_git_url(url, update_data.get("repository_type", project.repository_type))
     if "programming_languages" in update_data and update_data["programming_languages"] is not None:
         update_data["programming_languages"] = json.dumps(update_data["programming_languages"])
-    
+
     for field, value in update_data.items():
         setattr(project, field, value)
-    
-    project.updated_at = datetime.now(timezone.utc)
+
+    project.updated_at = datetime.now(UTC)
     await db.commit()
     await db.refresh(project)
     return project
+
 
 @router.delete("/{id}")
 async def delete_project(
@@ -336,15 +392,16 @@ async def delete_project(
     project = result.scalars().first()
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在")
-    
+
     # 检查权限：只有项目所有者可以删除
     if project.owner_id != current_user.id:
         raise HTTPException(status_code=403, detail="无权删除此项目")
-    
+
     project.is_active = False
-    project.updated_at = datetime.now(timezone.utc)
+    project.updated_at = datetime.now(UTC)
     await db.commit()
     return {"message": "项目已删除"}
+
 
 @router.post("/{id}/restore")
 async def restore_project(
@@ -359,15 +416,16 @@ async def restore_project(
     project = result.scalars().first()
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在")
-    
+
     # 检查权限：只有项目所有者可以恢复
     if project.owner_id != current_user.id:
         raise HTTPException(status_code=403, detail="无权恢复此项目")
-    
+
     project.is_active = True
-    project.updated_at = datetime.now(timezone.utc)
+    project.updated_at = datetime.now(UTC)
     await db.commit()
     return {"message": "项目已恢复"}
+
 
 @router.delete("/{id}/permanent")
 async def permanently_delete_project(
@@ -382,11 +440,11 @@ async def permanently_delete_project(
     project = result.scalars().first()
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在")
-    
+
     # 检查权限：只有项目所有者可以永久删除
     if project.owner_id != current_user.id:
         raise HTTPException(status_code=403, detail="无权永久删除此项目")
-    
+
     # 如果是ZIP类型项目，删除关联的ZIP文件和元数据
     if project.source_type == "zip":
         try:
@@ -394,7 +452,7 @@ async def permanently_delete_project(
             print(f"[Project] 已删除项目 {id} 的ZIP文件")
         except Exception as e:
             print(f"[Warning] 删除ZIP文件失败: {e}")
-    
+
     await db.delete(project)
     await db.commit()
     return {"message": "项目已永久删除"}
@@ -403,8 +461,8 @@ async def permanently_delete_project(
 @router.get("/{id}/files")
 async def get_project_files(
     id: str,
-    branch: Optional[str] = None,
-    exclude_patterns: Optional[str] = None,
+    branch: str | None = None,
+    exclude_patterns: str | None = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
 ) -> Any:
@@ -417,11 +475,11 @@ async def get_project_files(
     project = await db.get(Project, id)
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在")
-    
+
     # Check permissions
     if project.owner_id != current_user.id:
         raise HTTPException(status_code=403, detail="无权查看此项目")
-    
+
     # 解析排除模式
     parsed_exclude_patterns = []
     if exclude_patterns:
@@ -429,9 +487,9 @@ async def get_project_files(
             parsed_exclude_patterns = json.loads(exclude_patterns)
         except json.JSONDecodeError:
             pass
-    
+
     files = []
-    
+
     if project.source_type == "zip":
         # Handle ZIP project
         try:
@@ -439,14 +497,18 @@ async def get_project_files(
                 with zipfile.ZipFile(archive) as zip_ref:
                     for file_info in zip_ref.infolist():
                         name = file_info.filename
-                        if not file_info.is_dir() and not should_exclude(name, parsed_exclude_patterns) and is_text_file(name):
+                        if (
+                            not file_info.is_dir()
+                            and not should_exclude(name, parsed_exclude_patterns)
+                            and is_text_file(name)
+                        ):
                             files.append({"path": name, "size": file_info.file_size})
         except FileNotFoundError:
             return []
         except Exception as e:
             print(f"Error reading zip file: {e}")
-            raise HTTPException(status_code=500, detail="无法读取项目文件")
-            
+            raise HTTPException(status_code=500, detail="无法读取项目文件") from None
+
     elif project.source_type == "repository":
         # Handle Repository project
         if not project.repository_url:
@@ -456,9 +518,7 @@ async def get_project_files(
         # Get tokens from user config
         from sqlalchemy.future import select
 
-        result = await db.execute(
-            select(UserConfig).where(UserConfig.user_id == current_user.id)
-        )
+        result = await db.execute(select(UserConfig).where(UserConfig.user_id == current_user.id))
         config = result.scalar_one_or_none()
 
         other_config = {}
@@ -480,7 +540,7 @@ async def get_project_files(
                 if not ssh_private_key:
                     raise HTTPException(
                         status_code=400,
-                        detail="仓库使用SSH URL，但未配置SSH密钥。请先在设置中生成SSH密钥。"
+                        detail="仓库使用SSH URL，但未配置SSH密钥。请先在设置中生成SSH密钥。",
                     )
 
                 print(f"🔐 使用SSH方式获取文件列表: {project.repository_url}")
@@ -492,49 +552,70 @@ async def get_project_files(
                     parsed_exclude_patterns,
                     max_file_size=settings.MAX_FILE_SIZE_BYTES if repo_type == "gitblit" else None,
                 )
-                files = [{"path": f["path"], "size": f["size"] if repo_type == "gitblit" else len(f["content"])}
-                         for f in files_with_content]
+                files = [
+                    {
+                        "path": f["path"],
+                        "size": f["size"] if repo_type == "gitblit" else len(f["content"]),
+                    }
+                    for f in files_with_content
+                ]
             else:
                 # 使用API方式获取文件列表
-                token = repository_token(repo_type, other_config, is_superuser=current_user.is_superuser)
+                token = repository_token(
+                    repo_type, other_config, is_superuser=current_user.is_superuser
+                )
 
                 if repo_type == "github":
                     # 传入用户自定义排除模式
-                    repo_files = await get_github_files(project.repository_url, target_branch, token, parsed_exclude_patterns)
+                    repo_files = await get_github_files(
+                        project.repository_url, target_branch, token, parsed_exclude_patterns
+                    )
                 elif repo_type == "gitlab":
                     # 传入用户自定义排除模式
-                    repo_files = await get_gitlab_files(project.repository_url, target_branch, token, parsed_exclude_patterns)
+                    repo_files = await get_gitlab_files(
+                        project.repository_url, target_branch, token, parsed_exclude_patterns
+                    )
                 elif repo_type == "gitea":
-                    repo_files = await get_gitea_files(project.repository_url, target_branch, token, parsed_exclude_patterns)
+                    repo_files = await get_gitea_files(
+                        project.repository_url, target_branch, token, parsed_exclude_patterns
+                    )
                 elif repo_type == "bitbucket":
-                    repo_files = await get_bitbucket_files(project.repository_url, target_branch, token, parsed_exclude_patterns)
+                    repo_files = await get_bitbucket_files(
+                        project.repository_url, target_branch, token, parsed_exclude_patterns
+                    )
                 elif repo_type == "gitblit":
-                    repo_files = await get_gitblit_files(project.repository_url, target_branch, token, parsed_exclude_patterns)
+                    repo_files = await get_gitblit_files(
+                        project.repository_url, target_branch, token, parsed_exclude_patterns
+                    )
                 else:
                     raise HTTPException(status_code=400, detail="不支持的仓库类型")
-                files = [{"path": f["path"], "size": f["size"] if repo_type == "gitblit" else 0} for f in repo_files]
+                files = [
+                    {"path": f["path"], "size": f["size"] if repo_type == "gitblit" else 0}
+                    for f in repo_files
+                ]
         except HTTPException:
             raise
         except Exception as e:
-             print(f"Error fetching repo files: {e}")
-             raise HTTPException(status_code=500, detail=f"无法获取仓库文件: {str(e)}")
+            print(f"Error fetching repo files: {e}")
+            raise HTTPException(status_code=500, detail=f"无法获取仓库文件: {str(e)}") from e
 
     return files
 
+
 class ScanRequest(BaseModel):
-    file_paths: Optional[List[str]] = None
+    file_paths: list[str] | None = None
     full_scan: bool = True
-    exclude_patterns: Optional[List[str]] = None
-    branch_name: Optional[str] = None
-    rule_set_id: Optional[str] = None
-    prompt_template_id: Optional[str] = None
+    exclude_patterns: list[str] | None = None
+    branch_name: str | None = None
+    rule_set_id: str | None = None
+    prompt_template_id: str | None = None
 
 
 @router.post("/{id}/scan")
 async def scan_project(
     id: str,
     background_tasks: BackgroundTasks,
-    scan_request: Optional[ScanRequest] = None,
+    scan_request: ScanRequest | None = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
 ) -> Any:
@@ -562,16 +643,14 @@ async def scan_project(
         status="pending",
         branch_name=branch_name or project.default_branch or "main",
         exclude_patterns=json.dumps(exclude_patterns or []),
-        scan_config=json.dumps(scan_request.dict()) if scan_request else "{}"
+        scan_config=json.dumps(scan_request.dict()) if scan_request else "{}",
     )
     db.add(task)
     await db.commit()
     await db.refresh(task)
 
     # 获取用户配置（包含解密敏感字段）
-    result = await db.execute(
-        select(UserConfig).where(UserConfig.user_id == current_user.id)
-    )
+    result = await db.execute(select(UserConfig).where(UserConfig.user_id == current_user.id))
     config = result.scalar_one_or_none()
     user_config = {}
     if config:
@@ -581,17 +660,17 @@ async def scan_project(
         llm_config = decrypt_config(llm_config, SENSITIVE_LLM_FIELDS)
         other_config = decrypt_config(other_config, SENSITIVE_OTHER_FIELDS)
         user_config = {
-            'llmConfig': llm_config,
-            'otherConfig': other_config,
+            "llmConfig": llm_config,
+            "otherConfig": other_config,
         }
 
     # 将扫描配置注入到 user_config 中，以便 scan_repo_task 使用
     if scan_request:
-        user_config['scan_config'] = {
-            'file_paths': scan_request.file_paths or [],
-            'exclude_patterns': scan_request.exclude_patterns or [],
-            'rule_set_id': scan_request.rule_set_id,
-            'prompt_template_id': scan_request.prompt_template_id,
+        user_config["scan_config"] = {
+            "file_paths": scan_request.file_paths or [],
+            "exclude_patterns": scan_request.exclude_patterns or [],
+            "rule_set_id": scan_request.rule_set_id,
+            "prompt_template_id": scan_request.prompt_template_id,
         }
     # Trigger Background Task
     background_tasks.add_task(scan_repo_task, task.id, AsyncSessionLocal, user_config)
@@ -601,11 +680,12 @@ async def scan_project(
 
 # ============ ZIP文件管理端点 ============
 
+
 class ZipFileMetaResponse(BaseModel):
     has_file: bool
-    original_filename: Optional[str] = None
-    file_size: Optional[int] = None
-    uploaded_at: Optional[str] = None
+    original_filename: str | None = None
+    file_size: int | None = None
+    uploaded_at: str | None = None
 
 
 @router.get("/{id}/zip", response_model=ZipFileMetaResponse)
@@ -620,10 +700,10 @@ async def get_project_zip_info(
     project = await db.get(Project, id)
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在")
-    
+
     if project.owner_id != current_user.id and not current_user.is_superuser:
         raise HTTPException(status_code=403, detail="无权查看此项目")
-    
+
     # 获取元数据
     meta = await get_project_zip_meta(id, owner_id=project.owner_id)
     if meta:
@@ -631,9 +711,9 @@ async def get_project_zip_info(
             "has_file": True,
             "original_filename": meta.get("original_filename"),
             "file_size": meta.get("file_size"),
-            "uploaded_at": meta.get("uploaded_at")
+            "uploaded_at": meta.get("uploaded_at"),
         }
-    
+
     return {"has_file": False}
 
 
@@ -652,40 +732,40 @@ async def upload_project_zip(
     project = await db.get(Project, id, with_for_update=True)
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在")
-    
+
     # 检查权限
     if project.owner_id != current_user.id:
         raise HTTPException(status_code=403, detail="无权操作此项目")
-    
+
     # 检查项目类型
     if project.source_type != "zip":
         raise HTTPException(status_code=400, detail="仅ZIP类型项目可以上传ZIP文件")
-    
+
     # 验证文件类型
-    if not file.filename.lower().endswith('.zip'):
+    if not file.filename.lower().endswith(".zip"):
         raise HTTPException(status_code=400, detail="请上传ZIP格式文件")
-    
+
     # 保存到临时文件
     temp_file_id = str(uuid.uuid4())
     temp_file_path = f"/tmp/{temp_file_id}.zip"
-    
+
     try:
         with open(temp_file_path, "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
-        
+
         # 检查文件大小
         file_size = os.path.getsize(temp_file_path)
         if file_size > MAX_ARCHIVE_BYTES:
             raise HTTPException(status_code=400, detail="文件大小不能超过500MB")
-        
+
         # 保存到持久化存储
         meta = await save_project_zip(id, temp_file_path, file.filename, owner_id=project.owner_id)
-        
+
         return {
             "message": "ZIP文件上传成功",
             "original_filename": meta["original_filename"],
             "file_size": meta["file_size"],
-            "uploaded_at": meta["uploaded_at"]
+            "uploaded_at": meta["uploaded_at"],
         }
     finally:
         # 清理临时文件
@@ -705,13 +785,13 @@ async def delete_project_zip_file(
     project = await db.get(Project, id)
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在")
-    
+
     # 检查权限
     if project.owner_id != current_user.id:
         raise HTTPException(status_code=403, detail="无权操作此项目")
-    
+
     deleted = await delete_project_zip(id)
-    
+
     if deleted:
         return {"message": "ZIP文件已删除"}
     else:
@@ -719,6 +799,7 @@ async def delete_project_zip_file(
 
 
 # ============ 分支管理端点 ============
+
 
 @router.get("/{id}/branches")
 async def get_project_branches(
@@ -734,31 +815,29 @@ async def get_project_branches(
         raise HTTPException(status_code=404, detail="项目不存在")
     if project.owner_id != current_user.id and not current_user.is_superuser:
         raise HTTPException(status_code=403, detail="无权查看此项目")
-    
+
     # 检查是否为仓库类型项目
     if project.source_type != "repository":
         raise HTTPException(status_code=400, detail="仅仓库类型项目支持获取分支")
-    
+
     if not project.repository_url:
         raise HTTPException(status_code=400, detail="项目未配置仓库地址")
     await _require_git_url(project.repository_url, project.repository_type)
-    
+
     # 获取用户配置的 Token
-    config = await db.execute(
-        select(UserConfig).where(UserConfig.user_id == current_user.id)
-    )
+    config = await db.execute(select(UserConfig).where(UserConfig.user_id == current_user.id))
     config = config.scalar_one_or_none()
-    
+
     other_config = {}
     if config and config.other_config:
         other_config = decrypt_config(json.loads(config.other_config), SENSITIVE_OTHER_FIELDS)
 
     repo_type = project.repository_type or "other"
     token = repository_token(repo_type, other_config, is_superuser=current_user.is_superuser)
-    
+
     # 详细日志
     print(f"[Branch] 项目: {project.name}, 类型: {repo_type}")
-    
+
     try:
         if repo_type == "github":
             if not token:
@@ -784,17 +863,17 @@ async def get_project_branches(
             # 对于其他类型，返回默认分支
             print(f"[Branch] 仓库类型 '{repo_type}' 不支持获取分支，返回默认分支")
             branches = [project.default_branch or "main"]
-        
+
         print(f"[Branch] 成功获取 {len(branches)} 个分支")
-        
+
         # 将默认分支放在第一位
         default_branch = project.default_branch or "main"
         if default_branch in branches:
             branches.remove(default_branch)
             branches.insert(0, default_branch)
-        
+
         return {"branches": branches, "default_branch": default_branch}
-    
+
     except Exception as e:
         error_msg = str(e)
         print(f"[Branch] 获取分支列表失败: {error_msg}")
@@ -802,5 +881,5 @@ async def get_project_branches(
         return {
             "branches": [project.default_branch or "main"],
             "default_branch": project.default_branch or "main",
-            "error": str(e)
+            "error": str(e),
         }

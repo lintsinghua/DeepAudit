@@ -3,27 +3,29 @@ Git SSH服务 - 生成SSH密钥并使用SSH方式访问Git仓库
 """
 
 import asyncio
+import base64
+import hashlib
+import logging
 import os
-import signal
-import stat
-import time
-import sys
 import re
 import shlex
-import logging
-import tempfile
-import subprocess
 import shutil
-import hashlib
-import base64
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Callable
 from contextlib import contextmanager
-from typing import Callable, Tuple, Optional, Dict, List, TypedDict
 from pathlib import Path
+from typing import TypedDict
 from urllib.parse import urlsplit
+
+from app.utils.git_transport import parse_git_target, ssh_target
+from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
-from cryptography.hazmat.backends import default_backend
-from app.utils.git_transport import parse_git_target, ssh_target
 
 # 配置日志
 logger = logging.getLogger(__name__)
@@ -49,21 +51,24 @@ def is_valid_branch_name(branch: str) -> bool:
         return False
 
     # 基本格式检查：只允许字母、数字、-、_、/、.
-    if not re.fullmatch(r'[\w\-/.]+', branch):
+    if not re.fullmatch(r"[\w\-/.]+", branch):
         return False
 
     # 不能以 . 或 - 开头
-    if branch.startswith('.') or branch.startswith('-'):
+    if branch.startswith(".") or branch.startswith("-"):
         return False
 
-    if branch == "HEAD" or branch.endswith('.'):
+    if branch == "HEAD" or branch.endswith("."):
         return False
 
     # 不能包含连续的 ..
-    if '..' in branch:
+    if ".." in branch:
         return False
 
-    return all(part and not part.startswith('.') and not part.endswith('.lock') for part in branch.split('/'))
+    return all(
+        part and not part.startswith(".") and not part.endswith(".lock")
+        for part in branch.split("/")
+    )
 
 
 def get_ssh_config_dir() -> str:
@@ -81,7 +86,7 @@ def get_ssh_config_dir() -> str:
     ssh_config_path.mkdir(parents=True, exist_ok=True)
 
     # 设置目录权限（仅所有者可访问）
-    if sys.platform != 'win32':
+    if sys.platform != "win32":
         os.chmod(ssh_config_path, 0o700)
 
     return str(ssh_config_path.absolute())
@@ -95,13 +100,13 @@ def get_known_hosts_file() -> str:
         known_hosts文件的绝对路径
     """
     ssh_config_dir = get_ssh_config_dir()
-    known_hosts_file = Path(ssh_config_dir) / 'known_hosts'
+    known_hosts_file = Path(ssh_config_dir) / "known_hosts"
 
     # 如果文件不存在则创建
     if not known_hosts_file.exists():
         known_hosts_file.touch()
         # 设置文件权限
-        if sys.platform != 'win32':
+        if sys.platform != "win32":
             os.chmod(known_hosts_file, 0o600)
 
     return str(known_hosts_file.absolute())
@@ -117,8 +122,8 @@ def clear_known_hosts() -> bool:
     try:
         known_hosts_file = get_known_hosts_file()
         # 清空文件内容
-        with open(known_hosts_file, 'w') as f:
-            f.write('')
+        with open(known_hosts_file, "w") as f:
+            f.write("")
         logger.info(f"Cleared known_hosts file: {known_hosts_file}")
         return True
     except Exception as e:
@@ -133,27 +138,23 @@ def set_secure_file_permissions(file_path: str):
     Args:
         file_path: 文件路径
     """
-    if sys.platform == 'win32':
+    if sys.platform == "win32":
         # Windows系统使用icacls命令设置权限
         try:
             # 移除所有继承的权限
-            subprocess.run(
-                ['icacls', file_path, '/inheritance:r'],
-                capture_output=True,
-                check=True
-            )
+            subprocess.run(["icacls", file_path, "/inheritance:r"], capture_output=True, check=True)
             # 只给当前用户完全控制权限
             subprocess.run(
-                ['icacls', file_path, '/grant:r', f'{os.environ.get("USERNAME")}:(F)'],
+                ["icacls", file_path, "/grant:r", f"{os.environ.get('USERNAME')}:(F)"],
                 capture_output=True,
-                check=True
+                check=True,
             )
         except Exception as e:
             logger.warning(f"Failed to set Windows file permissions: {e}")
             # 尝试使用os.chmod作为后备方案
             try:
                 os.chmod(file_path, 0o600)
-            except:
+            except Exception:
                 pass
     else:
         # Unix/Linux/Mac系统
@@ -164,7 +165,7 @@ class SSHKeyService:
     """SSH密钥服务"""
 
     @staticmethod
-    def get_public_key_fingerprint(public_key: str) -> Optional[str]:
+    def get_public_key_fingerprint(public_key: str) -> str | None:
         """
         计算SSH公钥的SHA256指纹
 
@@ -190,7 +191,7 @@ class SSHKeyService:
             sha256_hash = hashlib.sha256(key_bytes).digest()
 
             # 转换为base64（无填充）
-            fingerprint = base64.b64encode(sha256_hash).decode('utf-8').rstrip('=')
+            fingerprint = base64.b64encode(sha256_hash).decode("utf-8").rstrip("=")
 
             return f"SHA256:{fingerprint}"
 
@@ -211,30 +212,26 @@ class SSHKeyService:
             是否匹配
         """
         try:
-            from cryptography.hazmat.primitives.serialization import (
-                load_ssh_private_key,
-                load_pem_private_key
-            )
             from cryptography.hazmat.backends import default_backend
+            from cryptography.hazmat.primitives.serialization import (
+                load_pem_private_key,
+                load_ssh_private_key,
+            )
 
             # 尝试加载私钥（支持多种格式）
-            private_key_bytes = private_key.encode('utf-8')
+            private_key_bytes = private_key.encode("utf-8")
             private_key_obj = None
 
             # 首先尝试作为OpenSSH格式加载
             try:
                 private_key_obj = load_ssh_private_key(
-                    private_key_bytes,
-                    password=None,
-                    backend=default_backend()
+                    private_key_bytes, password=None, backend=default_backend()
                 )
             except Exception:
                 # 如果失败，尝试作为传统PEM格式加载（支持RSA、DSA、EC等）
                 try:
                     private_key_obj = load_pem_private_key(
-                        private_key_bytes,
-                        password=None,
-                        backend=default_backend()
+                        private_key_bytes, password=None, backend=default_backend()
                     )
                 except Exception as e:
                     logger.debug(f"Failed to load private key: {e}")
@@ -245,14 +242,18 @@ class SSHKeyService:
 
             # 从私钥导出公钥
             derived_public_key = private_key_obj.public_key()
-            derived_public_bytes = derived_public_key.public_bytes(
-                encoding=serialization.Encoding.OpenSSH,
-                format=serialization.PublicFormat.OpenSSH
-            ).decode('utf-8').strip()
+            derived_public_bytes = (
+                derived_public_key.public_bytes(
+                    encoding=serialization.Encoding.OpenSSH,
+                    format=serialization.PublicFormat.OpenSSH,
+                )
+                .decode("utf-8")
+                .strip()
+            )
 
             # 比较（去除可能的注释部分）
-            expected_public = public_key.split()[0] + ' ' + public_key.split()[1]
-            actual_public = derived_public_bytes.split()[0] + ' ' + derived_public_bytes.split()[1]
+            expected_public = public_key.split()[0] + " " + public_key.split()[1]
+            actual_public = derived_public_bytes.split()[0] + " " + derived_public_bytes.split()[1]
 
             return expected_public == actual_public
 
@@ -261,7 +262,7 @@ class SSHKeyService:
             return False
 
     @staticmethod
-    def generate_rsa_key(key_size: int = 4096) -> Tuple[str, str]:
+    def generate_rsa_key(key_size: int = 4096) -> tuple[str, str]:
         """
         生成RSA SSH密钥对
 
@@ -273,29 +274,26 @@ class SSHKeyService:
         """
         # 生成RSA私钥
         private_key = rsa.generate_private_key(
-            public_exponent=65537,
-            key_size=key_size,
-            backend=default_backend()
+            public_exponent=65537, key_size=key_size, backend=default_backend()
         )
 
         # 序列化私钥为传统PEM格式（BEGIN RSA PRIVATE KEY，兼容性更好）
         private_pem = private_key.private_bytes(
             encoding=serialization.Encoding.PEM,
             format=serialization.PrivateFormat.TraditionalOpenSSL,
-            encryption_algorithm=serialization.NoEncryption()
-        ).decode('utf-8')
+            encryption_algorithm=serialization.NoEncryption(),
+        ).decode("utf-8")
 
         # 获取公钥并序列化为OpenSSH格式
         public_key = private_key.public_key()
         public_openssh = public_key.public_bytes(
-            encoding=serialization.Encoding.OpenSSH,
-            format=serialization.PublicFormat.OpenSSH
-        ).decode('utf-8')
+            encoding=serialization.Encoding.OpenSSH, format=serialization.PublicFormat.OpenSSH
+        ).decode("utf-8")
 
         return private_pem, public_openssh
 
     @staticmethod
-    def generate_ed25519_key() -> Tuple[str, str]:
+    def generate_ed25519_key() -> tuple[str, str]:
         """
         生成ED25519 SSH密钥对（备用方法，默认使用RSA）
 
@@ -309,15 +307,14 @@ class SSHKeyService:
         private_pem = private_key.private_bytes(
             encoding=serialization.Encoding.PEM,
             format=serialization.PrivateFormat.OpenSSH,
-            encryption_algorithm=serialization.NoEncryption()
-        ).decode('utf-8')
+            encryption_algorithm=serialization.NoEncryption(),
+        ).decode("utf-8")
 
         # 获取公钥并序列化为OpenSSH格式
         public_key = private_key.public_key()
         public_openssh = public_key.public_bytes(
-            encoding=serialization.Encoding.OpenSSH,
-            format=serialization.PublicFormat.OpenSSH
-        ).decode('utf-8')
+            encoding=serialization.Encoding.OpenSSH, format=serialization.PublicFormat.OpenSSH
+        ).decode("utf-8")
 
         return private_pem, public_openssh
 
@@ -332,7 +329,7 @@ def run_git_remote(args, url, *remote_args, env, timeout, cancel_check=None):
     target = parse_git_target(url)
     addresses = target.addresses()
     if not url.startswith("git@"):
-        url = target.scheme + url[url.index(":"):]
+        url = target.scheme + url[url.index(":") :]
     options = list(args[1:])
     if not options or options[-1] != "--":
         options.append("--")
@@ -346,7 +343,9 @@ def run_git_remote(args, url, *remote_args, env, timeout, cancel_check=None):
             options[:0] = ["-c", f"http.curloptResolve={target.host}:{target.port}:{pins}"]
     elif target.scheme == "ssh":
         ssh = env.get("GIT_SSH_COMMAND") or "ssh"
-        env["GIT_SSH_COMMAND"] = ssh + " " + shlex.join(_ssh_host_options(target.host, target.port, addresses[0]))
+        env["GIT_SSH_COMMAND"] = (
+            ssh + " " + shlex.join(_ssh_host_options(target.host, target.port, addresses[0]))
+        )
     else:
         parsed = urlsplit(url)
         ip = addresses[0]
@@ -358,8 +357,14 @@ def run_git_remote(args, url, *remote_args, env, timeout, cancel_check=None):
         return subprocess.run(args, env=env, capture_output=True, text=True, timeout=timeout)
 
     deadline = time.monotonic() + timeout
-    with subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          text=True, start_new_session=os.name == "posix") as process:
+    with subprocess.Popen(
+        args,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=os.name == "posix",
+    ) as process:
         try:
             while not cancel_check():
                 remaining = deadline - time.monotonic()
@@ -384,7 +389,9 @@ def run_git_remote(args, url, *remote_args, env, timeout, cancel_check=None):
 
 
 def run_git_clone(args, *, env, timeout, cancel_check=None):
-    return run_git_remote(args[:-2], *args[-2:], env=env, timeout=timeout, cancel_check=cancel_check)
+    return run_git_remote(
+        args[:-2], *args[-2:], env=env, timeout=timeout, cancel_check=cancel_check
+    )
 
 
 class CheckoutFile(TypedDict):
@@ -393,14 +400,23 @@ class CheckoutFile(TypedDict):
     size: int
 
 
-def read_checkout_files(directory: str, exclude_patterns: list[str] | None, *, max_file_size: int | None = None,
-                        cancel_check: Callable[[], bool] | None = None) -> list[CheckoutFile]:
+def read_checkout_files(
+    directory: str,
+    exclude_patterns: list[str] | None,
+    *,
+    max_file_size: int | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+) -> list[CheckoutFile]:
     from app.services.scanner import is_text_file, should_exclude
 
     files = []
     for root, dirs, names in os.walk(directory):
         relative_dir = Path(root).relative_to(directory)
-        dirs[:] = [d for d in dirs if not should_exclude((relative_dir / d).as_posix() + "/", exclude_patterns)]
+        dirs[:] = [
+            d
+            for d in dirs
+            if not should_exclude((relative_dir / d).as_posix() + "/", exclude_patterns)
+        ]
         for name in names:
             if cancel_check and cancel_check():
                 raise asyncio.CancelledError
@@ -410,7 +426,9 @@ def read_checkout_files(directory: str, exclude_patterns: list[str] | None, *, m
                 continue
             try:
                 metadata = path.lstat()
-                if not stat.S_ISREG(metadata.st_mode) or (max_file_size is not None and metadata.st_size > max_file_size):
+                if not stat.S_ISREG(metadata.st_mode) or (
+                    max_file_size is not None and metadata.st_size > max_file_size
+                ):
                     continue
                 content = path.read_text(encoding="utf-8", errors="ignore")
             except OSError as exc:
@@ -426,11 +444,21 @@ def ssh_key_environment(private_key: str):
         key_file = Path(temp_dir) / "id_rsa"
         key_file.write_text(private_key, encoding="utf-8")
         set_secure_file_permissions(str(key_file))
-        ssh_cmd = shlex.join([
-            "ssh", "-i", str(key_file), "-o", "StrictHostKeyChecking=accept-new",
-            "-o", f"UserKnownHostsFile={get_known_hosts_file()}", "-o", "PreferredAuthentications=publickey",
-            "-o", "IdentitiesOnly=yes",
-        ])
+        ssh_cmd = shlex.join(
+            [
+                "ssh",
+                "-i",
+                str(key_file),
+                "-o",
+                "StrictHostKeyChecking=accept-new",
+                "-o",
+                f"UserKnownHostsFile={get_known_hosts_file()}",
+                "-o",
+                "PreferredAuthentications=publickey",
+                "-o",
+                "IdentitiesOnly=yes",
+            ]
+        )
         yield {**os.environ, "GIT_SSH_COMMAND": ssh_cmd}
 
 
@@ -448,11 +476,17 @@ class GitSSHOperations:
         Returns:
             是否为SSH URL
         """
-        return url.startswith('git@') or url.lower().startswith('ssh://')
+        return url.startswith("git@") or url.lower().startswith("ssh://")
 
     @staticmethod
-    def clone_repo_with_ssh(repo_url: str, private_key: str, target_dir: str, branch: str = None,
-                            *, cancel_check: Optional[Callable[[], bool]] = None) -> Dict[str, any]:
+    def clone_repo_with_ssh(
+        repo_url: str,
+        private_key: str,
+        target_dir: str,
+        branch: str = None,
+        *,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> dict[str, any]:
         """
         使用SSH密钥克隆Git仓库
 
@@ -472,42 +506,42 @@ class GitSSHOperations:
             # 验证分支名（如果提供）
             if branch and not is_valid_branch_name(branch):
                 logger.warning(f"Invalid branch name rejected: {branch}")
-                return {'success': False, 'message': f'无效的分支名: {branch}'}
+                return {"success": False, "message": f"无效的分支名: {branch}"}
 
             # 执行git clone
-            cmd = ['git', 'clone', '--depth', '1']
+            cmd = ["git", "clone", "--depth", "1"]
             if branch:  # 只有明确指定分支时才添加
-                cmd.extend(['--branch', branch])
-            cmd.extend(['--', repo_url, target_dir])
+                cmd.extend(["--branch", branch])
+            cmd.extend(["--", repo_url, target_dir])
 
             with ssh_key_environment(private_key) as env:
-                result = run_git_clone(cmd, env=env, timeout=settings.SSH_CLONE_TIMEOUT,
-                                       cancel_check=cancel_check)
+                result = run_git_clone(
+                    cmd, env=env, timeout=settings.SSH_CLONE_TIMEOUT, cancel_check=cancel_check
+                )
 
             if result.returncode == 0:
-                return {
-                    'success': True,
-                    'message': '仓库克隆成功',
-                    'path': target_dir
-                }
+                return {"success": True, "message": "仓库克隆成功", "path": target_dir}
             else:
                 logger.error(f"Git clone failed: {result.stderr}")
-                return {
-                    'success': False,
-                    'message': '仓库克隆失败',
-                    'error': result.stderr
-                }
+                return {"success": False, "message": "仓库克隆失败", "error": result.stderr}
 
         except subprocess.TimeoutExpired:
             logger.error(f"Git clone timeout after {settings.SSH_CLONE_TIMEOUT}s")
-            return {'success': False, 'message': f'克隆超时（超过{settings.SSH_CLONE_TIMEOUT}秒）'}
+            return {"success": False, "message": f"克隆超时（超过{settings.SSH_CLONE_TIMEOUT}秒）"}
         except Exception as e:
             logger.error(f"Git clone error: {e}")
-            return {'success': False, 'message': f'克隆失败: {str(e)}'}
+            return {"success": False, "message": f"克隆失败: {str(e)}"}
 
     @staticmethod
-    def get_repo_files_via_ssh(repo_url: str, private_key: str, branch: str = "main",
-                                exclude_patterns: List[str] = None, *, max_file_size=None, cancel_check=None) -> list[CheckoutFile]:
+    def get_repo_files_via_ssh(
+        repo_url: str,
+        private_key: str,
+        branch: str = "main",
+        exclude_patterns: list[str] = None,
+        *,
+        max_file_size=None,
+        cancel_check=None,
+    ) -> list[CheckoutFile]:
         """
         通过SSH克隆仓库并获取文件列表
 
@@ -523,18 +557,22 @@ class GitSSHOperations:
         temp_clone_dir = None
         try:
             # 创建临时克隆目录
-            temp_clone_dir = tempfile.mkdtemp(prefix='deepaudit_clone_')
+            temp_clone_dir = tempfile.mkdtemp(prefix="deepaudit_clone_")
 
             # 克隆仓库
             clone_result = GitSSHOperations.clone_repo_with_ssh(
                 repo_url, private_key, temp_clone_dir, branch, cancel_check=cancel_check
             )
 
-            if not clone_result['success']:
+            if not clone_result["success"]:
                 raise Exception(f"克隆仓库失败: {clone_result.get('error', '')}")
 
-            return read_checkout_files(temp_clone_dir, exclude_patterns, max_file_size=max_file_size,
-                                       cancel_check=cancel_check)
+            return read_checkout_files(
+                temp_clone_dir,
+                exclude_patterns,
+                max_file_size=max_file_size,
+                cancel_check=cancel_check,
+            )
 
         except Exception as e:
             logger.error(f"获取SSH仓库文件失败: {e}")
@@ -545,7 +583,7 @@ class GitSSHOperations:
                 shutil.rmtree(temp_clone_dir, ignore_errors=True)
 
     @staticmethod
-    def test_ssh_key(repo_url: str, private_key: str) -> Dict[str, any]:
+    def test_ssh_key(repo_url: str, private_key: str) -> dict[str, any]:
         """
         测试SSH密钥是否有效
 
@@ -563,16 +601,16 @@ class GitSSHOperations:
             target, address = ssh_target(repo_url)
 
             # 创建临时目录存放密钥
-            temp_dir = tempfile.mkdtemp(prefix='deepaudit_ssh_test_')
-            key_file = os.path.join(temp_dir, 'id_rsa')
+            temp_dir = tempfile.mkdtemp(prefix="deepaudit_ssh_test_")
+            key_file = os.path.join(temp_dir, "id_rsa")
 
             # 写入私钥
-            with open(key_file, 'w') as f:
+            with open(key_file, "w") as f:
                 f.write(private_key)
 
             # 验证文件是否被创建
             if not os.path.exists(key_file):
-                return {'success': False, 'message': '私钥文件创建失败'}
+                return {"success": False, "message": "私钥文件创建失败"}
 
             set_secure_file_permissions(key_file)
 
@@ -581,26 +619,32 @@ class GitSSHOperations:
 
             # 构建SSH命令（使用列表形式避免shell注入）
             cmd = [
-                'ssh',
-                '-i', key_file,
-                '-o', 'StrictHostKeyChecking=accept-new',
-                '-o', f'UserKnownHostsFile={known_hosts_file}',
-                '-o', f'ConnectTimeout={settings.SSH_CONNECT_TIMEOUT}',
-                '-o', 'PreferredAuthentications=publickey',
-                '-o', 'IdentitiesOnly=yes',
-                '-v',
+                "ssh",
+                "-i",
+                key_file,
+                "-o",
+                "StrictHostKeyChecking=accept-new",
+                "-o",
+                f"UserKnownHostsFile={known_hosts_file}",
+                "-o",
+                f"ConnectTimeout={settings.SSH_CONNECT_TIMEOUT}",
+                "-o",
+                "PreferredAuthentications=publickey",
+                "-o",
+                "IdentitiesOnly=yes",
+                "-v",
                 *_ssh_host_options(target.host, target.port, address),
-                '-p', str(target.port), '-T', '--',
-                f'{target.username}@{target.host}' if target.username else target.host,
+                "-p",
+                str(target.port),
+                "-T",
+                "--",
+                f"{target.username}@{target.host}" if target.username else target.host,
             ]
 
             logger.debug("Testing SSH connection to %s:%s", target.host, target.port)
 
             result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=settings.SSH_TEST_TIMEOUT
+                cmd, capture_output=True, text=True, timeout=settings.SSH_TEST_TIMEOUT
             )
 
             # GitHub/GitLab/CodeUp的SSH测试通常返回非0状态码，但会在输出中显示认证成功
@@ -608,19 +652,19 @@ class GitSSHOperations:
             output_lower = output.lower()
 
             # 特别检查Anonymous（表示公钥未添加或未关联用户账户）
-            if 'anonymous' in output_lower:
+            if "anonymous" in output_lower:
                 return {
-                    'success': True,
-                    'message': 'SSH连接成功，但公钥未关联用户账户',
-                    'output': '提示：服务器显示Anonymous,在使用部署密钥时是正常现象。\n请在Git服务的设置中添加SSH公钥。'
+                    "success": True,
+                    "message": "SSH连接成功，但公钥未关联用户账户",
+                    "output": "提示：服务器显示Anonymous,在使用部署密钥时是正常现象。\n请在Git服务的设置中添加SSH公钥。",
                 }
 
             # 检查是否认证成功
             success_indicators = [
-                ('successfully authenticated', True),
-                ('hi ', True),
-                ('welcome to gitlab', '@' in output),
-                ('welcome to codeup', '@' in output),
+                ("successfully authenticated", True),
+                ("hi ", True),
+                ("welcome to gitlab", "@" in output),
+                ("welcome to codeup", "@" in output),
             ]
 
             is_success = False
@@ -631,43 +675,35 @@ class GitSSHOperations:
                         break
 
             if is_success:
-                return {
-                    'success': True,
-                    'message': 'SSH密钥验证成功',
-                    'output': output
-                }
+                return {"success": True, "message": "SSH密钥验证成功", "output": output}
             else:
                 # 提供更详细的错误信息
-                error_msg = 'SSH密钥验证失败'
-                if 'permission denied' in output_lower:
-                    error_msg = 'SSH密钥验证失败：权限被拒绝，请确认公钥已添加到Git服务'
-                elif 'connection refused' in output_lower:
-                    error_msg = 'SSH连接被拒绝，请检查网络连接'
-                elif 'no route to host' in output_lower:
-                    error_msg = 'SSH连接失败：无法连接到主机'
+                error_msg = "SSH密钥验证失败"
+                if "permission denied" in output_lower:
+                    error_msg = "SSH密钥验证失败：权限被拒绝，请确认公钥已添加到Git服务"
+                elif "connection refused" in output_lower:
+                    error_msg = "SSH连接被拒绝，请检查网络连接"
+                elif "no route to host" in output_lower:
+                    error_msg = "SSH连接失败：无法连接到主机"
                 elif not output.strip():
-                    error_msg = 'SSH连接失败：未收到任何响应'
+                    error_msg = "SSH连接失败：未收到任何响应"
 
                 return {
-                    'success': False,
-                    'message': error_msg,
-                    'output': output if output.strip() else '未收到任何响应'
+                    "success": False,
+                    "message": error_msg,
+                    "output": output if output.strip() else "未收到任何响应",
                 }
 
         except subprocess.TimeoutExpired:
             logger.warning(f"SSH test timeout after {settings.SSH_TEST_TIMEOUT}s")
             return {
-                'success': False,
-                'message': f'SSH连接超时（{settings.SSH_TEST_TIMEOUT}秒）',
-                'output': '连接超时，请检查网络或Git服务可用性'
+                "success": False,
+                "message": f"SSH连接超时（{settings.SSH_TEST_TIMEOUT}秒）",
+                "output": "连接超时，请检查网络或Git服务可用性",
             }
         except Exception as e:
             logger.error(f"SSH test error: {e}")
-            return {
-                'success': False,
-                'message': '测试失败，请稍后重试',
-                'output': ''
-            }
+            return {"success": False, "message": "测试失败，请稍后重试", "output": ""}
         finally:
             if temp_dir and os.path.exists(temp_dir):
                 shutil.rmtree(temp_dir, ignore_errors=True)

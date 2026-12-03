@@ -16,7 +16,6 @@ from app.core.config import settings
 from app.utils.network import public_ip
 from app.utils.repo_utils import parse_repository_url, trusted_repository_origin
 
-
 _BAD_URL = "无效的仓库 URL"
 _BLOCKED_HOST = "仓库主机未获授权"
 _PORTS = {"http": 80, "https": 443, "ssh": 22, "git": 9418}
@@ -61,8 +60,11 @@ def parse_git_target(url: str, repo_type: str | None = None) -> GitTarget:
             if scheme == "ssh":
                 if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", userinfo):
                     raise ValueError(_BAD_URL)
-            elif (scheme in ("http", "https") and repo_type in ("github", "gitlab", "gitea", "bitbucket", "gitblit")
-                  and re.fullmatch(r"[\w~.%-]+(?::[\w~.%+:=-]+)?", userinfo, re.ASCII)):
+            elif (
+                scheme in ("http", "https")
+                and repo_type in ("github", "gitlab", "gitea", "bitbucket", "gitblit")
+                and re.fullmatch(r"[\w~.%-]+(?::[\w~.%+:=-]+)?", userinfo, re.ASCII)
+            ):
                 # Existing provider URLs can carry credentials, scoped to their configured origin.
                 trusted_repository_origin(url, repo_type)
             else:
@@ -109,13 +111,15 @@ def resolve_git_host(host: str, port: int, *, ssh: bool = False) -> list[str]:
             pass
         else:
             raise ValueError(_BAD_URL)
-        local_name = "." not in name or name.endswith((".local", ".localhost", ".internal", ".home.arpa", ".lan"))
+        local_name = "." not in name or name.endswith(
+            (".local", ".localhost", ".internal", ".home.arpa", ".lan")
+        )
         if local_name and not allowed_name and not networks:
-            raise ValueError(_BLOCKED_HOST)
+            raise ValueError(_BLOCKED_HOST) from None
         records = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         addresses = [ipaddress.ip_address(record[4][0]) for record in records]
         if not addresses:
-            raise ValueError(_BLOCKED_HOST)
+            raise ValueError(_BLOCKED_HOST) from None
     else:
         addresses = [literal]
 
@@ -177,8 +181,11 @@ class GitHTTPTransport(httpx.AsyncHTTPTransport):
         host = url.raw_host.decode("ascii")
         addresses = await asyncio.to_thread(resolve_git_host, host, url.port or _PORTS[url.scheme])
         pinned = httpx.Request(
-            request.method, url.copy_with(host=addresses[0]), headers=request.headers,
-            stream=request.stream, extensions={**request.extensions, "sni_hostname": host},
+            request.method,
+            url.copy_with(host=addresses[0]),
+            headers=request.headers,
+            stream=request.stream,
+            extensions={**request.extensions, "sni_hostname": host},
         )
         return await super().handle_async_request(pinned)
 
@@ -186,4 +193,6 @@ class GitHTTPTransport(httpx.AsyncHTTPTransport):
 def git_http_client(timeout: float) -> httpx.AsyncClient:
     # A redirected origin must establish its own TLS session even when it shares an IP.
     transport = GitHTTPTransport(limits=httpx.Limits(max_keepalive_connections=0))
-    return httpx.AsyncClient(transport=transport, timeout=timeout, trust_env=False, follow_redirects=False)
+    return httpx.AsyncClient(
+        transport=transport, timeout=timeout, trust_env=False, follow_redirects=False
+    )

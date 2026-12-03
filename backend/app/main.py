@@ -2,18 +2,24 @@ import json
 import logging
 import os
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import event, func, inspect, or_, select, update
 
-from app.core.config import settings
 from app.api.v1.api import api_router
-from app.db.session import AsyncSessionLocal
+from app.core.config import settings
 from app.db.init_db import init_db
+from app.db.session import AsyncSessionLocal
 from app.models.agent_task import AgentTask
 from app.models.audit import AuditTask
-from app.services.audit_engine.persistence import _running_asyncio_tasks, get_task_bus, worker_identity, worker_presence
+from app.services.audit_engine.persistence import (
+    _running_asyncio_tasks,
+    get_task_bus,
+    worker_identity,
+    worker_presence,
+)
 from app.services.scanner import record_scan_failure, task_control
 
 # 配置日志
@@ -33,6 +39,7 @@ async def check_agent_services():
     # 检查 Docker/沙箱服务
     try:
         import docker
+
         client = docker.from_env()
         client.ping()
         logger.info("  - Docker 服务可用")
@@ -43,8 +50,10 @@ async def check_agent_services():
 
     # 检查 Redis 连接（可选警告）
     try:
-        import redis
         import os
+
+        import redis
+
         redis_url = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
         r = redis.from_url(redis_url, password=os.environ.get("REDIS_PASSWORD") or None)
         r.ping()
@@ -68,13 +77,18 @@ def _scan_config(task):
 @event.listens_for(AuditTask, "before_update")
 def _record_legacy_worker(mapper, connection, task):
     # Both legacy scan entry points register locally before committing RUNNING.
-    if (task.status == "running" and inspect(task).attrs.status.history.has_changes()
-            and task_control.is_active(task.id)):
-        task.scan_config = json.dumps({**_scan_config(task), **worker_identity()}, ensure_ascii=False)
+    if (
+        task.status == "running"
+        and inspect(task).attrs.status.history.has_changes()
+        and task_control.is_active(task.id)
+    ):
+        task.scan_config = json.dumps(
+            {**_scan_config(task), **worker_identity()}, ensure_ascii=False
+        )
 
 
 async def recover_interrupted_v2_tasks(db, *, first_worker=True):
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     # BackgroundTasks starts after the create response commits.
     cutoff = now - timedelta(minutes=5)
     live = {}
@@ -101,8 +115,11 @@ async def recover_interrupted_v2_tasks(db, *, first_worker=True):
         return live[owner]
 
     for model in (AgentTask, AuditTask):
-        query = select(model).where(or_(model.status == "running",
-                                        (model.status == "pending") & (model.created_at < cutoff)))
+        query = select(model).where(
+            or_(
+                model.status == "running", (model.status == "pending") & (model.created_at < cutoff)
+            )
+        )
         if model is AgentTask:
             query = query.where(AgentTask.engine_version == "v2")
         for task in await db.scalars(query.with_for_update(skip_locked=True)):
@@ -111,7 +128,11 @@ async def recover_interrupted_v2_tasks(db, *, first_worker=True):
             if model is AgentTask:
                 worker = _running_asyncio_tasks.get(task.id)
                 plan = task.audit_plan or {}
-                if (worker and not worker.done()) or get_task_bus(task.id) or await owner_alive(plan):
+                if (
+                    (worker and not worker.done())
+                    or get_task_bus(task.id)
+                    or await owner_alive(plan)
+                ):
                     continue
                 match.append(AgentTask.audit_plan["run_id"].as_string() == plan.get("run_id"))
                 values["error_message"] = "服务重启导致任务中断，可点击断点续跑从最近检查点恢复"
@@ -123,9 +144,10 @@ async def recover_interrupted_v2_tasks(db, *, first_worker=True):
                     if await owner_alive(plan):
                         continue
                     # Pre-ownership rows cannot be attributed during a rolling restart.
-                    if not plan.get("worker_instance") and (not first_worker or (
-                        task.started_at and task.started_at.replace(tzinfo=timezone.utc) >= cutoff
-                    )):
+                    if not plan.get("worker_instance") and (
+                        not first_worker
+                        or (task.started_at and task.started_at.replace(tzinfo=UTC) >= cutoff)
+                    ):
                         continue
                 match.append(AuditTask.started_at == task.started_at)
                 record_scan_failure(task, "服务重启导致扫描中断")
@@ -169,14 +191,14 @@ async def _log_startup_services():
 
     logger.info("=" * 50)
     logger.info("DeepAudit 后端服务已启动")
-    logger.info(f"API 文档: http://localhost:8000/docs")
+    logger.info("API 文档: http://localhost:8000/docs")
     logger.info("=" * 50)
 
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
     openapi_url=f"{settings.API_V1_STR}/openapi.json",
-    lifespan=lifespan
+    lifespan=lifespan,
 )
 
 # Configure CORS - Allow all origins in development

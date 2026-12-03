@@ -5,8 +5,8 @@ Tests for ReportGenerator._escape_html and _process_issues
 import html
 from html.parser import HTMLParser
 from unittest.mock import patch
-import pytest
 
+import pytest
 from app.services.report_generator import ReportGenerator
 
 
@@ -132,7 +132,13 @@ class TestProcessIssues:
         assert result[1]["suggestion"] is None
 
     def test_escapes_html_in_title_and_file_path(self):
-        issues = [{"title": "<script>alert(1)</script>", "severity": "low", "file_path": "/path/<to>/file.py"}]
+        issues = [
+            {
+                "title": "<script>alert(1)</script>",
+                "severity": "low",
+                "file_path": "/path/<to>/file.py",
+            }
+        ]
         result = ReportGenerator._process_issues(issues)
         assert result[0]["title"] == html.escape("<script>alert(1)</script>")
         assert result[0]["file_path"] == html.escape("/path/<to>/file.py")

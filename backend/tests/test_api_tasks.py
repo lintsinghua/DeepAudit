@@ -14,31 +14,29 @@ import json
 import re
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import quote
 
 import httpx
 import pytest
-from fastapi import HTTPException
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-
 from app.api import deps
 from app.api.v1.endpoints.tasks import (
+    IssueUpdateSchema,
+    cancel_task,
     get_task_stats,
     list_tasks,
     read_task,
-    cancel_task,
     read_task_issues,
     update_issue,
-    IssueUpdateSchema,
 )
 from app.db.base import Base
 from app.db.session import get_db
 from app.models.audit import AuditIssue, AuditTask
 from app.models.project import Project
 from app.models.user import User
-
+from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -79,10 +77,10 @@ def _make_task(
     task.total_lines = 500
     task.issues_count = 3
     task.quality_score = 85.0
-    task.started_at = datetime.now(timezone.utc)
-    task.completed_at = datetime.now(timezone.utc)
+    task.started_at = datetime.now(UTC)
+    task.completed_at = datetime.now(UTC)
     task.created_by = created_by
-    task.created_at = datetime.now(timezone.utc)
+    task.created_at = datetime.now(UTC)
     if with_project:
         task.project = MagicMock()
         task.project.id = project_id
@@ -110,7 +108,7 @@ def _make_issue(issue_id="issue-001", task_id=TASK_ID, status="open"):
     issue.status = status
     issue.resolved_by = None
     issue.resolved_at = None
-    issue.created_at = datetime.now(timezone.utc)
+    issue.created_at = datetime.now(UTC)
     return issue
 
 
@@ -145,8 +143,8 @@ def _db_with_scalar_first(db, obj):
 # list_tasks
 # ===================================================================
 
-class TestListTasks:
 
+class TestListTasks:
     @pytest.mark.asyncio
     async def test_list_tasks_returns_user_tasks(self):
         """Tasks belonging to the current user's projects are returned."""
@@ -174,7 +172,7 @@ class TestListTasks:
         task_result = _db_with_tasks(db, [task1])
 
         proj_result = MagicMock()
-        proj_result.fetchall.return_value = [(PROJECT_ID, "proj-002")]
+        proj_result.fetchall.return_value = [(task1.project_id, task2.project_id)]
         db.execute.side_effect = [proj_result, task_result]
 
         user = _make_user()
@@ -208,29 +206,54 @@ class TestListTasks:
 # get_task_stats
 # ===================================================================
 
+
 @pytest.mark.asyncio
 async def test_issue_counts_group_only_readable_tasks():
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     try:
         async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all, tables=[
-                User.__table__, Project.__table__, AuditTask.__table__, AuditIssue.__table__,
-            ])
+            await conn.run_sync(
+                Base.metadata.create_all,
+                tables=[
+                    User.__table__,
+                    Project.__table__,
+                    AuditTask.__table__,
+                    AuditIssue.__table__,
+                ],
+            )
         async with async_sessionmaker(engine)() as db:
             owner = User(id=USER_ID, email="owner@example.org", hashed_password="unused")
             other = User(id=OTHER_USER_ID, email="other@example.org", hashed_password="unused")
             db.add_all([owner, other])
-            db.add_all([Project(id="mine", name="Mine", owner_id=USER_ID),
-                        Project(id="other", name="Other", owner_id=OTHER_USER_ID)])
+            db.add_all(
+                [
+                    Project(id="mine", name="Mine", owner_id=USER_ID),
+                    Project(id="other", name="Other", owner_id=OTHER_USER_ID),
+                ]
+            )
             for task_id, project, creator in [
-                ("a", "mine", USER_ID), ("b", "mine", USER_ID),
-                ("c", "mine", OTHER_USER_ID), ("d", "other", USER_ID),
+                ("a", "mine", USER_ID),
+                ("b", "mine", USER_ID),
+                ("c", "mine", OTHER_USER_ID),
+                ("d", "other", USER_ID),
             ]:
-                db.add(AuditTask(id=task_id, project_id=project, created_by=creator, task_type="repository"))
+                db.add(
+                    AuditTask(
+                        id=task_id, project_id=project, created_by=creator, task_type="repository"
+                    )
+                )
             for task_id, issue_type in [
-                ("a", "bug"), ("b", "bug"), ("a", "custom"), ("c", "private"), ("d", "private"),
+                ("a", "bug"),
+                ("b", "bug"),
+                ("a", "custom"),
+                ("c", "private"),
+                ("d", "private"),
             ]:
-                db.add(AuditIssue(task_id=task_id, file_path="app.py", issue_type=issue_type, severity="low"))
+                db.add(
+                    AuditIssue(
+                        task_id=task_id, file_path="app.py", issue_type=issue_type, severity="low"
+                    )
+                )
             await db.flush()
 
             assert (await get_task_stats(db, owner)).issues_by_type == {"bug": 2, "custom": 1}
@@ -243,8 +266,8 @@ async def test_issue_counts_group_only_readable_tasks():
 # read_task
 # ===================================================================
 
-class TestReadTask:
 
+class TestReadTask:
     @pytest.mark.asyncio
     async def test_read_task_success(self):
         """Returns task when it exists and belongs to current user."""
@@ -287,8 +310,8 @@ class TestReadTask:
 # cancel_task
 # ===================================================================
 
-class TestCancelTask:
 
+class TestCancelTask:
     @pytest.mark.asyncio
     async def test_cancel_pending_task_success(self):
         """Successfully cancel a pending task."""
@@ -313,7 +336,7 @@ class TestCancelTask:
         db.execute.return_value = _db_with_scalar_first(db, task)
 
         user = _make_user()
-        with patch("app.api.v1.endpoints.tasks.task_control") as mock_tc:
+        with patch("app.api.v1.endpoints.tasks.task_control"):
             result = await cancel_task(id=TASK_ID, db=db, current_user=user)
 
         assert result["task_id"] == TASK_ID
@@ -359,6 +382,7 @@ class TestCancelTask:
 # read_task_issues
 # ===================================================================
 
+
 @pytest.fixture
 async def issues_client(monkeypatch):
     from app.main import app
@@ -366,37 +390,88 @@ async def issues_client(monkeypatch):
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     try:
         async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all, tables=[
-                User.__table__, Project.__table__, AuditTask.__table__, AuditIssue.__table__,
-            ])
+            await conn.run_sync(
+                Base.metadata.create_all,
+                tables=[
+                    User.__table__,
+                    Project.__table__,
+                    AuditTask.__table__,
+                    AuditIssue.__table__,
+                ],
+            )
         async with async_sessionmaker(engine, expire_on_commit=False)() as db:
             owner = User(id=USER_ID, email="owner@example.org", hashed_password="unused")
             other = User(id=OTHER_USER_ID, email="other@example.org", hashed_password="unused")
-            db.add_all([
-                owner, other, Project(id=PROJECT_ID, name="Project", owner_id=owner.id),
-                AuditTask(id=TASK_ID, project_id=PROJECT_ID, created_by=owner.id, task_type="repository"),
-                AuditTask(id="other-task", project_id=PROJECT_ID, created_by=other.id, task_type="repository"),
-                AuditIssue(id="target", task_id=TASK_ID, severity="high", issue_type="security", status="suspicious",
-                           title="Bounds check", description="Threshold 75%", file_path=r"src\rate_limit.py",
-                           message="Legacy diagnostic", created_at=datetime(2026, 1, 2)),
-                AuditIssue(id="older", task_id=TASK_ID, severity="high", issue_type="bug", status="open",
-                           file_path="src/rateXlimit.py", created_at=datetime(2026, 1, 1)),
-                AuditIssue(id="low", task_id=TASK_ID, severity="low", issue_type="security", status="confirmed",
-                           title="Other bounds check", file_path="src/low.py"),
-                AuditIssue(id="foreign", task_id="other-task", severity="high", issue_type="security",
-                           status="suspicious", title="Bounds check", file_path="src/foreign.py"),
-            ])
+            db.add_all(
+                [
+                    owner,
+                    other,
+                    Project(id=PROJECT_ID, name="Project", owner_id=owner.id),
+                    AuditTask(
+                        id=TASK_ID,
+                        project_id=PROJECT_ID,
+                        created_by=owner.id,
+                        task_type="repository",
+                    ),
+                    AuditTask(
+                        id="other-task",
+                        project_id=PROJECT_ID,
+                        created_by=other.id,
+                        task_type="repository",
+                    ),
+                    AuditIssue(
+                        id="target",
+                        task_id=TASK_ID,
+                        severity="high",
+                        issue_type="security",
+                        status="suspicious",
+                        title="Bounds check",
+                        description="Threshold 75%",
+                        file_path=r"src\rate_limit.py",
+                        message="Legacy diagnostic",
+                        created_at=datetime(2026, 1, 2),
+                    ),
+                    AuditIssue(
+                        id="older",
+                        task_id=TASK_ID,
+                        severity="high",
+                        issue_type="bug",
+                        status="open",
+                        file_path="src/rateXlimit.py",
+                        created_at=datetime(2026, 1, 1),
+                    ),
+                    AuditIssue(
+                        id="low",
+                        task_id=TASK_ID,
+                        severity="low",
+                        issue_type="security",
+                        status="confirmed",
+                        title="Other bounds check",
+                        file_path="src/low.py",
+                    ),
+                    AuditIssue(
+                        id="foreign",
+                        task_id="other-task",
+                        severity="high",
+                        issue_type="security",
+                        status="suspicious",
+                        title="Bounds check",
+                        file_path="src/foreign.py",
+                    ),
+                ]
+            )
             await db.commit()
             monkeypatch.setitem(app.dependency_overrides, get_db, lambda: db)
             monkeypatch.setitem(app.dependency_overrides, deps.get_current_user, lambda: owner)
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as client:
                 yield client
     finally:
         await engine.dispose()
 
 
 class TestReadTaskIssues:
-
     async def test_http_filters_and_original_order(self, issues_client):
         for params, expected in [
             ({}, ["low", "target", "older"]),
@@ -404,7 +479,15 @@ class TestReadTaskIssues:
             ({"issue_type": "security"}, ["low", "target"]),
             ({"status": "suspicious"}, ["target"]),
             ({"search": "  bOuNds  "}, ["low", "target"]),
-            ({"severity": "high", "issue_type": "security", "status": "suspicious", "search": "bounds"}, ["target"]),
+            (
+                {
+                    "severity": "high",
+                    "issue_type": "security",
+                    "status": "suspicious",
+                    "search": "bounds",
+                },
+                ["target"],
+            ),
             ({"severity": "low", "issue_type": "security", "status": "suspicious"}, []),
         ]:
             response = await issues_client.get(ISSUES_URL, params=params)
@@ -479,15 +562,17 @@ class TestReadTaskIssues:
 # update_issue
 # ===================================================================
 
-class TestUpdateIssue:
 
+class TestUpdateIssue:
     async def test_http_triage_statuses(self, issues_client):
         url = f"{ISSUES_URL}/older"
         for status in ("confirmed", "suspicious", "false_positive", "resolved", "open"):
             response = await issues_client.patch(url, json={"status": status})
             assert response.status_code == 200
             assert response.json()["status"] == status
-            matching = await issues_client.get(ISSUES_URL, params={"status": status, "issue_type": "bug"})
+            matching = await issues_client.get(
+                ISSUES_URL, params={"status": status, "issue_type": "bug"}
+            )
             assert [issue["id"] for issue in matching.json()] == ["older"]
 
         assert (await issues_client.patch(url, json={"status": "unknown"})).status_code == 422
@@ -508,9 +593,8 @@ class TestUpdateIssue:
 
         user = _make_user()
         update = IssueUpdateSchema(status="resolved")
-        result = await update_issue(
-            task_id=TASK_ID, issue_id="issue-001",
-            issue_update=update, db=db, current_user=user
+        await update_issue(
+            task_id=TASK_ID, issue_id="issue-001", issue_update=update, db=db, current_user=user
         )
 
         assert issue.status == "resolved"
@@ -532,8 +616,11 @@ class TestUpdateIssue:
         update = IssueUpdateSchema(status="resolved")
         with pytest.raises(HTTPException) as exc_info:
             await update_issue(
-                task_id=TASK_ID, issue_id="nonexistent",
-                issue_update=update, db=db, current_user=user
+                task_id=TASK_ID,
+                issue_id="nonexistent",
+                issue_update=update,
+                db=db,
+                current_user=user,
             )
         assert exc_info.value.status_code == 404
 
@@ -552,8 +639,7 @@ class TestUpdateIssue:
         user = _make_user()
         update = IssueUpdateSchema(status="false_positive")
         await update_issue(
-            task_id=TASK_ID, issue_id="issue-001",
-            issue_update=update, db=db, current_user=user
+            task_id=TASK_ID, issue_id="issue-001", issue_update=update, db=db, current_user=user
         )
 
         assert issue.status == "false_positive"
@@ -571,45 +657,125 @@ async def task_report_client(monkeypatch):
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     try:
         async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all, tables=[
-                User.__table__, Project.__table__, AuditTask.__table__, AuditIssue.__table__,
-            ])
+            await conn.run_sync(
+                Base.metadata.create_all,
+                tables=[
+                    User.__table__,
+                    Project.__table__,
+                    AuditTask.__table__,
+                    AuditIssue.__table__,
+                ],
+            )
         async with async_sessionmaker(engine, expire_on_commit=False)() as db:
             owner = User(id=USER_ID, email="owner@example.org", hashed_password="unused")
-            db.add_all([owner, User(id=OTHER_USER_ID, email="other@example.org", hashed_password="unused"),
-                        Project(id=PROJECT_ID, name="审计示例", owner_id=USER_ID)])
-            db.add_all([
-                AuditTask(id=REPORT_TASK_ID, project_id=PROJECT_ID, created_by=USER_ID, task_type="repository",
-                          status="completed", branch_name="feature/reports", quality_score=83.5,
-                          scanned_files=7, total_files=9, total_lines=234, issues_count=99),
-                AuditTask(id="空#task", project_id=PROJECT_ID, created_by=USER_ID, task_type="repository"),
-                AuditTask(id="private", project_id=PROJECT_ID, created_by=OTHER_USER_ID, task_type="repository"),
-            ])
-            db.add_all([
-                AuditIssue(task_id=REPORT_TASK_ID, file_path="style.py", severity="low", issue_type="style",
-                           message="Legacy title", status="false_positive"),
-                AuditIssue(task_id=REPORT_TASK_ID, file_path="module.py", severity="medium", issue_type="bug",
-                           title="Missing return", message="Repository scan description", column_number=5,
-                           ai_explanation="An earlier exit can skip the return."),
-                AuditIssue(task_id=REPORT_TASK_ID, file_path="cache.py", severity="high", issue_type="performance",
-                           title="Cache miss", line_number=8),
-                AuditIssue(task_id=REPORT_TASK_ID, file_path="config.py", severity="medium", issue_type="bug",
-                           title="Misconfigured retry", created_at=datetime(2000, 1, 1, tzinfo=timezone.utc),
-                           code_snippet='password: str = "fixture password"\nurl = "https://user:fixture-auth@example.invalid"'),
-                AuditIssue(task_id=REPORT_TASK_ID, file_path="docs/`sample`.md", severity="critical",
-                           issue_type="security", title="Exposed credential", line_number=12, column_number=4,
-                           description="Quoted ![image](https://example.invalid/image) in a document.",
-                           code_snippet='  API_KEY = "fixture-code-secret"\n```\n# literal code\n````\n  end()\n',
-                           suggestion="Load the credential at runtime.", status="resolved",
-                           ai_explanation=json.dumps({"what": "发现明文凭据", "why": "Bearer fixture-ai-secret",
-                                                      "how": "Remove ghp_fixtureToken from source."})),
-                AuditIssue(task_id="private", file_path="private.txt", severity="critical", issue_type="security",
-                           title="Other task's issue"),
-            ])
+            db.add_all(
+                [
+                    owner,
+                    User(id=OTHER_USER_ID, email="other@example.org", hashed_password="unused"),
+                    Project(id=PROJECT_ID, name="审计示例", owner_id=USER_ID),
+                ]
+            )
+            db.add_all(
+                [
+                    AuditTask(
+                        id=REPORT_TASK_ID,
+                        project_id=PROJECT_ID,
+                        created_by=USER_ID,
+                        task_type="repository",
+                        status="completed",
+                        branch_name="feature/reports",
+                        quality_score=83.5,
+                        scanned_files=7,
+                        total_files=9,
+                        total_lines=234,
+                        issues_count=99,
+                    ),
+                    AuditTask(
+                        id="空#task",
+                        project_id=PROJECT_ID,
+                        created_by=USER_ID,
+                        task_type="repository",
+                    ),
+                    AuditTask(
+                        id="private",
+                        project_id=PROJECT_ID,
+                        created_by=OTHER_USER_ID,
+                        task_type="repository",
+                    ),
+                ]
+            )
+            db.add_all(
+                [
+                    AuditIssue(
+                        task_id=REPORT_TASK_ID,
+                        file_path="style.py",
+                        severity="low",
+                        issue_type="style",
+                        message="Legacy title",
+                        status="false_positive",
+                    ),
+                    AuditIssue(
+                        task_id=REPORT_TASK_ID,
+                        file_path="module.py",
+                        severity="medium",
+                        issue_type="bug",
+                        title="Missing return",
+                        message="Repository scan description",
+                        column_number=5,
+                        ai_explanation="An earlier exit can skip the return.",
+                    ),
+                    AuditIssue(
+                        task_id=REPORT_TASK_ID,
+                        file_path="cache.py",
+                        severity="high",
+                        issue_type="performance",
+                        title="Cache miss",
+                        line_number=8,
+                    ),
+                    AuditIssue(
+                        task_id=REPORT_TASK_ID,
+                        file_path="config.py",
+                        severity="medium",
+                        issue_type="bug",
+                        title="Misconfigured retry",
+                        created_at=datetime(2000, 1, 1, tzinfo=UTC),
+                        code_snippet='password: str = "fixture password"\nurl = "https://user:fixture-auth@example.invalid"',
+                    ),
+                    AuditIssue(
+                        task_id=REPORT_TASK_ID,
+                        file_path="docs/`sample`.md",
+                        severity="critical",
+                        issue_type="security",
+                        title="Exposed credential",
+                        line_number=12,
+                        column_number=4,
+                        description="Quoted ![image](https://example.invalid/image) in a document.",
+                        code_snippet='  API_KEY = "fixture-code-secret"\n```\n# literal code\n````\n  end()\n',
+                        suggestion="Load the credential at runtime.",
+                        status="resolved",
+                        ai_explanation=json.dumps(
+                            {
+                                "what": "发现明文凭据",
+                                "why": "Bearer fixture-ai-secret",
+                                "how": "Remove ghp_fixtureToken from source.",
+                            }
+                        ),
+                    ),
+                    AuditIssue(
+                        task_id="private",
+                        file_path="private.txt",
+                        severity="critical",
+                        issue_type="security",
+                        title="Other task's issue",
+                    ),
+                ]
+            )
             await db.commit()
             monkeypatch.setitem(app.dependency_overrides, get_db, lambda: db)
             monkeypatch.setitem(app.dependency_overrides, deps.get_current_user, lambda: owner)
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app), base_url="http://test"
+            ) as client:
                 yield client
     finally:
         await engine.dispose()
@@ -619,30 +785,58 @@ async def test_markdown_report_download(task_report_client):
     response = await task_report_client.get(f"/api/v1/tasks/{REPORT_TASK_ID}/report/markdown")
     assert response.status_code == 200
     assert response.headers["content-type"] == "text/markdown; charset=utf-8"
-    assert response.headers["content-disposition"] == 'attachment; filename="audit-report-12345678.md"'
+    assert (
+        response.headers["content-disposition"] == 'attachment; filename="audit-report-12345678.md"'
+    )
     md = response.content.decode("utf-8")
 
-    for value in ("# DeepAudit 逐文件扫描报告", "审计示例", REPORT_TASK_ID, "feature/reports",
-                  "completed", "83.5/100", "7/9", "234", "问题汇总（5）"):
+    for value in (
+        "# DeepAudit 逐文件扫描报告",
+        "审计示例",
+        REPORT_TASK_ID,
+        "feature/reports",
+        "completed",
+        "83.5/100",
+        "7/9",
+        "234",
+        "问题汇总（5）",
+    ):
         assert value in md
     timestamp = re.search(r"\*\*导出时间 \(UTC\)\*\*: (.+)", md).group(1)
-    assert datetime.fromisoformat(timestamp).tzinfo == timezone.utc
+    assert datetime.fromisoformat(timestamp).tzinfo == UTC
     for category in ("critical", "high", "low", "security", "performance", "style"):
         assert f"| {category} | 1 |" in md
     assert "| medium | 2 |" in md
     assert "| bug | 2 |" in md
     assert "| maintainability | 0 |" in md
     assert re.findall(r"^### (.+)$", md, re.M) == [
-        "1. [CRITICAL] Exposed credential", "2. [HIGH] Cache miss",
-        "3. [MEDIUM] Missing return", "4. [MEDIUM] Misconfigured retry", "5. [LOW] Legacy title",
+        "1. [CRITICAL] Exposed credential",
+        "2. [HIGH] Cache miss",
+        "3. [MEDIUM] Missing return",
+        "4. [MEDIUM] Misconfigured retry",
+        "5. [LOW] Legacy title",
     ]
-    for value in ("resolved", "false_positive", "docs/`sample`.md:12:4", "cache.py:8", "module.py (列 5)",
-                  "Repository scan description", "Load the credential at runtime.", "发现明文凭据",
-                  "An earlier exit can skip the return."):
+    for value in (
+        "resolved",
+        "false_positive",
+        "docs/`sample`.md:12:4",
+        "cache.py:8",
+        "module.py (列 5)",
+        "Repository scan description",
+        "Load the credential at runtime.",
+        "发现明文凭据",
+        "An earlier exit can skip the return.",
+    ):
         assert value in md
     assert "\n`````\n  API_KEY = [REDACTED]\n```\n# literal code\n````\n  end()\n`````\n" in md
-    for private in ("fixture-code-secret", "fixture-ai-secret", "ghp_fixtureToken", "fixture password",
-                    "fixture-auth", "Other task's issue"):
+    for private in (
+        "fixture-code-secret",
+        "fixture-ai-secret",
+        "ghp_fixtureToken",
+        "fixture password",
+        "fixture-auth",
+        "Other task's issue",
+    ):
         assert private not in md
     assert "![image](" not in md
 
@@ -650,7 +844,10 @@ async def test_markdown_report_download(task_report_client):
 async def test_markdown_report_empty_task(task_report_client):
     response = await task_report_client.get(f"/api/v1/tasks/{quote('空#task')}/report/markdown")
     assert response.status_code == 200
-    assert response.headers["content-disposition"] == "attachment; filename*=UTF-8''audit-report-%E7%A9%BA%23task.md"
+    assert (
+        response.headers["content-disposition"]
+        == "attachment; filename*=UTF-8''audit-report-%E7%A9%BA%23task.md"
+    )
     assert "| critical | 0 |" in response.text
     assert "| security | 0 |" in response.text
     assert "暂无问题记录" in response.text
@@ -666,9 +863,16 @@ async def test_markdown_report_access(task_report_client, task_id, status):
 
 def test_markdown_report_without_weasyprint():
     # A fresh interpreter also catches eager imports on machines that can render PDFs.
-    subprocess.run([sys.executable, "-c", """
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
 import sys
 sys.modules["weasyprint"] = None
 from app.services.report_generator import ReportGenerator
 assert "standalone-task" in ReportGenerator.generate_task_markdown_report({"id": "standalone-task"}, [])
-"""], check=True)
+""",
+        ],
+        check=True,
+    )

@@ -6,13 +6,12 @@ from pathlib import Path
 from time import perf_counter
 
 import pytest
-from tree_sitter_language_pack import get_parser
-
 from app.services.audit_engine.agents.slicer import RiskWeightedSlicer
 from app.services.audit_engine.intelligence import CodeIndex, CodeIntelligenceService
 from app.services.audit_engine.intelligence._grammars import first
 from app.services.audit_engine.sandbox import LocalProcessSandbox
 from app.services.audit_engine.sast.normalizer import make_signal
+from tree_sitter_language_pack import get_parser
 
 GOLDEN = Path(__file__).resolve().parents[2] / "eval/fixtures/golden_v1"
 CASES = json.loads((GOLDEN / "manifest.json").read_text())["cases"]
@@ -119,44 +118,61 @@ async def test_mybatis_statement_spans_signatures_and_navigation(tmp_path):
         assert summary.languages == {"xml": 1} and summary.frameworks == ["MyBatis"]
         symbols = index.get_file_outline(path)
         assert [(s.name, s.line_start, s.line_end) for s in symbols] == [
-            ("findUsers", 3, 7), ("addUser", 8, 8), ("rename", 9, 11),
-            ("removeUser", 12, 12), ("columns", 13, 13),
+            ("findUsers", 3, 7),
+            ("addUser", 8, 8),
+            ("rename", 9, 11),
+            ("removeUser", 12, 12),
+            ("columns", 13, 13),
         ]
-        assert all(s.kind == "query" and s.qualified_name == f"com.example.dao.UserMapper.{s.name}"
-                   for s in symbols)
+        assert all(
+            s.kind == "query" and s.qualified_name == f"com.example.dao.UserMapper.{s.name}"
+            for s in symbols
+        )
         query = symbols[0]
-        assert query.signature == '<select\n      id="findUsers" parameterType="Filter" resultType="User">'
+        assert (
+            query.signature
+            == '<select\n      id="findUsers" parameterType="Filter" resultType="User">'
+        )
         assert symbols[2].signature == "<update id='rename'>"
         service = CodeIntelligenceService(index, LocalProcessSandbox())
         assert await service.code_search("findUsers", mode="fts", language="xml") == [query]
         nav = await service.symbol_nav("goto_definition", query.qualified_name, file_path=path)
         assert [s["symbol_id"] for s in nav["results"]] == [query.symbol_id]
-        assert service.read_code(path, "symbol", symbol_name="rename").splitlines()[-1] == "11:   </update>"
+        assert (
+            service.read_code(path, "symbol", symbol_name="rename").splitlines()[-1]
+            == "11:   </update>"
+        )
         await service.close()
 
 
-@pytest.mark.parametrize("sql", [
-    '<select id="list">SELECT id FROM users ORDER BY ${sort}</select>',
-    '<select id="list">SELECT &#36;{a &lt; b ? first : second} FROM users</select>',
-    '<sql id="order"><if test="sort != null"><![CDATA[ORDER BY ${sort}]]></if></sql>',
-])
+@pytest.mark.parametrize(
+    "sql",
+    [
+        '<select id="list">SELECT id FROM users ORDER BY ${sort}</select>',
+        '<select id="list">SELECT &#36;{a &lt; b ? first : second} FROM users</select>',
+        '<sql id="order"><if test="sort != null"><![CDATA[ORDER BY ${sort}]]></if></sql>',
+    ],
+)
 def test_mybatis_interpolation_risk_and_mapper_interface_slices(tmp_path, sql):
     mapper = "src/main/resources/mapper/UserMapper.xml"
     safe = "src/main/resources/lookups/ById.xml"
     interface = "src/main/java/com/example/SafeLookup.java"
     unrelated = "src/main/java/other/SafeLookup.java"
-    write_files(tmp_path, {
-        mapper: f'<mapper namespace="com.example.UserMapper">{sql}</mapper>',
-        safe: r"""<mapper namespace="com.example.SafeLookup">
+    write_files(
+        tmp_path,
+        {
+            mapper: f'<mapper namespace="com.example.UserMapper">{sql}</mapper>',
+            safe: r"""<mapper namespace="com.example.SafeLookup">
           <resultMap id="user" type="${userType}"/>
           <select id="byId"><!-- ORDER BY ${ignored} -->
             SELECT id FROM users WHERE id = #{id} AND label = '\${literal}'
             <include refid="${fragment}"/>
           </select>
         </mapper>""",
-        interface: "package com.example; public interface SafeLookup { int byId(int id); }",
-        unrelated: "package other; public interface SafeLookup { int byId(int id); }",
-    })
+            interface: "package com.example; public interface SafeLookup { int byId(int id); }",
+            unrelated: "package other; public interface SafeLookup { int byId(int id); }",
+        },
+    )
     with CodeIndex(tmp_path) as index:
         records = {f.file_path: f for f in index.build().high_risk_files}
         assert {"sql", "mybatis_sql_interpolation"} <= set(records[mapper].risk_tags)
@@ -169,21 +185,29 @@ def test_mybatis_interpolation_risk_and_mapper_interface_slices(tmp_path, sql):
         assert any({safe, interface} <= set(s.target_files) for s in slices)
         assert all(unrelated not in s.target_files for s in slices)
         low = make_signal("semgrep", "style", mapper, 1, 1, "Style", "low")
-        assert any(low.signal_id in s.signal_ids and s.priority == "P1" for s in slicer.plan(index, [low]))
+        assert any(
+            low.signal_id in s.signal_ids and s.priority == "P1" for s in slicer.plan(index, [low])
+        )
 
 
 def test_mybatis_doctype_unnamespaced_and_incomplete_mappers(tmp_path):
-    write_files(tmp_path, {
-        "dtd/empty.xml": '<!DOCTYPE mapper SYSTEM "https://mybatis.org/dtd/mybatis-3-mapper.dtd">\n<mapper/>',
-        "fragment.xml": '<mapper><sql id="col&#117;mns"/></mapper>',
-        "unfinished.xml": '<mapper namespace="demo.Users">\n<select id="one">SELECT 1</select>\n',
-    })
+    write_files(
+        tmp_path,
+        {
+            "dtd/empty.xml": '<!DOCTYPE mapper SYSTEM "https://mybatis.org/dtd/mybatis-3-mapper.dtd">\n<mapper/>',
+            "fragment.xml": '<mapper><sql id="col&#117;mns"/></mapper>',
+            "unfinished.xml": '<mapper namespace="demo.Users">\n<select id="one">SELECT 1</select>\n',
+        },
+    )
     with CodeIndex(tmp_path) as index:
         assert index.build().indexed_files == 3
         assert index.get_repo_map("dtd").frameworks == ["MyBatis"]
-        fragment, = index.get_file_outline("fragment.xml")
-        assert (fragment.qualified_name, fragment.signature) == ("columns", '<sql id="col&#117;mns"/>')
-        query, = index.get_file_outline("unfinished.xml")
+        (fragment,) = index.get_file_outline("fragment.xml")
+        assert (fragment.qualified_name, fragment.signature) == (
+            "columns",
+            '<sql id="col&#117;mns"/>',
+        )
+        (query,) = index.get_file_outline("unfinished.xml")
         assert (query.qualified_name, query.line_start, query.line_end) == ("demo.Users.one", 2, 2)
 
 
@@ -402,7 +426,9 @@ title({ value: "ready" });
         (risky,) = summary.high_risk_files
         assert risky.file_path == "App.vue" and "xss" in risky.risk_tags and risky.risk_score > 0
 
-        outline = {s.name: (s.kind, s.line_start, s.line_end) for s in index.get_file_outline("App.vue")}
+        outline = {
+            s.name: (s.kind, s.line_start, s.line_end) for s in index.get_file_outline("App.vue")
+        }
         assert outline == {
             "App.vue": ("module", 1, 15),
             "Props": ("interface", 10, 10),
@@ -416,8 +442,10 @@ title({ value: "ready" });
                 "SELECT file_path, line, resolved_file_path FROM imports ORDER BY file_path, line"
             ).fetchall()
         assert imports == [
-            ("App.vue", 4, "labels.ts"), ("App.vue", 9, "Card.vue"),
-            ("Card.vue", 2, "labels.ts"), ("main.js", 1, "Card.vue"),
+            ("App.vue", 4, "labels.ts"),
+            ("App.vue", 9, "Card.vue"),
+            ("Card.vue", 2, "labels.ts"),
+            ("main.js", 1, "Card.vue"),
         ]
         for name, path, sites in (
             ("label", "labels.ts", [("App.vue", 5), ("render", 4)]),
@@ -432,14 +460,17 @@ title({ value: "ready" });
 
 
 def test_vue_tsx_and_template_only_components(tmp_path):
-    write_files(tmp_path, {
-        "Label.vue": """<script setup lang="tsx">
+    write_files(
+        tmp_path,
+        {
+            "Label.vue": """<script setup lang="tsx">
 interface Props { text: string }
 const view = (props: Props) => <b>{format(props.text)}</b>;
 </script>
 """,
-        "Static.vue": '<template><div v-html="content"></div></template>',
-    })
+            "Static.vue": '<template><div v-html="content"></div></template>',
+        },
+    )
     with CodeIndex(tmp_path) as index:
         summary = index.build()
         assert summary.languages == {"vue": 2} and summary.frameworks == ["Vue"]
@@ -451,7 +482,9 @@ const view = (props: Props) => <b>{format(props.text)}</b>;
         assert risky.file_path == "Static.vue" and "xss" in risky.risk_tags
 
 
-@pytest.mark.parametrize("sink", ["el.innerHTML = text", "document.write(text)", "{ dangerouslySetInnerHTML: value }"])
+@pytest.mark.parametrize(
+    "sink", ["el.innerHTML = text", "document.write(text)", "{ dangerouslySetInnerHTML: value }"]
+)
 def test_vue_script_html_sinks(tmp_path, sink):
     write_files(tmp_path, {"Render.vue": f"<script>const render = () => ({sink});</script>"})
     with CodeIndex(tmp_path) as index:

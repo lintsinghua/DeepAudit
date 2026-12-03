@@ -8,7 +8,7 @@ import re
 import socket
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Optional, Dict, Any, List
+from typing import Any, Optional
 from urllib.parse import urlsplit
 
 from app.core.config import settings
@@ -18,18 +18,19 @@ from app.utils.redaction import redact_secrets
 
 class LLMProvider(str, Enum):
     """支持的LLM提供商类型"""
-    GEMINI = "gemini"        # Google Gemini
-    OPENAI = "openai"        # OpenAI (GPT系列)
+
+    GEMINI = "gemini"  # Google Gemini
+    OPENAI = "openai"  # OpenAI (GPT系列)
     OPENROUTER = "openrouter"
-    CLAUDE = "claude"        # Anthropic Claude
-    QWEN = "qwen"            # 阿里云通义千问
-    DEEPSEEK = "deepseek"    # DeepSeek
-    ZHIPU = "zhipu"          # 智谱AI (GLM系列)
-    MOONSHOT = "moonshot"    # 月之暗面 Kimi
-    BAIDU = "baidu"          # 百度文心一言
-    MINIMAX = "minimax"      # MiniMax
-    DOUBAO = "doubao"        # 字节豆包
-    OLLAMA = "ollama"        # Ollama 本地大模型
+    CLAUDE = "claude"  # Anthropic Claude
+    QWEN = "qwen"  # 阿里云通义千问
+    DEEPSEEK = "deepseek"  # DeepSeek
+    ZHIPU = "zhipu"  # 智谱AI (GLM系列)
+    MOONSHOT = "moonshot"  # 月之暗面 Kimi
+    BAIDU = "baidu"  # 百度文心一言
+    MINIMAX = "minimax"  # MiniMax
+    DOUBAO = "doubao"  # 字节豆包
+    OLLAMA = "ollama"  # Ollama 本地大模型
 
     XAI = "xai"
     MISTRAL = "mistral"
@@ -44,22 +45,23 @@ class LLMProvider(str, Enum):
 @dataclass
 class LLMConfig:
     """LLM配置"""
+
     provider: LLMProvider
     api_key: str
     model: str
-    base_url: Optional[str] = None
+    base_url: str | None = None
     timeout: int = 150
     temperature: float = 0.2
     max_tokens: int = 4096
-    top_p: Optional[float] = None
+    top_p: float | None = None
     frequency_penalty: float = 0
     presence_penalty: float = 0
-    custom_headers: Dict[str, str] = field(default_factory=dict)
-    reasoning_effort: Optional[str] = None
-    llm_first_token_timeout: Optional[float] = None
-    llm_stream_timeout: Optional[float] = None
+    custom_headers: dict[str, str] = field(default_factory=dict)
+    reasoning_effort: str | None = None
+    llm_first_token_timeout: float | None = None
+    llm_stream_timeout: float | None = None
 
-    def output_token_limit(self, requested: Optional[int] = None, effort: Optional[str] = None) -> int:
+    def output_token_limit(self, requested: int | None = None, effort: str | None = None) -> int:
         if requested is not None:
             return requested
         if (effort or self.reasoning_effort) not in (None, "none"):
@@ -80,22 +82,31 @@ class LLMConfig:
 @dataclass
 class LLMMessage:
     """LLM请求消息"""
+
     role: str
-    content: Optional[str] = ""
-    tool_calls: Optional[List[Dict[str, Any]]] = None
-    tool_call_id: Optional[str] = None
-    name: Optional[str] = None
-    reasoning_content: Optional[str] = None
+    content: str | None = ""
+    tool_calls: list[dict[str, Any]] | None = None
+    tool_call_id: str | None = None
+    name: str | None = None
+    reasoning_content: str | None = None
 
     @classmethod
-    def from_dict(cls, message: Dict[str, Any]) -> "LLMMessage":
-        return cls(role=message["role"], content=message.get("content", ""),
-                   tool_calls=message.get("tool_calls"), tool_call_id=message.get("tool_call_id"),
-                   name=message.get("name"), reasoning_content=message.get("reasoning_content"))
+    def from_dict(cls, message: dict[str, Any]) -> "LLMMessage":
+        return cls(
+            role=message["role"],
+            content=message.get("content", ""),
+            tool_calls=message.get("tool_calls"),
+            tool_call_id=message.get("tool_call_id"),
+            name=message.get("name"),
+            reasoning_content=message.get("reasoning_content"),
+        )
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         message = {"role": self.role, "content": self.content}
-        fields = {"assistant": ("tool_calls", "reasoning_content"), "tool": ("tool_call_id", "name")}
+        fields = {
+            "assistant": ("tool_calls", "reasoning_content"),
+            "tool": ("tool_call_id", "name"),
+        }
         for key in fields.get(self.role, ()):
             value = getattr(self, key)
             if value is not None:
@@ -106,50 +117,54 @@ class LLMMessage:
 @dataclass
 class LLMRequest:
     """LLM请求参数"""
-    messages: List[LLMMessage]
-    temperature: Optional[float] = None
-    max_tokens: Optional[int] = None
-    top_p: Optional[float] = None
+
+    messages: list[LLMMessage]
+    temperature: float | None = None
+    max_tokens: int | None = None
+    top_p: float | None = None
     stream: bool = False
-    tools: Optional[List[Dict[str, Any]]] = None
-    tool_choice: Optional[Any] = None
-    parallel_tool_calls: Optional[bool] = None
-    reasoning_effort: Optional[str] = None
-    extra_body: Optional[Dict[str, Any]] = None
-    custom_headers: Optional[Dict[str, str]] = None
+    tools: list[dict[str, Any]] | None = None
+    tool_choice: Any | None = None
+    parallel_tool_calls: bool | None = None
+    reasoning_effort: str | None = None
+    extra_body: dict[str, Any] | None = None
+    custom_headers: dict[str, str] | None = None
 
 
 @dataclass
 class LLMUsage:
     """Token使用统计"""
+
     prompt_tokens: int
     completion_tokens: int
     total_tokens: int
     cached_tokens: int = 0
     reasoning_tokens: int = 0
-    cost_usd: Optional[float] = None
+    cost_usd: float | None = None
 
 
 @dataclass
 class LLMResponse:
     """LLM响应"""
+
     content: str
-    model: Optional[str] = None
-    usage: Optional[LLMUsage] = None
-    finish_reason: Optional[str] = None
-    tool_calls: Optional[List[Dict[str, Any]]] = None
-    reasoning_content: Optional[str] = None
+    model: str | None = None
+    usage: LLMUsage | None = None
+    finish_reason: str | None = None
+    tool_calls: list[dict[str, Any]] | None = None
+    reasoning_content: str | None = None
 
 
 class LLMError(Exception):
     """LLM错误"""
+
     def __init__(
         self,
         message: str,
-        provider: Optional[LLMProvider] = None,
-        status_code: Optional[int] = None,
-        original_error: Optional[Any] = None,
-        api_response: Optional[str] = None
+        provider: LLMProvider | None = None,
+        status_code: int | None = None,
+        original_error: Any | None = None,
+        api_response: str | None = None,
     ):
         super().__init__(message)
         self.provider = provider
@@ -165,28 +180,44 @@ _FATAL_LLM_MESSAGES = {
 }
 
 
-def llm_error_status(error: BaseException | str, *, status_code: int | None = None,
-                     api_response: str | None = None) -> int | None:
+def llm_error_status(
+    error: BaseException | str, *, status_code: int | None = None, api_response: str | None = None
+) -> int | None:
     """Use the provider status first. Some providers report depleted credit as a 429."""
-    status = (getattr(error, "status_code", None) or getattr(getattr(error, "response", None), "status_code", None)
-              or status_code)
+    status = (
+        getattr(error, "status_code", None)
+        or getattr(getattr(error, "response", None), "status_code", None)
+        or status_code
+    )
     message = f"{error} {getattr(error, 'code', '')} {api_response or getattr(error, 'api_response', '') or ''}".lower()
     if status is None:
-        match = re.search(r"\b(?:http(?: error)?|status[_ ]code|error code)\s*[:=]?\s*(401|402|403|429)\b", message)
+        match = re.search(
+            r"\b(?:http(?: error)?|status[_ ]code|error code)\s*[:=]?\s*(401|402|403|429)\b",
+            message,
+        )
         if match:
             status = int(match[1])
     if status in _FATAL_LLM_MESSAGES:
         return status
-    if re.search(r"insufficient[_ -](?:quota|credits?|balance|funds)|payment required|out of credits|"
-                 r"not enough credits|credit balance is too low|exceeded your current quota|"
-                 r"billing[_ -]hard[_ -]limit|quota (?:(?:is|has been) )?exhausted|"
-                 r"余额不足|配额已用尽|额度已用尽|请充值", message):
+    if re.search(
+        r"insufficient[_ -](?:quota|credits?|balance|funds)|payment required|out of credits|"
+        r"not enough credits|credit balance is too low|exceeded your current quota|"
+        r"billing[_ -]hard[_ -]limit|quota (?:(?:is|has been) )?exhausted|"
+        r"余额不足|配额已用尽|额度已用尽|请充值",
+        message,
+    ):
         return 402
     if status is None:
-        if re.search(r"authenticationerror|authentication failed|unauthorized|(?:invalid|incorrect|expired)[_ -]api[_ -]key|"
-                     r"api[_ -]key\s*(?:(?:is |has )?(?:invalid|expired)|无效|已过期|未配置)|认证失败", message):
+        if re.search(
+            r"authenticationerror|authentication failed|unauthorized|(?:invalid|incorrect|expired)[_ -]api[_ -]key|"
+            r"api[_ -]key\s*(?:(?:is |has )?(?:invalid|expired)|无效|已过期|未配置)|认证失败",
+            message,
+        ):
             return 401
-        if re.search(r"permissiondeniederror|permission denied|insufficient permissions?|forbidden|无访问权限", message):
+        if re.search(
+            r"permissiondeniederror|permission denied|insufficient permissions?|forbidden|无访问权限",
+            message,
+        ):
             return 403
     return status
 
@@ -209,16 +240,25 @@ class FatalLLMError(LLMError):
     """An account or credential failure shared by all calls using this configuration."""
 
     @classmethod
-    def from_provider(cls, error: Exception | str, config: LLMConfig, *, status_code: int | None = None,
-                      api_response: str | None = None) -> Optional["FatalLLMError"]:
+    def from_provider(
+        cls,
+        error: Exception | str,
+        config: LLMConfig,
+        *,
+        status_code: int | None = None,
+        api_response: str | None = None,
+    ) -> Optional["FatalLLMError"]:
         if isinstance(error, cls):
             return error
         status = llm_error_status(error, status_code=status_code, api_response=api_response)
         if status not in _FATAL_LLM_MESSAGES:
             return None
         reason = _FATAL_LLM_MESSAGES[status]
-        detail = sanitized_llm_detail(api_response or getattr(error, "api_response", None) or str(error),
-                                      config.api_key, *config.custom_headers.values())
+        detail = sanitized_llm_detail(
+            api_response or getattr(error, "api_response", None) or str(error),
+            config.api_key,
+            *config.custom_headers.values(),
+        )
         message = f"{reason} (HTTP {status})"
         if detail and detail not in message:
             message += f": {detail}"
@@ -226,7 +266,7 @@ class FatalLLMError(LLMError):
 
 
 # 各平台默认模型
-DEFAULT_MODELS: Dict[LLMProvider, str] = {
+DEFAULT_MODELS: dict[LLMProvider, str] = {
     LLMProvider.GEMINI: "gemini-4-carbon",
     LLMProvider.OPENAI: "gpt-6.2-astra",
     LLMProvider.OPENROUTER: "deepseek/deepseek-v4.1-flash-1017",
@@ -251,7 +291,7 @@ DEFAULT_MODELS: Dict[LLMProvider, str] = {
 
 
 # 各平台API端点
-DEFAULT_BASE_URLS: Dict[LLMProvider, str] = {
+DEFAULT_BASE_URLS: dict[LLMProvider, str] = {
     LLMProvider.OPENAI: "https://api.openai.com/v1",
     LLMProvider.OPENROUTER: "https://openrouter.ai/api/v1",
     LLMProvider.QWEN: "https://dashscope.aliyuncs.com/compatible-mode/v1",
@@ -286,8 +326,10 @@ EMBEDDING_BASE_URLS = {
 
 
 def validate_model_name(model: str) -> str:
-    if any(not re.fullmatch(r"[A-Za-z0-9_:.@+-]+", part) or part in (".", "..")
-           for part in model.split("/")):
+    if any(
+        not re.fullmatch(r"[A-Za-z0-9_:.@+-]+", part) or part in (".", "..")
+        for part in model.split("/")
+    ):
         raise ValueError("模型名称格式无效")
     return model
 
@@ -305,8 +347,12 @@ def custom_endpoints_enabled() -> bool:
 
 
 def operator_endpoints() -> set[str]:
-    urls = (settings.LLM_BASE_URL, settings.OPENAI_BASE_URL, settings.OLLAMA_BASE_URL,
-            *(explicit_endpoints() - {"*"}))
+    urls = (
+        settings.LLM_BASE_URL,
+        settings.OPENAI_BASE_URL,
+        settings.OLLAMA_BASE_URL,
+        *(explicit_endpoints() - {"*"}),
+    )
     return {url.strip().rstrip("/") for url in urls if url}
 
 
@@ -315,31 +361,42 @@ def is_allowlisted_endpoint(value: str) -> bool:
     return value.rstrip("/") in operator_endpoints() | {url.rstrip("/") for url in urls if url}
 
 
-def trusted_model_endpoint(value: Optional[str]) -> Optional[str]:
+def trusted_model_endpoint(value: str | None) -> str | None:
     if not value:
         return value
     if any(ord(c) <= 32 or ord(c) == 127 for c in value) or any(c in value for c in "\\?#"):
         raise ValueError(_ENDPOINT_ERROR)
     url = urlsplit(value)
-    if (url.scheme not in {"http", "https"} or not url.hostname or url.username is not None
-            or url.password is not None or url.port == 0):
+    if (
+        url.scheme not in {"http", "https"}
+        or not url.hostname
+        or url.username is not None
+        or url.password is not None
+        or url.port == 0
+    ):
         raise ValueError(_ENDPOINT_ERROR)
     candidate = value.rstrip("/")
     if is_allowlisted_endpoint(candidate):
         return candidate
-    if not custom_endpoints_enabled() or (url.scheme != "https" and "*" not in explicit_endpoints()):
+    if not custom_endpoints_enabled() or (
+        url.scheme != "https" and "*" not in explicit_endpoints()
+    ):
         raise ValueError(_ENDPOINT_ERROR)
 
     host = url.hostname.lower().rstrip(".")
     official_hosts = {urlsplit(base).hostname for base in DEFAULT_BASE_URLS.values() if base}
-    if host in official_hosts or host.endswith((".localhost", ".local", ".internal", ".lan", ".home.arpa")):
+    if host in official_hosts or host.endswith(
+        (".localhost", ".local", ".internal", ".lan", ".home.arpa")
+    ):
         raise ValueError(_ENDPOINT_ERROR)
     try:
         ipaddress.ip_address(host)
     except ValueError:
-        if "." not in host or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
-                                      for label in host.split(".")):
-            raise ValueError(_ENDPOINT_ERROR)
+        if "." not in host or not all(
+            re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+            for label in host.split(".")
+        ):
+            raise ValueError(_ENDPOINT_ERROR) from None
     else:
         public_ip(host, _ENDPOINT_ERROR)
     return candidate
@@ -353,7 +410,7 @@ def resolve_public_endpoint(host: str, port: int) -> list[str]:
     return addresses
 
 
-def validate_outbound_endpoint_ip(base_url: Optional[str]) -> None:
+def validate_outbound_endpoint_ip(base_url: str | None) -> None:
     if not base_url or is_allowlisted_endpoint(base_url):
         return
     url = urlsplit(trusted_model_endpoint(base_url))
@@ -364,15 +421,20 @@ def validate_outbound_endpoint_ip(base_url: Optional[str]) -> None:
         pass
 
 
-def parse_custom_headers(value) -> Dict[str, str]:
+def parse_custom_headers(value) -> dict[str, str]:
     if value is None or value == "":
         return {}
     headers = json.loads(value) if isinstance(value, str) else value
     if not isinstance(headers, dict):
         raise ValueError("自定义请求头必须为 JSON 对象")
     for key, item in headers.items():
-        if (not isinstance(key, str) or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", key)
-                or not isinstance(item, str) or "\r" in item or "\n" in item
-                or key.lower() in {"host", "content-length", "transfer-encoding", "connection"}):
+        if (
+            not isinstance(key, str)
+            or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", key)
+            or not isinstance(item, str)
+            or "\r" in item
+            or "\n" in item
+            or key.lower() in {"host", "content-length", "transfer-encoding", "connection"}
+        ):
             raise ValueError("自定义请求头格式无效")
     return dict(headers)

@@ -7,9 +7,9 @@ import json
 import logging
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextvars import ContextVar
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from functools import partial
-from typing import Any, Literal, Optional
+from typing import Any, Literal
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -96,20 +96,20 @@ _VALID_FINDING_STATUSES = {
 
 class AgentTaskCreate(BaseModel):
     project_id: str = Field(..., description="项目 ID")
-    name: Optional[str] = Field(None, description="任务名称")
-    description: Optional[str] = Field(None, description="任务描述")
+    name: str | None = Field(None, description="任务名称")
+    description: str | None = Field(None, description="任务描述")
     engine_mode: Literal["standard", "deep_joern", "deep_codeql"] = EngineMode.STANDARD
-    audit_profile: Optional[Literal["quick", "standard", "deep"]] = AuditProfile.DEEP
+    audit_profile: Literal["quick", "standard", "deep"] | None = AuditProfile.DEEP
     max_concurrency: int = Field(6, ge=1, le=16)
-    audit_scope: Optional[dict[str, Any]] = None
-    target_vulnerabilities: Optional[list[str]] = None
+    audit_scope: dict[str, Any] | None = None
+    target_vulnerabilities: list[str] | None = None
     verification_level: str = Field("sandbox")
-    branch_name: Optional[str] = None
-    exclude_patterns: Optional[list[str]] = None
-    target_files: Optional[list[str]] = None
+    branch_name: str | None = None
+    exclude_patterns: list[str] | None = None
+    target_files: list[str] | None = None
     max_iterations: int = Field(50, ge=1, le=200)
-    token_budget: Optional[int] = Field(None, ge=0)
-    timeout_seconds: Optional[int] = Field(None, ge=0, le=86400)
+    token_budget: int | None = Field(None, ge=0)
+    timeout_seconds: int | None = Field(None, ge=0, le=86400)
 
     @field_validator("audit_profile")
     @classmethod
@@ -118,10 +118,10 @@ class AgentTaskCreate(BaseModel):
 
 
 class AgentTaskResumeRequest(BaseModel):
-    checkpoint_id: Optional[str] = None
-    token_budget: Optional[int] = Field(None, ge=0)
-    additional_token_budget: Optional[int] = Field(None, ge=1000)
-    timeout_seconds: Optional[int] = Field(None, ge=0, le=86400)
+    checkpoint_id: str | None = None
+    token_budget: int | None = Field(None, ge=0)
+    additional_token_budget: int | None = Field(None, ge=1000)
+    timeout_seconds: int | None = Field(None, ge=0, le=86400)
 
 
 class AgentTaskResponse(BaseModel):
@@ -129,20 +129,20 @@ class AgentTaskResponse(BaseModel):
 
     id: str
     project_id: str
-    name: Optional[str] = None
-    description: Optional[str] = None
+    name: str | None = None
+    description: str | None = None
     task_type: str = "agent_audit"
     status: str
-    current_phase: Optional[str] = None
-    current_step: Optional[str] = None
+    current_phase: str | None = None
+    current_step: str | None = None
     engine_version: str = "v2"
     engine_mode: str = EngineMode.STANDARD
     audit_profile: str = AuditProfile.STANDARD
     max_concurrency: int = 6
     token_budget: int | None = None
-    timeout_seconds: Optional[int] = None
-    repo_stats: Optional[dict[str, Any]] = None
-    attack_surface_summary: Optional[dict[str, Any]] = None
+    timeout_seconds: int | None = None
+    repo_stats: dict[str, Any] | None = None
+    attack_surface_summary: dict[str, Any] | None = None
     slices_total: int = 0
     slices_completed: int = 0
     signals_total: int = 0
@@ -151,7 +151,7 @@ class AgentTaskResponse(BaseModel):
     tokens_prompt: int = 0
     tokens_completion: int = 0
     tokens_cached: int = 0
-    estimated_cost_usd: Optional[float] = None
+    estimated_cost_usd: float | None = None
     total_files: int = 0
     indexed_files: int = 0
     analyzed_files: int = 0
@@ -168,60 +168,65 @@ class AgentTaskResponse(BaseModel):
     medium_count: int = 0
     low_count: int = 0
     quality_score: float = 0.0
-    security_score: Optional[float] = None
+    security_score: float | None = None
     progress_percentage: float = 0.0
     created_at: datetime
-    started_at: Optional[datetime] = None
-    completed_at: Optional[datetime] = None
-    active_duration_ms: Optional[int] = Field(None, validation_alias=AliasChoices(
-        "active_duration_ms", AliasPath("audit_plan", "active_duration_ms")))
-    run_started_at: Optional[datetime] = Field(
-        None, validation_alias=AliasChoices("run_started_at", AliasPath("audit_plan", "run_started_at")),
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+    active_duration_ms: int | None = Field(
+        None,
+        validation_alias=AliasChoices(
+            "active_duration_ms", AliasPath("audit_plan", "active_duration_ms")
+        ),
+    )
+    run_started_at: datetime | None = Field(
+        None,
+        validation_alias=AliasChoices("run_started_at", AliasPath("audit_plan", "run_started_at")),
         description="UTC anchor for advancing active_duration_ms between running snapshots.",
     )
-    audit_scope: Optional[dict[str, Any]] = None
-    target_vulnerabilities: Optional[list[str]] = None
-    verification_level: Optional[str] = None
-    exclude_patterns: Optional[list[str]] = None
-    target_files: Optional[list[str]] = None
-    error_message: Optional[str] = None
+    audit_scope: dict[str, Any] | None = None
+    target_vulnerabilities: list[str] | None = None
+    verification_level: str | None = None
+    exclude_patterns: list[str] | None = None
+    target_files: list[str] | None = None
+    error_message: str | None = None
 
 
 class AgentFindingResponse(BaseModel):
     id: str
-    candidate_id: Optional[str] = None
+    candidate_id: str | None = None
     task_id: str
     vulnerability_type: str
     severity: str
     title: str
-    description: Optional[str] = None
-    file_path: Optional[str] = None
-    line_start: Optional[int] = None
-    line_end: Optional[int] = None
-    code_snippet: Optional[str] = None
+    description: str | None = None
+    file_path: str | None = None
+    line_start: int | None = None
+    line_end: int | None = None
+    code_snippet: str | None = None
     status: str = FindingStatus.NEW
     is_verified: bool = False
     has_poc: bool = False
-    poc_code: Optional[str] = None
-    suggestion: Optional[str] = None
-    fix_code: Optional[str] = None
-    ai_explanation: Optional[str] = None
-    ai_confidence: Optional[float] = None
-    cwe_id: Optional[str] = None
-    original_severity: Optional[str] = None
-    evidence_chain: Optional[list[dict[str, Any]]] = None
-    hard_gate_passed: Optional[bool] = None
-    critic_verdict: Optional[str] = None
-    critic_confidence: Optional[float] = None
-    critic_reasoning: Optional[str] = None
-    counter_evidence: Optional[list[dict[str, Any]]] = None
-    attack_preconditions: Optional[str] = None
+    poc_code: str | None = None
+    suggestion: str | None = None
+    fix_code: str | None = None
+    ai_explanation: str | None = None
+    ai_confidence: float | None = None
+    cwe_id: str | None = None
+    original_severity: str | None = None
+    evidence_chain: list[dict[str, Any]] | None = None
+    hard_gate_passed: bool | None = None
+    critic_verdict: str | None = None
+    critic_confidence: float | None = None
+    critic_reasoning: str | None = None
+    counter_evidence: list[dict[str, Any]] | None = None
+    attack_preconditions: str | None = None
     verification_tier: str = VerificationTier.UNVERIFIED
-    poc_output: Optional[str] = None
-    poc_steps: Optional[list[str]] = None
-    slice_id: Optional[str] = None
-    signal_id: Optional[str] = None
-    fix_description: Optional[str] = None
+    poc_output: str | None = None
+    poc_steps: list[str] | None = None
+    slice_id: str | None = None
+    signal_id: str | None = None
+    fix_description: str | None = None
     created_at: datetime
 
 
@@ -242,9 +247,9 @@ class AuditSliceResponse(BaseModel):
     entry_points: list[str] = Field(default_factory=list)
     signal_ids: list[str] = Field(default_factory=list)
     status: str
-    assigned_agent_id: Optional[str] = None
+    assigned_agent_id: str | None = None
     findings_count: int = 0
-    duration_ms: Optional[int] = 0
+    duration_ms: int | None = 0
 
 
 class AuditSastSignalResponse(BaseModel):
@@ -254,16 +259,16 @@ class AuditSastSignalResponse(BaseModel):
     task_id: str
     tool_name: str
     rule_id: str
-    cwe_id: Optional[str] = None
+    cwe_id: str | None = None
     severity: str
     file_path: str
-    line_start: Optional[int] = None
-    line_end: Optional[int] = None
+    line_start: int | None = None
+    line_end: int | None = None
     message: str
-    snippet: Optional[str] = None
-    cluster_key: Optional[str] = None
+    snippet: str | None = None
+    cluster_key: str | None = None
     triage_status: str
-    linked_finding_id: Optional[str] = None
+    linked_finding_id: str | None = None
 
 
 class AuditBlackboardNoteResponse(BaseModel):
@@ -274,7 +279,7 @@ class AuditBlackboardNoteResponse(BaseModel):
     note_type: str
     note_key: str
     payload: dict[str, Any]
-    author_agent_id: Optional[str] = None
+    author_agent_id: str | None = None
     created_at: datetime
 
 
@@ -282,19 +287,19 @@ class AgentEventResponse(BaseModel):
     id: str
     task_id: str
     event_type: str
-    type: Optional[str] = None
-    agent_id: Optional[str] = None
-    agent_role: Optional[str] = None
-    phase: Optional[str] = None
-    message: Optional[str] = None
-    payload: Optional[dict[str, Any]] = None
-    tool_name: Optional[str] = None
-    tool_input: Optional[Any] = None
-    tool_output: Optional[Any] = None
-    tool_duration_ms: Optional[int] = None
-    finding_id: Optional[str] = None
+    type: str | None = None
+    agent_id: str | None = None
+    agent_role: str | None = None
+    phase: str | None = None
+    message: str | None = None
+    payload: dict[str, Any] | None = None
+    tool_name: str | None = None
+    tool_input: Any | None = None
+    tool_output: Any | None = None
+    tool_duration_ms: int | None = None
+    finding_id: str | None = None
     tokens_used: int = 0
-    metadata: Optional[dict[str, Any]] = None
+    metadata: dict[str, Any] | None = None
     sequence: int
     timestamp: datetime
 
@@ -304,25 +309,25 @@ class AgentTreeNodeResponse(BaseModel):
     agent_id: str
     agent_name: str
     agent_type: str
-    role: Optional[str] = None
-    slice_id: Optional[str] = None
-    parent_agent_id: Optional[str] = None
+    role: str | None = None
+    slice_id: str | None = None
+    parent_agent_id: str | None = None
     depth: int = 0
-    task_description: Optional[str] = None
-    knowledge_modules: Optional[list[str]] = None
+    task_description: str | None = None
+    knowledge_modules: list[str] | None = None
     status: str = "created"
-    result_summary: Optional[str] = None
+    result_summary: str | None = None
     findings_count: int = 0
     iterations: int = 0
     tokens_used: int = 0
     tool_calls: int = 0
-    duration_ms: Optional[int] = None
-    children: list["AgentTreeNodeResponse"] = Field(default_factory=list)
+    duration_ms: int | None = None
+    children: list[AgentTreeNodeResponse] = Field(default_factory=list)
 
 
 class AgentTreeResponse(BaseModel):
     task_id: str
-    root_agent_id: Optional[str] = None
+    root_agent_id: str | None = None
     total_agents: int = 0
     running_agents: int = 0
     completed_agents: int = 0
@@ -342,15 +347,15 @@ class CheckpointResponse(BaseModel):
     tool_calls: int = 0
     findings_count: int = 0
     checkpoint_type: str = "auto"
-    checkpoint_name: Optional[str] = None
-    created_at: Optional[datetime] = None
+    checkpoint_name: str | None = None
+    created_at: datetime | None = None
 
 
 class CheckpointDetailResponse(CheckpointResponse):
     task_id: str
-    parent_agent_id: Optional[str] = None
+    parent_agent_id: str | None = None
     state_data: dict[str, Any] = Field(default_factory=dict)
-    metadata: Optional[dict[str, Any]] = None
+    metadata: dict[str, Any] | None = None
 
 
 class TaskSummaryResponse(BaseModel):
@@ -362,7 +367,7 @@ class TaskSummaryResponse(BaseModel):
     statistics: dict[str, int]
     severity_distribution: dict[str, int]
     vulnerability_types: dict[str, dict[str, int]]
-    duration_seconds: Optional[float] = None
+    duration_seconds: float | None = None
 
 
 # ============ Security & Execution Helpers ============
@@ -371,18 +376,18 @@ class TaskSummaryResponse(BaseModel):
 async def _get_project_root(
     project: Project,
     task_id: str,
-    branch_name: Optional[str] = None,
-    github_token: Optional[str] = None,
-    gitlab_token: Optional[str] = None,
-    gitea_token: Optional[str] = None,
-    ssh_private_key: Optional[str] = None,
-    event_emitter: Optional[Any] = None,
-    cancel_check: Optional[Callable[[], bool]] = None,
+    branch_name: str | None = None,
+    github_token: str | None = None,
+    gitlab_token: str | None = None,
+    gitea_token: str | None = None,
+    ssh_private_key: str | None = None,
+    event_emitter: Any | None = None,
+    cancel_check: Callable[[], bool] | None = None,
     with_fingerprint: bool = False,
     workspace_id: str | None = None,
     *,
-    bitbucket_token: Optional[str] = None,
-    gitblit_token: Optional[str] = None,
+    bitbucket_token: str | None = None,
+    gitblit_token: str | None = None,
 ) -> str | tuple[str, str]:
     """Resolve and stage a project workspace cleanly (tested directly by security regressions)."""
     del event_emitter
@@ -403,17 +408,30 @@ async def _get_project_root(
     )
 
 
-async def _run_agent_task(task_id: str, timeout_seconds: float | None, *, resume: bool = False,
-                          checkpoint_id: Optional[str] = None) -> None:
+async def _run_agent_task(
+    task_id: str,
+    timeout_seconds: float | None,
+    *,
+    resume: bool = False,
+    checkpoint_id: str | None = None,
+) -> None:
     """Thin hook for task execution (patchable by unit/reliability tests)."""
     del timeout_seconds
     run_id = _scheduled_run_id.get() or str(uuid4())
     loader = partial(_get_project_root, workspace_id=run_id, with_fingerprint=True)
-    await run_v2_task_worker(task_id, async_session_factory, workspace_loader=loader, resume=resume,
-                             checkpoint_id=checkpoint_id, scheduled_run_id=run_id)
+    await run_v2_task_worker(
+        task_id,
+        async_session_factory,
+        workspace_loader=loader,
+        resume=resume,
+        checkpoint_id=checkpoint_id,
+        scheduled_run_id=run_id,
+    )
 
 
-async def _execute_agent_task(task_id: str, *, resume: bool = False, checkpoint_id: Optional[str] = None) -> None:
+async def _execute_agent_task(
+    task_id: str, *, resume: bool = False, checkpoint_id: str | None = None
+) -> None:
     """Supervise background v2 task execution with hard timeout and guaranteed task registry cleanup."""
     async with async_session_factory() as db:
         task = await db.get(AgentTask, task_id)
@@ -438,7 +456,7 @@ async def _execute_agent_task(task_id: str, *, resume: bool = False, checkpoint_
             if task is not None:
                 task.status = AgentTaskStatus.FAILED
                 task.error_message = f"任务执行超过 {int(timeout_seconds)} 秒上限"
-                task.completed_at = datetime.now(timezone.utc)
+                task.completed_at = datetime.now(UTC)
                 await db.commit()
     except asyncio.CancelledError:
         pass
@@ -485,7 +503,9 @@ def _serialize_finding(finding: AgentFinding) -> AgentFindingResponse:
 
     return AgentFindingResponse(
         id=finding.id,
-        candidate_id=finding.finding_metadata.get("candidate_id") if isinstance(finding.finding_metadata, dict) else None,
+        candidate_id=finding.finding_metadata.get("candidate_id")
+        if isinstance(finding.finding_metadata, dict)
+        else None,
         task_id=finding.task_id,
         vulnerability_type=finding.vulnerability_type,
         severity=finding.severity,
@@ -518,7 +538,7 @@ def _serialize_finding(finding: AgentFinding) -> AgentFindingResponse:
         slice_id=finding.slice_id,
         signal_id=finding.signal_id,
         fix_description=finding.fix_description or finding.suggestion,
-        created_at=finding.created_at or datetime.now(timezone.utc),
+        created_at=finding.created_at or datetime.now(UTC),
     )
 
 
@@ -542,7 +562,7 @@ def _serialize_event(ev: AgentEvent) -> AgentEventResponse:
         tokens_used=ev.tokens_used or 0,
         metadata=meta or None,
         sequence=ev.sequence or 0,
-        timestamp=ev.created_at or datetime.now(timezone.utc),
+        timestamp=ev.created_at or datetime.now(UTC),
     )
 
 
@@ -559,7 +579,9 @@ def _build_tree_response(task_id: str, rows: list[AgentTreeNode]) -> AgentTreeRe
             parent_agent_id=r.parent_agent_id,
             depth=r.depth or 0,
             task_description=r.task_description,
-            knowledge_modules=r.knowledge_modules if isinstance(r.knowledge_modules, list) else None,
+            knowledge_modules=r.knowledge_modules
+            if isinstance(r.knowledge_modules, list)
+            else None,
             status=r.status or "created",
             result_summary=r.result_summary,
             findings_count=r.findings_count or 0,
@@ -643,10 +665,15 @@ async def create_agent_task(
 
 async def _task_responses(db: AsyncSession, tasks: Sequence[AgentTask]) -> list[AgentTaskResponse]:
     responses = [AgentTaskResponse.model_validate(task) for task in tasks]
-    missing = {r.id: r for r in responses if r.engine_version == "v2" and r.active_duration_ms is None}
+    missing = {
+        r.id: r for r in responses if r.engine_version == "v2" and r.active_duration_ms is None
+    }
     if missing:
-        durations = await db.execute(select(AgentTreeNode.task_id, AgentTreeNode.duration_ms).where(
-            AgentTreeNode.task_id.in_(missing), AgentTreeNode.agent_id == "orchestrator"))
+        durations = await db.execute(
+            select(AgentTreeNode.task_id, AgentTreeNode.duration_ms).where(
+                AgentTreeNode.task_id.in_(missing), AgentTreeNode.agent_id == "orchestrator"
+            )
+        )
         for task_id, duration in durations:
             missing[task_id].active_duration_ms = duration
     return responses
@@ -654,8 +681,8 @@ async def _task_responses(db: AsyncSession, tasks: Sequence[AgentTask]) -> list[
 
 @router.get("/", response_model=list[AgentTaskResponse])
 async def list_agent_tasks(
-    project_id: Optional[str] = None,
-    status: Optional[str] = None,
+    project_id: str | None = None,
+    status: str | None = None,
     skip: int = Query(0, ge=0),
     limit: int = Query(20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
@@ -681,7 +708,7 @@ async def get_agent_task(
     current_user: User = Depends(deps.get_current_user),
 ) -> Any:
     task, _ = await _get_authorized_task(db, task_id, current_user)
-    response, = await _task_responses(db, [task])
+    (response,) = await _task_responses(db, [task])
     return response
 
 
@@ -720,21 +747,36 @@ async def resume_agent_task(
         return {"message": "任务已在运行中", "task_id": task_id}
     plan = task.audit_plan or {}
     if task.status == AgentTaskStatus.COMPLETED:
-        incomplete = await db.scalar(select(AuditSlice.id).where(
-            AuditSlice.task_id == task_id,
-            AuditSlice.status.in_(["pending", "running", "failed"]),
-        ).limit(1))
-        if not (incomplete or task.error_message or plan.get("resumable")
-                or (task.slices_completed or 0) < (task.slices_total or 0)):
+        incomplete = await db.scalar(
+            select(AuditSlice.id)
+            .where(
+                AuditSlice.task_id == task_id,
+                AuditSlice.status.in_(["pending", "running", "failed"]),
+            )
+            .limit(1)
+        )
+        if not (
+            incomplete
+            or task.error_message
+            or plan.get("resumable")
+            or (task.slices_completed or 0) < (task.slices_total or 0)
+        ):
             raise HTTPException(status_code=400, detail="任务已完整完成，无需断点续跑")
-    elif task.status not in {AgentTaskStatus.FAILED, AgentTaskStatus.CANCELLED, AgentTaskStatus.PAUSED}:
+    elif task.status not in {
+        AgentTaskStatus.FAILED,
+        AgentTaskStatus.CANCELLED,
+        AgentTaskStatus.PAUSED,
+    }:
         raise HTTPException(status_code=400, detail=f"当前状态无法断点续跑: {task.status}")
 
     body = body or AgentTaskResumeRequest()
     if body.checkpoint_id is not None:
-        exists = await db.scalar(select(AgentCheckpoint.id).where(
-            AgentCheckpoint.task_id == task_id, AgentCheckpoint.id == body.checkpoint_id,
-        ))
+        exists = await db.scalar(
+            select(AgentCheckpoint.id).where(
+                AgentCheckpoint.task_id == task_id,
+                AgentCheckpoint.id == body.checkpoint_id,
+            )
+        )
         if not exists:
             raise HTTPException(status_code=404, detail="检查点不存在")
     spent = task.tokens_used or 0
@@ -745,24 +787,45 @@ async def resume_agent_task(
         budget = spent + body.additional_token_budget
     elif task.token_budget and task.status == AgentTaskStatus.COMPLETED:
         # The public status also represents partial and budget-exhausted runs.
-        outcome = await db.scalar(select(AgentTreeNode.status).where(
-            AgentTreeNode.task_id == task_id, AgentTreeNode.agent_id == "orchestrator",
-        ))
+        outcome = await db.scalar(
+            select(AgentTreeNode.status).where(
+                AgentTreeNode.task_id == task_id,
+                AgentTreeNode.agent_id == "orchestrator",
+            )
+        )
         if outcome == "budget_exhausted" or (
             outcome is None and (task.error_message or "").startswith("Token 预算已耗尽")
         ):
             budget = spent + 20_000_000
-    queued = {**plan, **worker_identity(), "auto_retry_count": 0, "run_id": None,
-              "run_started_at": datetime.now(timezone.utc).isoformat(), "resume_requested": True,
-              "requested_checkpoint_id": body.checkpoint_id}
-    result = await db.execute(update(AgentTask).where(AgentTask.id == task_id, AgentTask.status == task.status).values(
-        status=AgentTaskStatus.RUNNING, error_message=None, completed_at=None, audit_plan=queued, token_budget=budget,
-        timeout_seconds=(body.timeout_seconds or None) if "timeout_seconds" in body.model_fields_set else task.timeout_seconds,
-    ))
+    queued = {
+        **plan,
+        **worker_identity(),
+        "auto_retry_count": 0,
+        "run_id": None,
+        "run_started_at": datetime.now(UTC).isoformat(),
+        "resume_requested": True,
+        "requested_checkpoint_id": body.checkpoint_id,
+    }
+    result = await db.execute(
+        update(AgentTask)
+        .where(AgentTask.id == task_id, AgentTask.status == task.status)
+        .values(
+            status=AgentTaskStatus.RUNNING,
+            error_message=None,
+            completed_at=None,
+            audit_plan=queued,
+            token_budget=budget,
+            timeout_seconds=(body.timeout_seconds or None)
+            if "timeout_seconds" in body.model_fields_set
+            else task.timeout_seconds,
+        )
+    )
     if result.rowcount != 1:
         return {"message": "任务状态已更新", "task_id": task_id}
     await db.commit()
-    background_tasks.add_task(_execute_agent_task, task_id, resume=True, checkpoint_id=body.checkpoint_id)
+    background_tasks.add_task(
+        _execute_agent_task, task_id, resume=True, checkpoint_id=body.checkpoint_id
+    )
     return {"message": "已从最近检查点恢复任务", "task_id": task_id, "token_budget": budget}
 
 
@@ -774,9 +837,14 @@ async def cancel_agent_task(
 ) -> dict[str, str]:
     task, _ = await _get_authorized_task(db, task_id, current_user, for_update=True)
     local_cancel = _cancel_events.get(task_id)
-    result = await db.execute(update(AgentTask).where(
-        AgentTask.id == task.id, AgentTask.status.not_in(_TERMINAL_TASK_STATUSES),
-    ).values(status=AgentTaskStatus.CANCELLED, completed_at=datetime.now(timezone.utc)))
+    result = await db.execute(
+        update(AgentTask)
+        .where(
+            AgentTask.id == task.id,
+            AgentTask.status.not_in(_TERMINAL_TASK_STATUSES),
+        )
+        .values(status=AgentTaskStatus.CANCELLED, completed_at=datetime.now(UTC))
+    )
     await db.commit()
     if result.rowcount and local_cancel is not None and _cancel_events.get(task_id) is local_cancel:
         request_task_cancel(task_id)
@@ -799,12 +867,12 @@ async def delete_agent_task(
 @router.get("/{task_id}/findings", response_model=list[AgentFindingResponse])
 async def list_agent_findings(
     task_id: str,
-    severity: Optional[str] = None,
-    vulnerability_type: Optional[str] = None,
-    is_verified: Optional[bool] = None,
+    severity: str | None = None,
+    vulnerability_type: str | None = None,
+    is_verified: bool | None = None,
     include_rejected: bool = False,
-    verification_tier: Optional[str] = None,
-    critic_verdict: Optional[str] = None,
+    verification_tier: str | None = None,
+    critic_verdict: str | None = None,
     skip: int = Query(0, ge=0),
     limit: int = Query(200, ge=1, le=500),
     db: AsyncSession = Depends(get_db),
@@ -873,14 +941,16 @@ async def update_agent_finding(
     if body.status in {"confirmed", FindingStatus.VERIFIED}:
         finding.is_verified = True
         if finding.verified_at is None:
-            finding.verified_at = datetime.now(timezone.utc)
+            finding.verified_at = datetime.now(UTC)
     elif body.status in {FindingStatus.FALSE_POSITIVE, "rejected_fp"}:
         finding.is_verified = False
 
     await db.flush()
     all_findings = (
-        await db.execute(select(AgentFinding).where(AgentFinding.task_id == task_id))
-    ).scalars().all()
+        (await db.execute(select(AgentFinding).where(AgentFinding.task_id == task_id)))
+        .scalars()
+        .all()
+    )
     task.false_positive_count = sum(
         1
         for f in all_findings
@@ -888,9 +958,7 @@ async def update_agent_finding(
         or f.critic_verdict == CriticVerdict.REJECTED_FP
     )
     task.verified_count = sum(
-        1
-        for f in all_findings
-        if f.is_verified and f.critic_verdict != CriticVerdict.REJECTED_FP
+        1 for f in all_findings if f.is_verified and f.critic_verdict != CriticVerdict.REJECTED_FP
     )
     await db.commit()
     await db.refresh(finding)
@@ -919,21 +987,25 @@ async def list_agent_slices(
         else_=4,
     )
     rows = (
-        await db.execute(
-            select(AuditSlice)
-            .where(AuditSlice.task_id == task_id)
-            .order_by(status_rank, prio_rank, AuditSlice.created_at.asc())
+        (
+            await db.execute(
+                select(AuditSlice)
+                .where(AuditSlice.task_id == task_id)
+                .order_by(status_rank, prio_rank, AuditSlice.created_at.asc())
+            )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     return rows
 
 
 @router.get("/{task_id}/signals", response_model=list[AuditSastSignalResponse])
 async def list_agent_signals(
     task_id: str,
-    tool_name: Optional[str] = None,
-    triage_status: Optional[str] = None,
-    severity: Optional[str] = None,
+    tool_name: str | None = None,
+    triage_status: str | None = None,
+    severity: str | None = None,
     skip: int = Query(0, ge=0),
     limit: int = Query(200, ge=1, le=500),
     db: AsyncSession = Depends(get_db),
@@ -954,7 +1026,7 @@ async def list_agent_signals(
 @router.get("/{task_id}/blackboard", response_model=list[AuditBlackboardNoteResponse])
 async def list_agent_blackboard(
     task_id: str,
-    note_type: Optional[str] = None,
+    note_type: str | None = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
 ) -> Any:
@@ -975,12 +1047,16 @@ async def get_agent_tree(
 ) -> AgentTreeResponse:
     await _get_authorized_task(db, task_id, current_user)
     rows = (
-        await db.execute(
-            select(AgentTreeNode)
-            .where(AgentTreeNode.task_id == task_id)
-            .order_by(AgentTreeNode.depth.asc(), AgentTreeNode.created_at.asc())
+        (
+            await db.execute(
+                select(AgentTreeNode)
+                .where(AgentTreeNode.task_id == task_id)
+                .order_by(AgentTreeNode.depth.asc(), AgentTreeNode.created_at.asc())
+            )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     return _build_tree_response(task_id, rows)
 
 
@@ -989,7 +1065,7 @@ async def list_agent_events(
     task_id: str,
     response: Response,
     after_sequence: int = Query(0, ge=0),
-    before_sequence: Optional[int] = Query(None, ge=1),
+    before_sequence: int | None = Query(None, ge=1),
     limit: int = Query(500, ge=1, le=1000),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
@@ -1014,22 +1090,29 @@ async def list_agent_events(
 async def export_agent_events(
     task_id: str,
     format: Literal["json", "markdown"] = Query("json"),
-    agent_id: Optional[str] = Query(None),
+    agent_id: str | None = Query(None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
 ) -> StreamingResponse:
     task, _ = await _get_authorized_task(db, task_id, current_user)
-    extension, media_type = ("json", "application/json") if format == "json" else ("md", "text/markdown")
+    extension, media_type = (
+        ("json", "application/json") if format == "json" else ("md", "text/markdown")
+    )
     filename = f"deepaudit-activity-log-{quote(task.id[:8], safe='')}.{extension}"
     return StreamingResponse(
         stream_activity_log(db, task, format, agent_id),
         media_type=f"{media_type}; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"},
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
     )
 
 
 async def _replay_event_history(
-    history: Select[tuple[AgentEvent]], end_seq: int, end_id: str,
+    history: Select[tuple[AgentEvent]],
+    end_seq: int,
+    end_id: str,
 ) -> AsyncIterator[AgentEvent]:
     # Sequence is not unique for legacy rows. Use the id to break ties across pages.
     event_key = tuple_(AgentEvent.sequence, AgentEvent.id)
@@ -1067,17 +1150,24 @@ async def stream_agent_events(
         bus = get_task_bus(task_id)
         queue = bus.subscribe() if bus else None
         try:
-            history = select(AgentEvent).where(AgentEvent.task_id == task_id, AgentEvent.sequence > after_sequence)
+            history = select(AgentEvent).where(
+                AgentEvent.task_id == task_id, AgentEvent.sequence > after_sequence
+            )
             # Read status and the replay boundary in one snapshot. Newer events come from the queue.
             latest = (
                 history.with_only_columns(AgentEvent.sequence, AgentEvent.id)
-                .order_by(AgentEvent.sequence.desc(), AgentEvent.id.desc()).limit(1).subquery()
+                .order_by(AgentEvent.sequence.desc(), AgentEvent.id.desc())
+                .limit(1)
+                .subquery()
             )
             async with async_session_factory() as replay:
-                snapshot = (await replay.execute(
-                    select(AgentTask.status, latest.c.sequence, latest.c.id)
-                    .outerjoin_from(AgentTask, latest, true()).where(AgentTask.id == task_id)
-                )).one_or_none()
+                snapshot = (
+                    await replay.execute(
+                        select(AgentTask.status, latest.c.sequence, latest.c.id)
+                        .outerjoin_from(AgentTask, latest, true())
+                        .where(AgentTask.id == task_id)
+                    )
+                ).one_or_none()
             if snapshot is None:
                 return
             initial_status, end_seq, end_id = snapshot
@@ -1086,15 +1176,24 @@ async def stream_agent_events(
                 async for event in _replay_event_history(history, end_seq, end_id):
                     last_seq = event.sequence
                     terminal = event.event_type in _TERMINAL_EVENTS
-                    if terminal and (initial_status not in _TERMINAL_TASK_STATUSES or event.id != end_id):
+                    if terminal and (
+                        initial_status not in _TERMINAL_TASK_STATUSES or event.id != end_id
+                    ):
                         continue
                     data = _serialize_event(event).model_dump_json()
                     yield f"id: {last_seq}\nevent: {event.event_type}\ndata: {data}\n\n"
                     if terminal:
                         return
             if initial_status in _TERMINAL_TASK_STATUSES:
-                end_frame = {"id": f"{task_id}-end", "task_id": task_id, "event_type": "task_end", "type": "task_end",
-                             "status": initial_status, "sequence": last_seq, "timestamp": datetime.now(timezone.utc).isoformat()}
+                end_frame = {
+                    "id": f"{task_id}-end",
+                    "task_id": task_id,
+                    "event_type": "task_end",
+                    "type": "task_end",
+                    "status": initial_status,
+                    "sequence": last_seq,
+                    "timestamp": datetime.now(UTC).isoformat(),
+                }
                 yield f"event: task_end\ndata: {json.dumps(end_frame, ensure_ascii=False)}\n\n"
                 return
             if queue is None:
@@ -1107,7 +1206,7 @@ async def stream_agent_events(
                         "event_type": "heartbeat",
                         "type": "heartbeat",
                         "task_id": task_id,
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                        "timestamp": datetime.now(UTC).isoformat(),
                     }
                     yield f"event: heartbeat\ndata: {json.dumps(hb)}\n\n"
                     if get_task_bus(task_id) is None:
@@ -1144,8 +1243,10 @@ async def get_agent_task_summary(
 ) -> TaskSummaryResponse:
     task, _ = await _get_authorized_task(db, task_id, current_user)
     findings = (
-        await db.execute(select(AgentFinding).where(AgentFinding.task_id == task_id))
-    ).scalars().all()
+        (await db.execute(select(AgentFinding).where(AgentFinding.task_id == task_id)))
+        .scalars()
+        .all()
+    )
     active = [f for f in findings if f.critic_verdict != CriticVerdict.REJECTED_FP]
 
     vuln_types: dict[str, dict[str, int]] = {}
@@ -1190,14 +1291,17 @@ async def get_agent_task_summary(
 @router.get("/{task_id}/checkpoints", response_model=list[CheckpointResponse])
 async def list_agent_checkpoints(
     task_id: str,
-    agent_id: Optional[str] = None,
+    agent_id: str | None = None,
     limit: int = Query(50, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
 ) -> list[CheckpointResponse]:
     await _get_authorized_task(db, task_id, current_user)
-    stmt = select(AgentCheckpoint).options(defer(AgentCheckpoint.state_data), defer(AgentCheckpoint.checkpoint_metadata)).where(
-        AgentCheckpoint.task_id == task_id)
+    stmt = (
+        select(AgentCheckpoint)
+        .options(defer(AgentCheckpoint.state_data), defer(AgentCheckpoint.checkpoint_metadata))
+        .where(AgentCheckpoint.task_id == task_id)
+    )
     if agent_id:
         stmt = stmt.where(AgentCheckpoint.agent_id == agent_id)
     stmt = stmt.order_by(AgentCheckpoint.created_at.desc(), AgentCheckpoint.id.desc()).limit(limit)
@@ -1273,12 +1377,16 @@ async def generate_audit_report(
         else_=5,
     )
     findings = (
-        await db.execute(
-            select(AgentFinding)
-            .where(AgentFinding.task_id == task_id)
-            .order_by(sev_rank, AgentFinding.created_at.desc())
+        (
+            await db.execute(
+                select(AgentFinding)
+                .where(AgentFinding.task_id == task_id)
+                .order_by(sev_rank, AgentFinding.created_at.desc())
+            )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
 
     if format == "json":
         return build_json_report(task, project.name, findings)
@@ -1315,9 +1423,7 @@ async def generate_audit_report(
     return Response(
         content=markdown.encode("utf-8"),
         media_type="text/markdown; charset=utf-8",
-        headers={
-            "Content-Disposition": f'attachment; filename="audit-report-{task.id[:8]}.md"'
-        },
+        headers={"Content-Disposition": f'attachment; filename="audit-report-{task.id[:8]}.md"'},
     )
 
 

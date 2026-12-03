@@ -9,36 +9,47 @@ import subprocess
 import tempfile
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-import httpx
-from typing import List, Dict, Any, Optional
-from datetime import datetime, timezone
-from urllib.parse import urljoin, urlparse, quote
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from datetime import UTC, datetime
+from typing import Any
+from urllib.parse import quote, urljoin, urlparse
 
-from app.utils.file_extensions import (
-    TEXT_EXTENSIONS as TEXT_EXTENSIONS,
-    get_language_from_path,
-    is_text_file,
-)
-from app.utils.repo_utils import (
-    bitbucket_api_base, bitbucket_auth_header, parse_repository_url, repository_token, trusted_repository_origin,
-)
-from app.utils.git_transport import git_http_client, gitblit_http_remote, validate_git_url
-from app.utils.async_utils import prepare_in_thread
-from app.models.audit import AuditTask, AuditIssue, source_position
+import httpx
+from app.core.config import settings
+from app.models.audit import AuditIssue, AuditTask, source_position
 from app.models.project import Project
 from app.models.user import User
 from app.services.git_ssh_service import (
-    CheckoutFile, GitSSHOperations, is_valid_branch_name, read_checkout_files, run_git_clone, run_git_remote,
+    CheckoutFile,
+    GitSSHOperations,
+    is_valid_branch_name,
+    read_checkout_files,
+    run_git_clone,
+    run_git_remote,
     ssh_key_environment,
 )
 from app.services.llm.service import LLMService, OutputLimitError
 from app.services.llm.types import FatalLLMError
-from app.core.config import settings
+from app.utils.async_utils import prepare_in_thread
+from app.utils.file_extensions import (
+    TEXT_EXTENSIONS as TEXT_EXTENSIONS,
+)
+from app.utils.file_extensions import (
+    get_language_from_path,
+    is_text_file,
+)
+from app.utils.git_transport import git_http_client, gitblit_http_remote, validate_git_url
+from app.utils.repo_utils import (
+    bitbucket_api_base,
+    bitbucket_auth_header,
+    parse_repository_url,
+    repository_token,
+    trusted_repository_origin,
+)
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
-def get_analysis_config(user_config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def get_analysis_config(user_config: dict[str, Any] | None = None) -> dict[str, Any]:
     """
     获取分析配置参数（优先使用用户配置，然后使用系统配置）
 
@@ -48,26 +59,44 @@ def get_analysis_config(user_config: Optional[Dict[str, Any]] = None) -> Dict[st
         - llm_concurrency: LLM 并发数
         - llm_gap_ms: LLM 请求间隔（毫秒）
     """
-    other_config = {k: v for k, v in (user_config or {}).get('otherConfig', {}).items() if v is not None}
+    other_config = {
+        k: v for k, v in (user_config or {}).get("otherConfig", {}).items() if v is not None
+    }
 
     return {
-        'max_analyze_files': other_config.get('maxAnalyzeFiles', settings.MAX_ANALYZE_FILES),
-        'llm_concurrency': other_config.get('llmConcurrency', settings.LLM_CONCURRENCY),
-        'llm_gap_ms': other_config.get('llmGapMs', settings.LLM_GAP_MS),
+        "max_analyze_files": other_config.get("maxAnalyzeFiles", settings.MAX_ANALYZE_FILES),
+        "llm_concurrency": other_config.get("llmConcurrency", settings.LLM_CONCURRENCY),
+        "llm_gap_ms": other_config.get("llmGapMs", settings.LLM_GAP_MS),
     }
 
 
 # 排除的目录和文件模式
 EXCLUDE_PATTERNS = [
-    "node_modules/", "vendor/", "dist/", "build/", ".git/",
-    "__pycache__/", ".pytest_cache/", "coverage/", ".nyc_output/",
-    ".vscode/", ".idea/", ".vs/", "target/", "out/",
-    "__MACOSX/", ".DS_Store", "package-lock.json", "yarn.lock",
-    "pnpm-lock.yaml", ".min.js", ".min.css"
+    "node_modules/",
+    "vendor/",
+    "dist/",
+    "build/",
+    ".git/",
+    "__pycache__/",
+    ".pytest_cache/",
+    "coverage/",
+    ".nyc_output/",
+    ".vscode/",
+    ".idea/",
+    ".vs/",
+    "target/",
+    "out/",
+    "__MACOSX/",
+    ".DS_Store",
+    "package-lock.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    ".min.js",
+    ".min.css",
 ]
 
 
-def should_exclude(path: str, exclude_patterns: List[str] = None) -> bool:
+def should_exclude(path: str, exclude_patterns: list[str] = None) -> bool:
     """检查是否应该排除该文件"""
     all_patterns = EXCLUDE_PATTERNS + (exclude_patterns or [])
     # 源映射按文件后缀判断，包目录和文件名都可能含有 ".mapper"。
@@ -76,7 +105,7 @@ def should_exclude(path: str, exclude_patterns: List[str] = None) -> bool:
 
 class TaskControlManager:
     """任务控制管理器 - 用于取消运行中的任务"""
-    
+
     def __init__(self):
         self._cancel_events: dict[str, asyncio.Event] = {}
         self._active_tasks: set = set()
@@ -86,12 +115,12 @@ class TaskControlManager:
 
     def is_active(self, task_id: str) -> bool:
         return task_id in self._active_tasks
-    
+
     def cancel_task(self, task_id: str):
         """取消任务"""
         self._cancel_events.setdefault(task_id, asyncio.Event()).set()
         print(f"🛑 任务 {task_id} 已标记为取消")
-    
+
     def is_cancelled(self, task_id: str) -> bool:
         """检查任务是否被取消"""
         event = self._cancel_events.get(task_id)
@@ -99,7 +128,7 @@ class TaskControlManager:
 
     async def wait_cancelled(self, task_id: str):
         await self._cancel_events.setdefault(task_id, asyncio.Event()).wait()
-    
+
     def cleanup_task(self, task_id: str):
         """清理已完成任务的控制状态"""
         self._cancel_events.pop(task_id, None)
@@ -115,7 +144,7 @@ async def github_api(url: str, token: str = None) -> Any:
     headers = {"Accept": "application/vnd.github+json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    
+
     async with git_http_client(timeout=30) as client:
         response = await client.get(url, headers=headers)
         if response.status_code == 403:
@@ -127,14 +156,13 @@ async def github_api(url: str, token: str = None) -> Any:
         return response.json()
 
 
-
 async def gitea_api(url: str, token: str = None) -> Any:
     """调用Gitea API"""
     trusted_repository_origin(url, "gitea")
     headers = {"Content-Type": "application/json"}
     if token:
         headers["Authorization"] = f"token {token}"
-    
+
     async with git_http_client(timeout=30) as client:
         response = await client.get(url, headers=headers)
         if response.status_code == 401:
@@ -154,7 +182,7 @@ async def gitlab_api(url: str, token: str = None) -> Any:
     headers = {"Content-Type": "application/json"}
     if token:
         headers["PRIVATE-TOKEN"] = token
-    
+
     async with git_http_client(timeout=30) as client:
         response = await client.get(url, headers=headers)
         if response.status_code == 401:
@@ -215,9 +243,7 @@ async def fetch_all_pages(
         items.extend(data)
         previous = data
 
-    raise ListingTruncatedError(
-        f"列表超过 {max_pages} 页（每页 {per_page} 条），结果不完整"
-    )
+    raise ListingTruncatedError(f"列表超过 {max_pages} 页（每页 {per_page} 条），结果不完整")
 
 
 def _check_bitbucket_api_url(url: str) -> None:
@@ -226,8 +252,13 @@ def _check_bitbucket_api_url(url: str) -> None:
         target = httpx.URL(url)
     except httpx.InvalidURL:
         raise ValueError("无效的 Bitbucket API 地址") from None
-    if (target.scheme != base.scheme or target.netloc != base.netloc or target.userinfo
-            or target.fragment or not target.path.startswith(base.path + "/")):
+    if (
+        target.scheme != base.scheme
+        or target.netloc != base.netloc
+        or target.userinfo
+        or target.fragment
+        or not target.path.startswith(base.path + "/")
+    ):
         raise ValueError("Bitbucket API 地址与配置的来源不匹配")
 
 
@@ -244,7 +275,9 @@ async def bitbucket_api(url: str, token: str | None = None) -> Any:
     if response.status_code == 404:
         raise FileNotFoundError("Bitbucket API 404")
     if response.status_code in (401, 403):
-        raise RuntimeError(f"Bitbucket API {response.status_code}：请检查令牌、仓库权限或请求频率限制")
+        raise RuntimeError(
+            f"Bitbucket API {response.status_code}：请检查令牌、仓库权限或请求频率限制"
+        )
     if response.status_code != 200:
         raise RuntimeError(f"Bitbucket API {response.status_code}")
     return response.json()
@@ -287,19 +320,23 @@ async def get_bitbucket_branches(repo_url: str, token: str | None = None) -> lis
 
 
 async def get_bitbucket_files(
-    repo_url: str, branch: str, token: str | None = None, exclude_patterns: list[str] | None = None,
+    repo_url: str,
+    branch: str,
+    token: str | None = None,
+    exclude_patterns: list[str] | None = None,
 ) -> list[dict[str, str]]:
     source = f"{_bitbucket_repository_api(repo_url)}/src/{quote(branch, safe='')}/"
     entries = await _bitbucket_values(f"{source}?max_depth=10&pagelen=100", token)
     return [
         {"path": item["path"], "url": source + quote(item["path"])}
         for item in entries
-        if item.get("type") == "commit_file" and is_text_file(item["path"])
+        if item.get("type") == "commit_file"
+        and is_text_file(item["path"])
         and not should_exclude(item["path"], exclude_patterns)
     ]
 
 
-async def fetch_file_content(url: str, headers: Dict[str, str] = None) -> Optional[str]:
+async def fetch_file_content(url: str, headers: dict[str, str] = None) -> str | None:
     """获取文件内容"""
     async with git_http_client(timeout=30) as client:
         try:
@@ -311,54 +348,55 @@ async def fetch_file_content(url: str, headers: Dict[str, str] = None) -> Option
     return None
 
 
-async def get_github_branches(repo_url: str, token: str = None) -> List[str]:
+async def get_github_branches(repo_url: str, token: str = None) -> list[str]:
     """获取GitHub仓库分支列表"""
     repo_info = parse_repository_url(repo_url, "github")
-    owner, repo = repo_info['owner'], repo_info['repo']
-    
+    owner, repo = repo_info["owner"], repo_info["repo"]
+
     branches_url = f"https://api.github.com/repos/{owner}/{repo}/branches"
     branches_data = await fetch_all_pages(github_api, branches_url, token)
-    
+
     return [b["name"] for b in branches_data]
 
 
-
-
-
-async def get_gitea_branches(repo_url: str, token: str = None) -> List[str]:
+async def get_gitea_branches(repo_url: str, token: str = None) -> list[str]:
     """获取Gitea仓库分支列表"""
     repo_info = parse_repository_url(repo_url, "gitea")
-    base_url = repo_info['base_url'] # This is {base}/api/v1
-    owner, repo = repo_info['owner'], repo_info['repo']
-    
+    base_url = repo_info["base_url"]  # This is {base}/api/v1
+    owner, repo = repo_info["owner"], repo_info["repo"]
+
     branches_url = f"{base_url}/repos/{owner}/{repo}/branches"
-    branches_data = await fetch_all_pages(gitea_api, branches_url, token, per_page_param="limit", per_page=50)
-    
+    branches_data = await fetch_all_pages(
+        gitea_api, branches_url, token, per_page_param="limit", per_page=50
+    )
+
     return [b["name"] for b in branches_data]
 
 
-async def get_gitlab_branches(repo_url: str, token: str = None) -> List[str]:
+async def get_gitlab_branches(repo_url: str, token: str = None) -> list[str]:
     """获取GitLab仓库分支列表"""
     parsed = urlparse(repo_url)
-    
+
     extracted_token = token
     if parsed.username:
-        if parsed.username == 'oauth2' and parsed.password:
+        if parsed.username == "oauth2" and parsed.password:
             extracted_token = parsed.password
         elif parsed.username and not parsed.password:
             extracted_token = parsed.username
-    
+
     repo_info = parse_repository_url(repo_url, "gitlab")
-    base_url = repo_info['base_url']
-    project_path = quote(repo_info['project_path'], safe='')
-    
+    base_url = repo_info["base_url"]
+    project_path = quote(repo_info["project_path"], safe="")
+
     branches_url = f"{base_url}/projects/{project_path}/repository/branches"
     branches_data = await fetch_all_pages(gitlab_api, branches_url, extracted_token)
-    
+
     return [b["name"] for b in branches_data]
 
 
-async def get_gitblit_branches(repo_url: str, token: str = None, *, ssh_private_key: str = None) -> list[str]:
+async def get_gitblit_branches(
+    repo_url: str, token: str = None, *, ssh_private_key: str = None
+) -> list[str]:
     def list_heads():
         command = ["git", "ls-remote", "--heads"]
         if GitSSHOperations.is_ssh_url(repo_url):
@@ -379,11 +417,17 @@ async def get_gitblit_branches(repo_url: str, token: str = None, *, ssh_private_
         raise ValueError("无法读取 Gitblit 分支，请检查仓库地址与访问权限")
     prefix = "refs/heads/"
     refs = (line.partition("\t")[2] for line in result.stdout.splitlines())
-    return [ref[len(prefix):] for ref in refs if ref.startswith(prefix)]
+    return [ref[len(prefix) :] for ref in refs if ref.startswith(prefix)]
 
 
-async def get_gitblit_files(repo_url: str, branch: str, token: str = None, exclude_patterns: list[str] = None,
-                            *, cancel_check=None) -> list[CheckoutFile]:
+async def get_gitblit_files(
+    repo_url: str,
+    branch: str,
+    token: str = None,
+    exclude_patterns: list[str] = None,
+    *,
+    cancel_check=None,
+) -> list[CheckoutFile]:
     if not is_valid_branch_name(branch):
         raise ScanInputError("无效的 Gitblit 分支名")
 
@@ -392,14 +436,20 @@ async def get_gitblit_files(repo_url: str, branch: str, token: str = None, exclu
         with tempfile.TemporaryDirectory(prefix="deepaudit_gitblit_") as directory:
             result = run_git_clone(
                 ["git", "clone", "--depth", "1", "--branch", branch, "--", clone_url, directory],
-                env=env, timeout=120, cancel_check=cancel_check,
+                env=env,
+                timeout=120,
+                cancel_check=cancel_check,
             )
             if result.returncode:
                 if "Remote branch" in result.stderr and "not found" in result.stderr:
                     raise FileNotFoundError("Gitblit 分支不存在")
                 raise ScanInputError("无法克隆 Gitblit 仓库，请检查仓库地址与访问权限")
-            return read_checkout_files(directory, exclude_patterns, max_file_size=settings.MAX_FILE_SIZE_BYTES,
-                                       cancel_check=cancel_check)
+            return read_checkout_files(
+                directory,
+                exclude_patterns,
+                max_file_size=settings.MAX_FILE_SIZE_BYTES,
+                cancel_check=cancel_check,
+            )
 
     try:
         return await prepare_in_thread(clone_and_read, cancel_check=cancel_check)
@@ -407,12 +457,14 @@ async def get_gitblit_files(repo_url: str, branch: str, token: str = None, exclu
         raise ScanInputError("克隆 Gitblit 仓库超时") from None
 
 
-async def get_github_files(repo_url: str, branch: str, token: str = None, exclude_patterns: List[str] = None) -> List[Dict[str, str]]:
+async def get_github_files(
+    repo_url: str, branch: str, token: str = None, exclude_patterns: list[str] = None
+) -> list[dict[str, str]]:
     """获取GitHub仓库文件列表"""
     # 解析仓库URL
     repo_info = parse_repository_url(repo_url, "github")
-    owner, repo = repo_info['owner'], repo_info['repo']
-    
+    owner, repo = repo_info["owner"], repo_info["repo"]
+
     # 获取仓库文件树
     tree_base = f"https://api.github.com/repos/{owner}/{repo}/git/trees"
     tree_data = await github_api(f"{tree_base}/{quote(branch, safe='')}?recursive=1", token)
@@ -435,60 +487,77 @@ async def get_github_files(repo_url: str, branch: str, token: str = None, exclud
                         pending.append((path + "/", entry["sha"]))
                 else:
                     entries.append({**entry, "path": path})
-    
+
     files = []
     for item in entries:
-        if item.get("type") == "blob" and is_text_file(item["path"]) and not should_exclude(item["path"], exclude_patterns):
+        if (
+            item.get("type") == "blob"
+            and is_text_file(item["path"])
+            and not should_exclude(item["path"], exclude_patterns)
+        ):
             size = item.get("size", 0)
             if size <= settings.MAX_FILE_SIZE_BYTES:
-                files.append({
-                    "path": item["path"],
-                    "url": f"https://raw.githubusercontent.com/{owner}/{repo}/{quote(branch, safe='')}/{quote(item['path'])}"
-                })
-    
+                files.append(
+                    {
+                        "path": item["path"],
+                        "url": f"https://raw.githubusercontent.com/{owner}/{repo}/{quote(branch, safe='')}/{quote(item['path'])}",
+                    }
+                )
+
     return files
 
 
-async def get_gitlab_files(repo_url: str, branch: str, token: str = None, exclude_patterns: List[str] = None) -> List[Dict[str, str]]:
+async def get_gitlab_files(
+    repo_url: str, branch: str, token: str = None, exclude_patterns: list[str] = None
+) -> list[dict[str, str]]:
     """获取GitLab仓库文件列表"""
     parsed = urlparse(repo_url)
-    
+
     # 从URL中提取token（如果存在）
     extracted_token = token
     if parsed.username:
-        if parsed.username == 'oauth2' and parsed.password:
+        if parsed.username == "oauth2" and parsed.password:
             extracted_token = parsed.password
         elif parsed.username and not parsed.password:
             extracted_token = parsed.username
-    
+
     # 解析项目路径
     repo_info = parse_repository_url(repo_url, "gitlab")
-    base_url = repo_info['base_url'] # {base}/api/v4
-    project_path = quote(repo_info['project_path'], safe='')
-    
+    base_url = repo_info["base_url"]  # {base}/api/v4
+    project_path = quote(repo_info["project_path"], safe="")
+
     # 获取仓库文件树
-    tree_url = f"{base_url}/projects/{project_path}/repository/tree?ref={quote(branch)}&recursive=true"
+    tree_url = (
+        f"{base_url}/projects/{project_path}/repository/tree?ref={quote(branch)}&recursive=true"
+    )
     tree_data = await fetch_all_pages(gitlab_api, tree_url, extracted_token)
-    
+
     files = []
     for item in tree_data:
-        if item.get("type") == "blob" and is_text_file(item["path"]) and not should_exclude(item["path"], exclude_patterns):
-            files.append({
-                "path": item["path"],
-                "url": f"{base_url}/projects/{project_path}/repository/files/{quote(item['path'], safe='')}/raw?ref={quote(branch)}",
-                "token": extracted_token
-            })
-    
+        if (
+            item.get("type") == "blob"
+            and is_text_file(item["path"])
+            and not should_exclude(item["path"], exclude_patterns)
+        ):
+            files.append(
+                {
+                    "path": item["path"],
+                    "url": f"{base_url}/projects/{project_path}/repository/files/{quote(item['path'], safe='')}/raw?ref={quote(branch)}",
+                    "token": extracted_token,
+                }
+            )
+
     return files
 
 
-
-async def get_gitea_files(repo_url: str, branch: str, token: str = None, exclude_patterns: List[str] = None) -> List[Dict[str, str]]:
+async def get_gitea_files(
+    repo_url: str, branch: str, token: str = None, exclude_patterns: list[str] = None
+) -> list[dict[str, str]]:
     """获取Gitea仓库文件列表"""
     repo_info = parse_repository_url(repo_url, "gitea")
-    base_url = repo_info['base_url']
-    owner, repo = repo_info['owner'], repo_info['repo']
-    
+    base_url = repo_info["base_url"]
+    owner, repo = repo_info["owner"], repo_info["repo"]
+
     # Gitea tree API: GET /repos/{owner}/{repo}/git/trees/{sha}?recursive=1
     # 可以直接使用分支名作为sha
     tree_base = f"{base_url}/repos/{owner}/{repo}/git/trees"
@@ -510,19 +579,27 @@ async def get_gitea_files(repo_url: str, branch: str, token: str = None, exclude
             entries.extend(batch)
         if len(entries) != expected:
             raise ListingTruncatedError("Gitea 文件树条目数量不一致")
-    
+
     files = []
     for item in entries:
-         # Gitea API returns 'type': 'blob' for files
-        if item.get("type") == "blob" and is_text_file(item["path"]) and not should_exclude(item["path"], exclude_patterns):
+        # Gitea API returns 'type': 'blob' for files
+        if (
+            item.get("type") == "blob"
+            and is_text_file(item["path"])
+            and not should_exclude(item["path"], exclude_patterns)
+        ):
             # 使用API raw endpoint: GET /repos/{owner}/{repo}/raw/{filepath}?ref={branch}
-             files.append({
-                "path": item["path"],
-                "url": f"{base_url}/repos/{owner}/{repo}/raw/{quote(item['path'])}?ref={quote(branch)}",
-                "token": token # 传递token以便fetch_file_content使用
-            })
-    
+            files.append(
+                {
+                    "path": item["path"],
+                    "url": f"{base_url}/repos/{owner}/{repo}/raw/{quote(item['path'])}?ref={quote(branch)}",
+                    "token": token,  # 传递token以便fetch_file_content使用
+                }
+            )
+
     return files
+
+
 def record_scan_failure(task, reason):
     try:
         config = json.loads(task.scan_config or "{}")
@@ -544,13 +621,19 @@ def scan_quality(result):
 
 async def analyze_scan_file(service, content, language, scan_config=None, db=None, *, request=None):
     """Batch scans supply a paced request with any custom rules already loaded."""
+
     async def analyze(text):
         if request is not None:
             return await request(text, language)
-        if scan_config and (scan_config.get("rule_set_id") or scan_config.get("prompt_template_id")):
+        if scan_config and (
+            scan_config.get("rule_set_id") or scan_config.get("prompt_template_id")
+        ):
             return await service.analyze_code_with_rules(
-                text, language, rule_set_id=scan_config.get("rule_set_id"),
-                prompt_template_id=scan_config.get("prompt_template_id"), db_session=db,
+                text,
+                language,
+                rule_set_id=scan_config.get("rule_set_id"),
+                prompt_template_id=scan_config.get("prompt_template_id"),
+                db_session=db,
             )
         return await service.analyze_code(text, language)
 
@@ -593,8 +676,11 @@ class _ScanTotals:
 
     def with_file(self, lines, issues, score):
         return _ScanTotals(
-            files=self.files + 1, lines=self.lines + lines, issues=self.issues + issues,
-            score_sum=self.score_sum + (score or 0), scored_files=self.scored_files + (score is not None),
+            files=self.files + 1,
+            lines=self.lines + lines,
+            issues=self.issues + issues,
+            score_sum=self.score_sum + (score or 0),
+            scored_files=self.scored_files + (score is not None),
         )
 
     def update_task(self, task):
@@ -608,21 +694,39 @@ async def _save_scan_file(db, task, totals, path, lines, result, issue_fields):
     issues = result.get("issues", [])
     for issue in issues:
         line = source_position(issue.get("line"), len(lines))
-        db.add(AuditIssue(
-            task_id=task.id, file_path=path, line_number=line,
-            column_number=source_position(issue.get("column")),
-            issue_type=issue.get("type", "maintainability"),
-            severity=issue.get("severity", "low"), title=issue.get("title", "Issue"),
-            suggestion=issue.get("suggestion"), status="open", **issue_fields(issue, lines, line),
-        ))
+        db.add(
+            AuditIssue(
+                task_id=task.id,
+                file_path=path,
+                line_number=line,
+                column_number=source_position(issue.get("column")),
+                issue_type=issue.get("type", "maintainability"),
+                severity=issue.get("severity", "low"),
+                title=issue.get("title", "Issue"),
+                suggestion=issue.get("suggestion"),
+                status="open",
+                **issue_fields(issue, lines, line),
+            )
+        )
     updated = totals.with_file(len(lines), len(issues), scan_quality(result))
     updated.update_task(task)
     await db.commit()
     return updated
 
 
-async def run_file_scan(db: AsyncSession, task: AuditTask, files, analysis_config, service, scan_config, *,
-                        load_content, analyze_file, issue_fields, max_consecutive_failures=None):
+async def run_file_scan(
+    db: AsyncSession,
+    task: AuditTask,
+    files,
+    analysis_config,
+    service,
+    scan_config,
+    *,
+    load_content,
+    analyze_file,
+    issue_fields,
+    max_consecutive_failures=None,
+):
     """Keep a bounded window of file jobs. Only the coordinator commits their results."""
     try:
         concurrency = max(1, min(int(analysis_config.get("llm_concurrency") or 1), 16))
@@ -630,8 +734,10 @@ async def run_file_scan(db: AsyncSession, task: AuditTask, files, analysis_confi
         concurrency = 1
     gap = max(0, analysis_config["llm_gap_ms"]) / 1000
     task_id = task.id
-    print(f"📊 任务 {task_id}: {len(files)} 个文件 (max_analyze_files={analysis_config['max_analyze_files']}, "
-          f"llm_concurrency={concurrency}, llm_gap_ms={analysis_config['llm_gap_ms']})")
+    print(
+        f"📊 任务 {task_id}: {len(files)} 个文件 (max_analyze_files={analysis_config['max_analyze_files']}, "
+        f"llm_concurrency={concurrency}, llm_gap_ms={analysis_config['llm_gap_ms']})"
+    )
 
     analyze = service.analyze_code
     if scan_config.get("rule_set_id") or scan_config.get("prompt_template_id"):
@@ -678,8 +784,9 @@ async def run_file_scan(db: AsyncSession, task: AuditTask, files, analysis_confi
             print(f"⚠️ 文件内容为空，跳过: {file_info['path']}")
             return None
         try:
-            result = await analyze_file(service, content, get_language_from_path(file_info["path"]),
-                                        request=request)
+            result = await analyze_file(
+                service, content, get_language_from_path(file_info["path"]), request=request
+            )
         except FatalLLMError as exc:
             fatal_error = exc
             raise
@@ -715,7 +822,9 @@ async def run_file_scan(db: AsyncSession, task: AuditTask, files, analysis_confi
                     await refresh_status(for_update=outcome is not None)
                     if outcome is not None:
                         lines, result = outcome
-                        totals = await _save_scan_file(db, task, totals, path, lines, result, issue_fields)
+                        totals = await _save_scan_file(
+                            db, task, totals, path, lines, result, issue_fields
+                        )
                         consecutive_failures = 0
                         print(f"📈 任务 {task_id}: 进度 {totals.files}/{len(files)} ({path})")
                 except (_ScanCancelled, FatalLLMError):
@@ -725,11 +834,20 @@ async def run_file_scan(db: AsyncSession, task: AuditTask, files, analysis_confi
                     await db.refresh(task)
                     check_status()
                     failed_files += 1
-                    last_error = str(exc) if isinstance(exc, OutputLimitError) else type(exc).__name__
-                    consecutive_failures = 0 if isinstance(exc, OutputLimitError) else consecutive_failures + 1
+                    last_error = (
+                        str(exc) if isinstance(exc, OutputLimitError) else type(exc).__name__
+                    )
+                    consecutive_failures = (
+                        0 if isinstance(exc, OutputLimitError) else consecutive_failures + 1
+                    )
                     print(f"❌ 分析文件失败 ({path}): {exc}")
-                    if max_consecutive_failures and consecutive_failures >= max_consecutive_failures:
-                        raise ScanInputError(f"连续 {consecutive_failures} 个文件分析失败，最近一次错误为 {last_error}")
+                    if (
+                        max_consecutive_failures
+                        and consecutive_failures >= max_consecutive_failures
+                    ):
+                        raise ScanInputError(
+                            f"连续 {consecutive_failures} 个文件分析失败，最近一次错误为 {last_error}"
+                        ) from exc
                 check_status()
                 start_next()
 
@@ -738,11 +856,13 @@ async def run_file_scan(db: AsyncSession, task: AuditTask, files, analysis_confi
             check_status()
             totals.update_task(task)
             if failed_files:
-                record_scan_failure(task, f"{failed_files} 个文件分析失败，最近一次错误为 {last_error}")
+                record_scan_failure(
+                    task, f"{failed_files} 个文件分析失败，最近一次错误为 {last_error}"
+                )
                 if not totals.files:
                     task.quality_score = 0
             task.status = "failed" if failed_files else "completed"
-            task.completed_at = datetime.now(timezone.utc)
+            task.completed_at = datetime.now(UTC)
             await db.commit()
     except _ScanCancelled:
         return
@@ -761,17 +881,18 @@ async def run_file_scan(db: AsyncSession, task: AuditTask, files, analysis_confi
 def _repo_issue_fields(issue, lines, line):
     snippet = issue.get("code_snippet")
     if not snippet or len(snippet.strip()) < 5:
-        snippet = "\n".join(lines[max(0, line - 3):line + 2]) if line else ""
+        snippet = "\n".join(lines[max(0, line - 3) : line + 2]) if line else ""
     return {
         "message": issue.get("description") or issue.get("title", "Issue"),
-        "code_snippet": snippet, "ai_explanation": issue.get("ai_explanation"),
+        "code_snippet": snippet,
+        "ai_explanation": issue.get("ai_explanation"),
     }
 
 
 async def scan_repo_task(task_id: str, db_session_factory, user_config: dict = None):
     """
     后台仓库扫描任务
-    
+
     Args:
         task_id: 任务ID
         db_session_factory: 数据库会话工厂
@@ -786,9 +907,9 @@ async def scan_repo_task(task_id: str, db_session_factory, user_config: dict = N
         try:
             # 1. 更新状态为运行中
             task.status = "running"
-            task.started_at = datetime.now(timezone.utc)
+            task.started_at = datetime.now(UTC)
             await db.commit()
-            
+
             # 创建使用用户配置的LLM服务实例
             llm_service = LLMService(user_config=user_config or {})
 
@@ -796,12 +917,12 @@ async def scan_repo_task(task_id: str, db_session_factory, user_config: dict = N
             project = await db.get(Project, task.project_id)
             if not project:
                 raise Exception("项目不存在")
-            
+
             # 检查项目类型 - 仅支持仓库类型项目
-            source_type = getattr(project, 'source_type', 'repository')
-            if source_type == 'zip':
+            source_type = getattr(project, "source_type", "repository")
+            if source_type == "zip":
                 raise Exception("ZIP类型项目请使用ZIP上传扫描接口")
-            
+
             if not project.repository_url:
                 raise Exception("仓库地址不存在")
 
@@ -810,30 +931,38 @@ async def scan_repo_task(task_id: str, db_session_factory, user_config: dict = N
             repo_type = project.repository_type or "other"
             if not await asyncio.to_thread(validate_git_url, repo_url, repo_type):
                 raise ScanInputError("无效或未获授权的仓库 URL")
-            
+
             # 解析任务的排除模式
             import json as json_module
+
             task_exclude_patterns = []
             if task.exclude_patterns:
                 try:
                     task_exclude_patterns = json_module.loads(task.exclude_patterns)
-                except:
+                except Exception:
                     pass
 
-            print(f"🚀 开始扫描项目: {task.project_id}, 分支: {branch}, 类型: {repo_type}, 来源: {source_type}")
+            print(
+                f"🚀 开始扫描项目: {task.project_id}, 分支: {branch}, 类型: {repo_type}, 来源: {source_type}"
+            )
             if task_exclude_patterns:
                 print(f"📋 排除模式: {task_exclude_patterns}")
 
             # 3. 获取文件列表
-            user_other_config = (user_config or {}).get('otherConfig', {})
-            is_superuser = await db.scalar(select(User.is_superuser).where(User.id == task.created_by))
-            token = repository_token(repo_type, user_other_config, is_superuser=is_superuser is True)
+            user_other_config = (user_config or {}).get("otherConfig", {})
+            is_superuser = await db.scalar(
+                select(User.is_superuser).where(User.id == task.created_by)
+            )
+            token = repository_token(
+                repo_type, user_other_config, is_superuser=is_superuser is True
+            )
 
             # 获取SSH私钥（如果配置了）
             ssh_private_key = None
-            if 'sshPrivateKey' in user_other_config:
+            if "sshPrivateKey" in user_other_config:
                 from app.core.encryption import decrypt_sensitive_data
-                ssh_private_key = decrypt_sensitive_data(user_other_config['sshPrivateKey'])
+
+                ssh_private_key = decrypt_sensitive_data(user_other_config["sshPrivateKey"])
 
             files = []
 
@@ -848,16 +977,24 @@ async def scan_repo_task(task_id: str, db_session_factory, user_config: dict = N
                 print(f"🔐 使用SSH方式访问仓库: {repo_url}")
                 try:
                     files_with_content = await prepare_in_thread(
-                        GitSSHOperations.get_repo_files_via_ssh, repo_url, ssh_private_key, branch, task_exclude_patterns,
-                        max_file_size=settings.MAX_FILE_SIZE_BYTES if repo_type == "gitblit" else None,
+                        GitSSHOperations.get_repo_files_via_ssh,
+                        repo_url,
+                        ssh_private_key,
+                        branch,
+                        task_exclude_patterns,
+                        max_file_size=settings.MAX_FILE_SIZE_BYTES
+                        if repo_type == "gitblit"
+                        else None,
                         cancel_check=lambda: task_control.is_cancelled(task_id),
                     )
                     # 转换为统一格式
-                    files = [{'path': f['path'], 'content': f['content']} for f in files_with_content]
+                    files = [
+                        {"path": f["path"], "content": f["content"]} for f in files_with_content
+                    ]
                     actual_branch = branch
                     print(f"✅ 通过SSH成功获取 {len(files)} 个文件")
                 except Exception as e:
-                    raise Exception(f"SSH方式获取仓库文件失败: {str(e)}")
+                    raise Exception(f"SSH方式获取仓库文件失败: {str(e)}") from e
             else:
                 # 使用API方式获取文件（原有逻辑）
                 # 构建分支尝试顺序（分支降级机制）
@@ -875,18 +1012,33 @@ async def scan_repo_task(task_id: str, db_session_factory, user_config: dict = N
                     try:
                         print(f"🔄 尝试获取分支 {try_branch} 的文件列表...")
                         if repo_type == "github":
-                            files = await get_github_files(repo_url, try_branch, token, task_exclude_patterns)
+                            files = await get_github_files(
+                                repo_url, try_branch, token, task_exclude_patterns
+                            )
                         elif repo_type == "gitlab":
-                            files = await get_gitlab_files(repo_url, try_branch, token, task_exclude_patterns)
+                            files = await get_gitlab_files(
+                                repo_url, try_branch, token, task_exclude_patterns
+                            )
                         elif repo_type == "gitea":
-                            files = await get_gitea_files(repo_url, try_branch, token, task_exclude_patterns)
+                            files = await get_gitea_files(
+                                repo_url, try_branch, token, task_exclude_patterns
+                            )
                         elif repo_type == "bitbucket":
-                            files = await get_bitbucket_files(repo_url, try_branch, token, task_exclude_patterns)
+                            files = await get_bitbucket_files(
+                                repo_url, try_branch, token, task_exclude_patterns
+                            )
                         elif repo_type == "gitblit":
-                            files = await get_gitblit_files(repo_url, try_branch, token, task_exclude_patterns,
-                                                           cancel_check=lambda: task_control.is_cancelled(task_id))
+                            files = await get_gitblit_files(
+                                repo_url,
+                                try_branch,
+                                token,
+                                task_exclude_patterns,
+                                cancel_check=lambda: task_control.is_cancelled(task_id),
+                            )
                         else:
-                            raise Exception("不支持的仓库类型，仅支持 GitHub、GitLab、Gitea、Bitbucket 和 Gitblit 仓库")
+                            raise Exception(
+                                "不支持的仓库类型，仅支持 GitHub、GitLab、Gitea、Bitbucket 和 Gitblit 仓库"
+                            )
 
                         if not files:
                             raise ScanInputError(f"分支 {try_branch} 中没有符合扫描条件的文件")
@@ -902,7 +1054,7 @@ async def scan_repo_task(task_id: str, db_session_factory, user_config: dict = N
                             break
 
                 if not files:
-                    error_msg = f"无法获取仓库文件，所有分支尝试均失败"
+                    error_msg = "无法获取仓库文件，所有分支尝试均失败"
                     if last_error:
                         if "404" in last_error or "Not Found" in last_error:
                             error_msg = f"仓库或分支不存在: {branch}"
@@ -910,22 +1062,26 @@ async def scan_repo_task(task_id: str, db_session_factory, user_config: dict = N
                             error_msg = "无访问权限，请检查 Token 配置"
                         else:
                             error_msg = f"获取文件失败: {last_error[:100]}"
-                    raise ScanInputError(error_msg if "获取文件失败:" not in error_msg else "无法读取仓库，请检查仓库类型、受信任来源与访问权限")
+                    raise ScanInputError(
+                        error_msg
+                        if "获取文件失败:" not in error_msg
+                        else "无法读取仓库，请检查仓库类型、受信任来源与访问权限"
+                    )
 
             task.branch_name = actual_branch
             print(f"✅ 成功获取分支 {actual_branch} 的文件列表")
 
             # 获取分析配置（优先使用用户配置）
             analysis_config = get_analysis_config(user_config)
-            max_analyze_files = analysis_config['max_analyze_files']
-            scan_config = (user_config or {}).get('scan_config', {})
+            max_analyze_files = analysis_config["max_analyze_files"]
+            scan_config = (user_config or {}).get("scan_config", {})
 
             # 限制文件数量
             # 如果指定了特定文件，则只分析这些文件
-            target_files = scan_config.get('file_paths', [])
+            target_files = scan_config.get("file_paths", [])
             if target_files:
                 print(f"🎯 指定分析 {len(target_files)} 个文件")
-                files = [f for f in files if f['path'] in target_files]
+                files = [f for f in files if f["path"] in target_files]
                 if not files:
                     raise ScanInputError("分支中未找到选定的文件")
             elif max_analyze_files > 0:
@@ -960,8 +1116,15 @@ async def scan_repo_task(task_id: str, db_session_factory, user_config: dict = N
                 return content
 
             await run_file_scan(
-                db, task, files, analysis_config, llm_service, scan_config,
-                load_content=load_content, analyze_file=analyze_scan_file, issue_fields=_repo_issue_fields,
+                db,
+                task,
+                files,
+                analysis_config,
+                llm_service,
+                scan_config,
+                load_content=load_content,
+                analyze_file=analyze_scan_file,
+                issue_fields=_repo_issue_fields,
                 max_consecutive_failures=MAX_CONSECUTIVE_FAILURES,
             )
 
@@ -974,9 +1137,11 @@ async def scan_repo_task(task_id: str, db_session_factory, user_config: dict = N
             await db.refresh(task, with_for_update=True)
             if task.status == "cancelled" or task_control.is_cancelled(task_id):
                 return
-            record_scan_failure(task, str(e) if isinstance(e, ScanInputError) else f"扫描中止（{type(e).__name__}）")
+            record_scan_failure(
+                task, str(e) if isinstance(e, ScanInputError) else f"扫描中止（{type(e).__name__}）"
+            )
             task.status = "failed"
-            task.completed_at = datetime.now(timezone.utc)
+            task.completed_at = datetime.now(UTC)
             await db.commit()
         finally:
             task_control.cleanup_task(task_id)

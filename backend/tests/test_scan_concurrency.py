@@ -3,14 +3,12 @@ import json
 import threading
 from collections import Counter
 from contextlib import asynccontextmanager
+from itertools import pairwise
 from pathlib import Path
 from unittest.mock import AsyncMock
 from zipfile import ZipFile
 
 import pytest
-from sqlalchemy import event, select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-
 from app.api.v1.endpoints import scan
 from app.db.base import Base
 from app.models.audit import AuditIssue, AuditTask
@@ -21,6 +19,8 @@ from app.models.user import User
 from app.services import scanner
 from app.services.llm.service import LLMService, OutputLimitError
 from app.services.llm.types import FatalLLMError
+from sqlalchemy import event, select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 
 @pytest.fixture
@@ -48,10 +48,13 @@ def run_scan(sessions, tmp_path, monkeypatch, public_git_dns):
                         pytest.fail(f"{method.__name__} overlapped {busy} on the same AsyncSession")
                     busy = method.__name__
                     try:
-                        await asyncio.sleep(0)  # Expose overlapping calls even with a fast database.
+                        await asyncio.sleep(
+                            0
+                        )  # Expose overlapping calls even with a fast database.
                         return await method(*args, **kwargs)
                     finally:
                         busy = None
+
                 return checked
 
             for name in ("refresh", "commit", "rollback", "execute", "get", "scalar"):
@@ -61,19 +64,43 @@ def run_scan(sessions, tmp_path, monkeypatch, public_git_dns):
     async def run(source, files, *, concurrency=3, gap=0, rules=None, fetch=None):
         async with sessions() as db:
             db.add(User(id="owner", email="owner@example.org", hashed_password="unused"))
-            db.add(Project(id="project", owner_id="owner", name="example", source_type=source,
-                           repository_type="github", repository_url="https://github.com/example/repo"))
-            db.add(AuditTask(id="scan", project_id="project", created_by="owner", task_type=source,
-                             scan_config=json.dumps(rules or {})))
+            db.add(
+                Project(
+                    id="project",
+                    owner_id="owner",
+                    name="example",
+                    source_type=source,
+                    repository_type="github",
+                    repository_url="https://github.com/example/repo",
+                )
+            )
+            db.add(
+                AuditTask(
+                    id="scan",
+                    project_id="project",
+                    created_by="owner",
+                    task_type=source,
+                    scan_config=json.dumps(rules or {}),
+                )
+            )
             await db.commit()
-        config = {"otherConfig": {"llmConcurrency": concurrency, "llmGapMs": gap,
-                                  "maxAnalyzeFiles": 0, "outputLanguage": "zh-CN"},
-                  "scan_config": rules or {}}
+        config = {
+            "otherConfig": {
+                "llmConcurrency": concurrency,
+                "llmGapMs": gap,
+                "maxAnalyzeFiles": 0,
+                "outputLanguage": "zh-CN",
+            },
+            "scan_config": rules or {},
+        }
         if source == "repository":
             listing = [{"path": name, "url": name} for name in files]
             monkeypatch.setattr(scanner, "get_github_files", AsyncMock(return_value=listing))
-            monkeypatch.setattr(scanner, "fetch_file_content",
-                                fetch or AsyncMock(side_effect=lambda url, headers: files[url]))
+            monkeypatch.setattr(
+                scanner,
+                "fetch_file_content",
+                fetch or AsyncMock(side_effect=lambda url, headers: files[url]),
+            )
             await scanner.scan_repo_task("scan", checked_session, config)
         else:
             archive = tmp_path / "source.zip"
@@ -84,7 +111,9 @@ def run_scan(sessions, tmp_path, monkeypatch, public_git_dns):
             await scan.process_zip_task("scan", str(archive), checked_session, config)
         async with sessions() as db:
             task = await db.get(AuditTask, "scan")
-            issues = (await db.scalars(select(AuditIssue).where(AuditIssue.task_id == task.id))).all()
+            issues = (
+                await db.scalars(select(AuditIssue).where(AuditIssue.task_id == task.id))
+            ).all()
             return task, issues
 
     return run
@@ -92,7 +121,9 @@ def run_scan(sessions, tmp_path, monkeypatch, public_git_dns):
 
 @pytest.mark.parametrize("source", ["repository", "zip"])
 @pytest.mark.parametrize("custom", [False, True])
-async def test_parallel_files_persist_exact_results(run_scan, sessions, monkeypatch, source, custom):
+async def test_parallel_files_persist_exact_results(
+    run_scan, sessions, monkeypatch, source, custom
+):
     files = {f"{i}.py": f"{i}\npass\n" for i in range(6)}
     files.update({"blank.py": "  \n", "large.py": "界" * 40})
     monkeypatch.setattr(scanner.settings, "MAX_FILE_SIZE_BYTES", 100)
@@ -101,11 +132,21 @@ async def test_parallel_files_persist_exact_results(run_scan, sessions, monkeypa
     if custom:
         rules = {"rule_set_id": "set", "prompt_template_id": "template"}
         async with sessions() as db:
-            db.add(PromptTemplate(id="template", name="Template", content_zh="审计模板", content_en="Template"))
-            db.add(AuditRuleSet(id="set", name="Rules", rules=[
-                AuditRule(name="Enabled", rule_code="A", category="style"),
-                AuditRule(name="Disabled", rule_code="B", category="bug", enabled=False),
-            ]))
+            db.add(
+                PromptTemplate(
+                    id="template", name="Template", content_zh="审计模板", content_en="Template"
+                )
+            )
+            db.add(
+                AuditRuleSet(
+                    id="set",
+                    name="Rules",
+                    rules=[
+                        AuditRule(name="Enabled", rule_code="A", category="style"),
+                        AuditRule(name="Disabled", rule_code="B", category="bug", enabled=False),
+                    ],
+                )
+            )
             await db.commit()
 
         @event.listens_for(sessions.kw["bind"].sync_engine, "before_cursor_execute")
@@ -130,19 +171,37 @@ async def test_parallel_files_persist_exact_results(run_scan, sessions, monkeypa
         try:
             await asyncio.wait_for(first_wave.wait(), 2)
             await asyncio.sleep(0.005 * (index % 3))
-            return {"issues": [{"title": f"{index}-{line}", "line": line, "description": "detail"}
-                               for line in (1, 2)],
-                    "quality_score": None if index == 5 else 10 * index}
+            return {
+                "issues": [
+                    {"title": f"{index}-{line}", "line": line, "description": "detail"}
+                    for line in (1, 2)
+                ],
+                "quality_score": None if index == 5 else 10 * index,
+            }
         finally:
             active -= 1
 
-    monkeypatch.setattr(LLMService, "analyze_code_with_custom_prompt" if custom else "analyze_code", analyze)
+    monkeypatch.setattr(
+        LLMService, "analyze_code_with_custom_prompt" if custom else "analyze_code", analyze
+    )
     if custom:
-        monkeypatch.setattr(LLMService, "analyze_code", AsyncMock(side_effect=AssertionError("missing rules")))
+        monkeypatch.setattr(
+            LLMService, "analyze_code", AsyncMock(side_effect=AssertionError("missing rules"))
+        )
     task, issues = await run_scan(source, files, rules=rules)
     assert peak == 3
-    assert (task.status, task.scanned_files, task.total_lines, task.issues_count, task.quality_score) == (
-        "completed", 6, 18, 12, 20,
+    assert (
+        task.status,
+        task.scanned_files,
+        task.total_lines,
+        task.issues_count,
+        task.quality_score,
+    ) == (
+        "completed",
+        6,
+        18,
+        12,
+        20,
     )
     assert task.total_files == (8 if source == "repository" else 7)
     assert sorted((i.file_path, i.line_number, i.title) for i in issues) == [
@@ -159,7 +218,9 @@ async def test_parallel_files_persist_exact_results(run_scan, sessions, monkeypa
 
 @pytest.mark.parametrize("source", ["repository", "zip"])
 @pytest.mark.parametrize("cancel_via", ["database", "task_control"])
-async def test_cancel_discards_in_flight_results(run_scan, sessions, monkeypatch, source, cancel_via):
+async def test_cancel_discards_in_flight_results(
+    run_scan, sessions, monkeypatch, source, cancel_via
+):
     started = []
     ready, release = asyncio.Event(), asyncio.Event()
 
@@ -192,7 +253,9 @@ async def test_cancel_discards_in_flight_results(run_scan, sessions, monkeypatch
 
 @pytest.mark.parametrize("source", ["repository", "zip"])
 @pytest.mark.parametrize("status", [401, 402, 403])
-async def test_fatal_error_aborts_siblings_and_keeps_committed_progress(run_scan, monkeypatch, source, status):
+async def test_fatal_error_aborts_siblings_and_keeps_committed_progress(
+    run_scan, monkeypatch, source, status
+):
     started, cancelled = [], []
     fourth_started = asyncio.Event()
 
@@ -211,10 +274,22 @@ async def test_fatal_error_aborts_siblings_and_keeps_committed_progress(run_scan
             cancelled.append(code)
 
     monkeypatch.setattr(LLMService, "analyze_code", analyze)
-    task, issues = await asyncio.wait_for(run_scan(source, {f"{i}.py": str(i) for i in range(20)}), 3)
+    task, issues = await asyncio.wait_for(
+        run_scan(source, {f"{i}.py": str(i) for i in range(20)}), 3
+    )
     assert len(started) == 4 and set(cancelled) == set(started[2:])
-    assert (task.status, task.scanned_files, task.total_lines, task.issues_count, task.quality_score) == (
-        "failed", 1, 1, 1, 72,
+    assert (
+        task.status,
+        task.scanned_files,
+        task.total_lines,
+        task.issues_count,
+        task.quality_score,
+    ) == (
+        "failed",
+        1,
+        1,
+        1,
+        72,
     )
     assert [i.title for i in issues] == [started[0]]
     assert f"HTTP {status}" in json.loads(task.scan_config)["failure"]
@@ -229,7 +304,9 @@ async def test_repo_stops_on_fifth_consecutive_failure(run_scan, monkeypatch):
     assert 5 <= fetch.await_count <= 5 + 2  # Two siblings may already be loading.
     analyze.assert_not_awaited()
     assert (task.status, task.scanned_files, task.issues_count, issues) == ("failed", 0, 0, [])
-    assert "连续 5 个文件分析失败，最近一次错误为 OSError" == json.loads(task.scan_config)["failure"]
+    assert (
+        "连续 5 个文件分析失败，最近一次错误为 OSError" == json.loads(task.scan_config)["failure"]
+    )
 
 
 @pytest.mark.parametrize("source", ["repository", "zip"])
@@ -242,11 +319,23 @@ async def test_failed_insert_rolls_back_whole_file(run_scan, monkeypatch, source
 
     monkeypatch.setattr(LLMService, "analyze_code", analyze)
     task, issues = await run_scan(source, {"one.py": "one", "bad.py": "bad", "two.py": "two"})
-    assert (task.status, task.scanned_files, task.total_lines, task.issues_count, task.quality_score) == (
-        "failed", 2, 2, 2, 85,
+    assert (
+        task.status,
+        task.scanned_files,
+        task.total_lines,
+        task.issues_count,
+        task.quality_score,
+    ) == (
+        "failed",
+        2,
+        2,
+        2,
+        85,
     )
     assert sorted(i.title for i in issues) == ["one", "two"]
-    assert json.loads(task.scan_config)["failure"] == "1 个文件分析失败，最近一次错误为 IntegrityError"
+    assert (
+        json.loads(task.scan_config)["failure"] == "1 个文件分析失败，最近一次错误为 IntegrityError"
+    )
 
 
 async def test_output_limit_and_success_reset_failure_streak(run_scan, monkeypatch):
@@ -261,7 +350,9 @@ async def test_output_limit_and_success_reset_failure_streak(run_scan, monkeypat
 
     calls = AsyncMock(side_effect=analyze)
     monkeypatch.setattr(LLMService, "analyze_code", calls)
-    task, _ = await run_scan("repository", {f"{i}.py": text for i, text in enumerate(contents)}, concurrency=1)
+    task, _ = await run_scan(
+        "repository", {f"{i}.py": text for i, text in enumerate(contents)}, concurrency=1
+    )
     assert calls.await_count == len(contents)
     assert (task.status, task.scanned_files, task.quality_score) == ("failed", 1, 0)
     assert json.loads(task.scan_config)["failure"] == "13 个文件分析失败，最近一次错误为 ValueError"
@@ -279,7 +370,9 @@ async def test_cancel_wakes_pacing_wait_and_in_flight_call(run_scan, monkeypatch
 
     calls = AsyncMock(side_effect=analyze)
     monkeypatch.setattr(LLMService, "analyze_code", calls)
-    work = asyncio.create_task(run_scan("repository", {f"{i}.py": "pass" for i in range(8)}, gap=60_000))
+    work = asyncio.create_task(
+        run_scan("repository", {f"{i}.py": "pass" for i in range(8)}, gap=60_000)
+    )
     try:
         await asyncio.wait_for(started.wait(), 3)
         scanner.task_control.cancel_task("scan")
@@ -292,7 +385,9 @@ async def test_cancel_wakes_pacing_wait_and_in_flight_call(run_scan, monkeypatch
 
 
 @pytest.mark.parametrize("source", ["repository", "zip"])
-async def test_start_gap_includes_split_retries_while_other_file_runs(run_scan, monkeypatch, source):
+async def test_start_gap_includes_split_retries_while_other_file_runs(
+    run_scan, monkeypatch, source
+):
     launches = []
     slow_started, halves_done = asyncio.Event(), asyncio.Event()
 
@@ -309,11 +404,17 @@ async def test_start_gap_includes_split_retries_while_other_file_runs(run_scan, 
         return {"issues": [{"title": code, "line": 1}]}
 
     monkeypatch.setattr(LLMService, "analyze_code", analyze)
-    task, issues = await asyncio.wait_for(run_scan(source, {"a.py": "left\nright", "b.py": "slow"}, gap=25), 3)
+    task, issues = await asyncio.wait_for(
+        run_scan(source, {"a.py": "left\nright", "b.py": "slow"}, gap=25), 3
+    )
     assert len(launches) == 4
-    assert all(b - a >= 0.024 for a, b in zip(launches, launches[1:]))
+    assert all(b - a >= 0.024 for a, b in pairwise(launches))
     assert (task.status, task.scanned_files, task.total_lines) == ("completed", 2, 3)
-    assert sorted((i.title, i.line_number) for i in issues) == [("left", 1), ("right", 2), ("slow", 1)]
+    assert sorted((i.title, i.line_number) for i in issues) == [
+        ("left", 1),
+        ("right", 2),
+        ("slow", 1),
+    ]
 
 
 @pytest.mark.parametrize(("configured", "limit"), [(0, 1), (-3, 1), ("bad", 1), (99, 16)])
@@ -335,8 +436,13 @@ async def test_worker_limit_also_bounds_content_loading(run_scan, monkeypatch, c
             active -= 1
 
     monkeypatch.setattr(LLMService, "analyze_code", AsyncMock(return_value={"issues": []}))
-    task, _ = await run_scan("repository", {f"{i}.py": "pass" for i in range(18)},
-                             concurrency=configured, gap=-1, fetch=fetch)
+    task, _ = await run_scan(
+        "repository",
+        {f"{i}.py": "pass" for i in range(18)},
+        concurrency=configured,
+        gap=-1,
+        fetch=fetch,
+    )
     assert peak == limit and task.scanned_files == 18
 
 

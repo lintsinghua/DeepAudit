@@ -4,7 +4,6 @@ import json
 import re
 from typing import Any
 
-
 _REDACTED = "[REDACTED]"
 # Keep usage counters such as prompt_tokens and total_tokens in exported logs.
 _CREDENTIAL_KEY = re.compile(
@@ -57,7 +56,8 @@ def redact_log_value(value: Any) -> Any:
         sensitive_header = isinstance(name, str) and _CREDENTIAL_KEY.search(name)
         return {
             redact_secrets(key): (
-                _REDACTED if _CREDENTIAL_KEY.search(key) or (key == "value" and sensitive_header)
+                _REDACTED
+                if _CREDENTIAL_KEY.search(key) or (key == "value" and sensitive_header)
                 else redact_log_value(item)
             )
             for key, item in value.items()
