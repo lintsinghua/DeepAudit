@@ -38,6 +38,7 @@ export interface OtherSettings {
   gitlabToken: string;
   giteaToken: string;
   bitbucketToken: string;
+  gitblitToken: string;
   maxAnalyzeFiles: number;
   llmConcurrency: number;
   llmGapMs: number;

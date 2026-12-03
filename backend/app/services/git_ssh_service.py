@@ -5,6 +5,7 @@ Git SSH服务 - 生成SSH密钥并使用SSH方式访问Git仓库
 import asyncio
 import os
 import signal
+import stat
 import time
 import sys
 import re
@@ -15,7 +16,8 @@ import subprocess
 import shutil
 import hashlib
 import base64
-from typing import Callable, Tuple, Optional, Dict, List
+from contextlib import contextmanager
+from typing import Callable, Tuple, Optional, Dict, List, TypedDict
 from pathlib import Path
 from urllib.parse import urlsplit
 from cryptography.hazmat.primitives import serialization
@@ -47,30 +49,21 @@ def is_valid_branch_name(branch: str) -> bool:
         return False
 
     # 基本格式检查：只允许字母、数字、-、_、/、.
-    if not re.match(r'^[\w\-/.]+$', branch):
+    if not re.fullmatch(r'[\w\-/.]+', branch):
         return False
 
     # 不能以 . 或 - 开头
     if branch.startswith('.') or branch.startswith('-'):
         return False
 
-    # 不能以 / 结尾
-    if branch.endswith('/'):
-        return False
-
-    # 不能以 .lock 结尾
-    if branch.endswith('.lock'):
+    if branch == "HEAD" or branch.endswith('.'):
         return False
 
     # 不能包含连续的 ..
     if '..' in branch:
         return False
 
-    # 不能包含连续的 //
-    if '//' in branch:
-        return False
-
-    return True
+    return all(part and not part.startswith('.') and not part.endswith('.lock') for part in branch.split('/'))
 
 
 def get_ssh_config_dir() -> str:
@@ -334,15 +327,13 @@ def _ssh_host_options(host: str, port: int, address: str) -> list[str]:
     return ["-o", f"HostName={address}", "-o", f"HostKeyAlias={alias}"]
 
 
-def run_git_clone(args, *, env, timeout, cancel_check=None):
-    # Both callers place the remote and destination last. Bind Git's actual transport
-    # to a checked DNS answer, retaining the original TLS/SSH verification name.
-    url, destination = args[-2:]
+def run_git_remote(args, url, *remote_args, env, timeout, cancel_check=None):
+    # Bind Git's actual transport to a checked IP, retaining the TLS/SSH verification name.
     target = parse_git_target(url)
     addresses = target.addresses()
     if not url.startswith("git@"):
         url = target.scheme + url[url.index(":"):]
-    options = list(args[1:-2])
+    options = list(args[1:])
     if not options or options[-1] != "--":
         options.append("--")
     env = {**(os.environ if env is None else env), "GIT_ALLOW_PROTOCOL": target.scheme}
@@ -362,7 +353,7 @@ def run_git_clone(args, *, env, timeout, cancel_check=None):
         authority = f"[{ip}]" if ":" in ip else ip
         env["GIT_OVERRIDE_VIRTUAL_HOST"] = parsed.netloc
         url = parsed._replace(netloc=f"{authority}:{target.port}").geturl()
-    args = [args[0], *options, url, destination]
+    args = [args[0], *options, url, *remote_args]
     if cancel_check is None:
         return subprocess.run(args, env=env, capture_output=True, text=True, timeout=timeout)
 
@@ -390,6 +381,57 @@ def run_git_clone(args, *, env, timeout, cancel_check=None):
                 else:
                     process.kill()
                 process.communicate()
+
+
+def run_git_clone(args, *, env, timeout, cancel_check=None):
+    return run_git_remote(args[:-2], *args[-2:], env=env, timeout=timeout, cancel_check=cancel_check)
+
+
+class CheckoutFile(TypedDict):
+    path: str
+    content: str
+    size: int
+
+
+def read_checkout_files(directory: str, exclude_patterns: list[str] | None, *, max_file_size: int | None = None,
+                        cancel_check: Callable[[], bool] | None = None) -> list[CheckoutFile]:
+    from app.services.scanner import is_text_file, should_exclude
+
+    files = []
+    for root, dirs, names in os.walk(directory):
+        relative_dir = Path(root).relative_to(directory)
+        dirs[:] = [d for d in dirs if not should_exclude((relative_dir / d).as_posix() + "/", exclude_patterns)]
+        for name in names:
+            if cancel_check and cancel_check():
+                raise asyncio.CancelledError
+            path = Path(root, name)
+            relative = (relative_dir / name).as_posix()
+            if not is_text_file(relative) or should_exclude(relative, exclude_patterns):
+                continue
+            try:
+                metadata = path.lstat()
+                if not stat.S_ISREG(metadata.st_mode) or (max_file_size is not None and metadata.st_size > max_file_size):
+                    continue
+                content = path.read_text(encoding="utf-8", errors="ignore")
+            except OSError as exc:
+                logger.debug("无法读取文件 %s: %s", relative, exc)
+                continue
+            files.append(CheckoutFile(path=relative, content=content, size=metadata.st_size))
+    return files
+
+
+@contextmanager
+def ssh_key_environment(private_key: str):
+    with tempfile.TemporaryDirectory(prefix="deepaudit_ssh_") as temp_dir:
+        key_file = Path(temp_dir) / "id_rsa"
+        key_file.write_text(private_key, encoding="utf-8")
+        set_secure_file_permissions(str(key_file))
+        ssh_cmd = shlex.join([
+            "ssh", "-i", str(key_file), "-o", "StrictHostKeyChecking=accept-new",
+            "-o", f"UserKnownHostsFile={get_known_hosts_file()}", "-o", "PreferredAuthentications=publickey",
+            "-o", "IdentitiesOnly=yes",
+        ])
+        yield {**os.environ, "GIT_SSH_COMMAND": ssh_cmd}
 
 
 class GitSSHOperations:
@@ -425,7 +467,6 @@ class GitSSHOperations:
         """
         from app.core.config import settings
 
-        temp_dir = None
         try:
             ssh_target(repo_url)
             # 验证分支名（如果提供）
@@ -433,42 +474,15 @@ class GitSSHOperations:
                 logger.warning(f"Invalid branch name rejected: {branch}")
                 return {'success': False, 'message': f'无效的分支名: {branch}'}
 
-            # 创建临时目录存放SSH密钥
-            temp_dir = tempfile.mkdtemp(prefix='deepaudit_ssh_')
-            key_file = os.path.join(temp_dir, 'id_rsa')
-
-            # 写入私钥
-            with open(key_file, 'w') as f:
-                f.write(private_key)
-            set_secure_file_permissions(key_file)
-
-            # 使用持久化的known_hosts文件
-            known_hosts_file = get_known_hosts_file()
-
-            # 设置Git SSH命令，只使用DeepAudit生成的SSH密钥
-            env = os.environ.copy()
-
-            # 构建SSH命令（使用 shlex.quote 转义路径防止命令注入）
-            ssh_cmd = (
-                f"ssh -i {shlex.quote(key_file)} "
-                f"-o StrictHostKeyChecking=accept-new "
-                f"-o UserKnownHostsFile={shlex.quote(known_hosts_file)} "
-                f"-o PreferredAuthentications=publickey "
-                f"-o IdentitiesOnly=yes"
-            )
-
-            env['GIT_SSH_COMMAND'] = ssh_cmd
-            logger.debug(f"Using SSH key file: {key_file}")
-            logger.debug(f"Using known_hosts file: {known_hosts_file}")
-
             # 执行git clone
             cmd = ['git', 'clone', '--depth', '1']
             if branch:  # 只有明确指定分支时才添加
                 cmd.extend(['--branch', branch])
             cmd.extend(['--', repo_url, target_dir])
 
-            result = run_git_clone(cmd, env=env, timeout=settings.SSH_CLONE_TIMEOUT,
-                                   cancel_check=cancel_check)
+            with ssh_key_environment(private_key) as env:
+                result = run_git_clone(cmd, env=env, timeout=settings.SSH_CLONE_TIMEOUT,
+                                       cancel_check=cancel_check)
 
             if result.returncode == 0:
                 return {
@@ -490,14 +504,10 @@ class GitSSHOperations:
         except Exception as e:
             logger.error(f"Git clone error: {e}")
             return {'success': False, 'message': f'克隆失败: {str(e)}'}
-        finally:
-            # 清理临时文件
-            if temp_dir and os.path.exists(temp_dir):
-                shutil.rmtree(temp_dir, ignore_errors=True)
 
     @staticmethod
     def get_repo_files_via_ssh(repo_url: str, private_key: str, branch: str = "main",
-                                exclude_patterns: List[str] = None, *, cancel_check=None) -> List[Dict[str, str]]:
+                                exclude_patterns: List[str] = None, *, max_file_size=None, cancel_check=None) -> list[CheckoutFile]:
         """
         通过SSH克隆仓库并获取文件列表
 
@@ -523,46 +533,8 @@ class GitSSHOperations:
             if not clone_result['success']:
                 raise Exception(f"克隆仓库失败: {clone_result.get('error', '')}")
 
-            # 扫描目录获取文件列表
-            from app.services.scanner import is_text_file, should_exclude
-
-            files = []
-            for root, dirs, filenames in os.walk(temp_clone_dir):
-                # 排除.git目录
-                if '.git' in dirs:
-                    dirs.remove('.git')
-
-                for filename in filenames:
-                    if cancel_check and cancel_check():
-                        raise asyncio.CancelledError()
-                    file_path = os.path.join(root, filename)
-                    if os.path.islink(file_path):
-                        continue
-                    # 获取相对路径
-                    rel_path = os.path.relpath(file_path, temp_clone_dir)
-
-                    # 检查是否应该排除
-                    if should_exclude(rel_path, exclude_patterns):
-                        continue
-
-                    # 只处理文本文件
-                    if not is_text_file(rel_path):
-                        continue
-
-                    try:
-                        # 读取文件内容
-                        with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
-                            content = f.read()
-
-                        files.append({
-                            'path': rel_path.replace('\\', '/'),  # 统一使用/作为路径分隔符
-                            'content': content
-                        })
-                    except Exception as e:
-                        logger.debug(f"读取文件 {rel_path} 失败: {e}")
-                        continue
-
-            return files
+            return read_checkout_files(temp_clone_dir, exclude_patterns, max_file_size=max_file_size,
+                                       cancel_check=cancel_check)
 
         except Exception as e:
             logger.error(f"获取SSH仓库文件失败: {e}")

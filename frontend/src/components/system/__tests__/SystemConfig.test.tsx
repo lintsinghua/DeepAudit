@@ -125,6 +125,7 @@ it("leaves an inherited Top P alone when saving another LLM setting", async () =
 it.each([
   ["Analysis parameters", "Maximum files to analyze", "8", { maxAnalyzeFiles: 8 }],
   ["Git integration", "GitHub token (optional)", "personal-token", { githubToken: "personal-token" }],
+  ["Git integration", "Gitblit token (optional)", "reader:secret", { gitblitToken: "reader:secret" }],
 ] as const)("saves only otherConfig after editing %s", async (tab, field, value, expected) => {
   const user = await openSettings();
   await user.click(screen.getByRole("tab", { name: tab }));

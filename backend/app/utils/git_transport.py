@@ -2,8 +2,10 @@
 
 import asyncio
 import ipaddress
+import os
 import re
 import socket
+from base64 import b64encode
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from urllib.parse import unquote, urlsplit
@@ -12,7 +14,7 @@ import httpx
 
 from app.core.config import settings
 from app.utils.network import public_ip
-from app.utils.repo_utils import trusted_repository_origin
+from app.utils.repo_utils import parse_repository_url, trusted_repository_origin
 
 
 _BAD_URL = "无效的仓库 URL"
@@ -59,7 +61,7 @@ def parse_git_target(url: str, repo_type: str | None = None) -> GitTarget:
             if scheme == "ssh":
                 if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", userinfo):
                     raise ValueError(_BAD_URL)
-            elif (scheme in ("http", "https") and repo_type in ("github", "gitlab", "gitea", "bitbucket")
+            elif (scheme in ("http", "https") and repo_type in ("github", "gitlab", "gitea", "bitbucket", "gitblit")
                   and re.fullmatch(r"[\w~.%-]+(?::[\w~.%+:=-]+)?", userinfo, re.ASCII)):
                 # Existing provider URLs can carry credentials, scoped to their configured origin.
                 trusted_repository_origin(url, repo_type)
@@ -131,10 +133,35 @@ def resolve_git_host(host: str, port: int, *, ssh: bool = False) -> list[str]:
 
 def validate_git_url(url: str, repo_type: str | None = None) -> bool:
     try:
-        parse_git_target(url, repo_type).addresses()
+        target = parse_git_target(url, repo_type)
+        if repo_type == "gitblit" and target.scheme != "ssh":
+            parse_repository_url(url, repo_type)
+        target.addresses()
     except (ValueError, OSError):
         return False
     return True
+
+
+def gitblit_http_remote(repo_url: str, token: str | None) -> tuple[str, dict[str, str]]:
+    """Prepare the canonical Smart HTTP URL and its origin-scoped Git environment."""
+    parse_git_target(repo_url, "gitblit")
+    repo = parse_repository_url(repo_url, "gitblit")
+    if not validate_git_url(repo["clone_url"], "gitblit"):
+        raise ValueError("无效或未获授权的 Gitblit 仓库 URL")
+
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    parsed = urlsplit(repo_url)
+    if not token and parsed.username is not None:
+        token = f"{unquote(parsed.username)}:{unquote(parsed.password or '')}"
+    if token:
+        # Gitblit authenticates native federation tokens with the reserved $gitblit user.
+        credential = token if ":" in token else f"$gitblit:{token}"
+        basic = b64encode(credential.encode()).decode("ascii")
+        index = int(env.get("GIT_CONFIG_COUNT") or 0)
+        env["GIT_CONFIG_COUNT"] = str(index + 1)
+        env[f"GIT_CONFIG_KEY_{index}"] = f"http.{repo['server_url']}/.extraHeader"
+        env[f"GIT_CONFIG_VALUE_{index}"] = f"Authorization: Basic {basic}"
+    return repo["clone_url"], env
 
 
 def ssh_target(url: str) -> tuple[GitTarget, str]:

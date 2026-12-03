@@ -1,10 +1,12 @@
 """
-仓库扫描服务 - 支持 GitHub、GitLab、Gitea 和 Bitbucket 仓库扫描
+仓库扫描服务 - 支持 GitHub、GitLab、Gitea、Bitbucket 和 Gitblit 仓库扫描
 """
 
 import asyncio
 import json
 import math
+import subprocess
+import tempfile
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 import httpx
@@ -22,11 +24,15 @@ from app.utils.file_extensions import (
 from app.utils.repo_utils import (
     bitbucket_api_base, bitbucket_auth_header, parse_repository_url, repository_token, trusted_repository_origin,
 )
-from app.utils.git_transport import git_http_client, validate_git_url
+from app.utils.git_transport import git_http_client, gitblit_http_remote, validate_git_url
 from app.utils.async_utils import prepare_in_thread
 from app.models.audit import AuditTask, AuditIssue, source_position
 from app.models.project import Project
 from app.models.user import User
+from app.services.git_ssh_service import (
+    CheckoutFile, GitSSHOperations, is_valid_branch_name, read_checkout_files, run_git_clone, run_git_remote,
+    ssh_key_environment,
+)
 from app.services.llm.service import LLMService, OutputLimitError
 from app.services.llm.types import FatalLLMError
 from app.core.config import settings
@@ -350,6 +356,55 @@ async def get_gitlab_branches(repo_url: str, token: str = None) -> List[str]:
     branches_data = await fetch_all_pages(gitlab_api, branches_url, extracted_token)
     
     return [b["name"] for b in branches_data]
+
+
+async def get_gitblit_branches(repo_url: str, token: str = None, *, ssh_private_key: str = None) -> list[str]:
+    def list_heads():
+        command = ["git", "ls-remote", "--heads"]
+        if GitSSHOperations.is_ssh_url(repo_url):
+            if not ssh_private_key:
+                raise ValueError("请先配置 SSH 密钥")
+            if not validate_git_url(repo_url, "gitblit"):
+                raise ValueError("无效或未获授权的 Gitblit 仓库 URL")
+            with ssh_key_environment(ssh_private_key) as env:
+                return run_git_remote(command, repo_url, env=env, timeout=30)
+        clone_url, env = gitblit_http_remote(repo_url, token)
+        return run_git_remote(command, clone_url, env=env, timeout=30)
+
+    try:
+        result = await asyncio.to_thread(list_heads)
+    except subprocess.TimeoutExpired:
+        raise ValueError("读取 Gitblit 分支超时") from None
+    if result.returncode:
+        raise ValueError("无法读取 Gitblit 分支，请检查仓库地址与访问权限")
+    prefix = "refs/heads/"
+    refs = (line.partition("\t")[2] for line in result.stdout.splitlines())
+    return [ref[len(prefix):] for ref in refs if ref.startswith(prefix)]
+
+
+async def get_gitblit_files(repo_url: str, branch: str, token: str = None, exclude_patterns: list[str] = None,
+                            *, cancel_check=None) -> list[CheckoutFile]:
+    if not is_valid_branch_name(branch):
+        raise ScanInputError("无效的 Gitblit 分支名")
+
+    def clone_and_read(*, cancel_check):
+        clone_url, env = gitblit_http_remote(repo_url, token)
+        with tempfile.TemporaryDirectory(prefix="deepaudit_gitblit_") as directory:
+            result = run_git_clone(
+                ["git", "clone", "--depth", "1", "--branch", branch, "--", clone_url, directory],
+                env=env, timeout=120, cancel_check=cancel_check,
+            )
+            if result.returncode:
+                if "Remote branch" in result.stderr and "not found" in result.stderr:
+                    raise FileNotFoundError("Gitblit 分支不存在")
+                raise ScanInputError("无法克隆 Gitblit 仓库，请检查仓库地址与访问权限")
+            return read_checkout_files(directory, exclude_patterns, max_file_size=settings.MAX_FILE_SIZE_BYTES,
+                                       cancel_check=cancel_check)
+
+    try:
+        return await prepare_in_thread(clone_and_read, cancel_check=cancel_check)
+    except subprocess.TimeoutExpired:
+        raise ScanInputError("克隆 Gitblit 仓库超时") from None
 
 
 async def get_github_files(repo_url: str, branch: str, token: str = None, exclude_patterns: List[str] = None) -> List[Dict[str, str]]:
@@ -780,10 +835,9 @@ async def scan_repo_task(task_id: str, db_session_factory, user_config: dict = N
                 from app.core.encryption import decrypt_sensitive_data
                 ssh_private_key = decrypt_sensitive_data(user_other_config['sshPrivateKey'])
 
-            files: List[Dict[str, str]] = []
+            files = []
 
             # 检查是否为SSH URL
-            from app.services.git_ssh_service import GitSSHOperations
             is_ssh_url = GitSSHOperations.is_ssh_url(repo_url)
 
             if is_ssh_url:
@@ -795,6 +849,7 @@ async def scan_repo_task(task_id: str, db_session_factory, user_config: dict = N
                 try:
                     files_with_content = await prepare_in_thread(
                         GitSSHOperations.get_repo_files_via_ssh, repo_url, ssh_private_key, branch, task_exclude_patterns,
+                        max_file_size=settings.MAX_FILE_SIZE_BYTES if repo_type == "gitblit" else None,
                         cancel_check=lambda: task_control.is_cancelled(task_id),
                     )
                     # 转换为统一格式
@@ -827,8 +882,11 @@ async def scan_repo_task(task_id: str, db_session_factory, user_config: dict = N
                             files = await get_gitea_files(repo_url, try_branch, token, task_exclude_patterns)
                         elif repo_type == "bitbucket":
                             files = await get_bitbucket_files(repo_url, try_branch, token, task_exclude_patterns)
+                        elif repo_type == "gitblit":
+                            files = await get_gitblit_files(repo_url, try_branch, token, task_exclude_patterns,
+                                                           cancel_check=lambda: task_control.is_cancelled(task_id))
                         else:
-                            raise Exception("不支持的仓库类型，仅支持 GitHub、GitLab、Gitea 和 Bitbucket 仓库")
+                            raise Exception("不支持的仓库类型，仅支持 GitHub、GitLab、Gitea、Bitbucket 和 Gitblit 仓库")
 
                         if not files:
                             raise ScanInputError(f"分支 {try_branch} 中没有符合扫描条件的文件")
@@ -877,8 +935,8 @@ async def scan_repo_task(task_id: str, db_session_factory, user_config: dict = N
             await db.commit()
 
             async def load_content(file_info):
-                if is_ssh_url:
-                    content = file_info.get("content", "")
+                if is_ssh_url or repo_type == "gitblit":
+                    content = file_info["content"]
                 else:
                     headers = {}
                     file_token = file_info.get("token") or token

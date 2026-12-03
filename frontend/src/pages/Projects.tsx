@@ -46,7 +46,7 @@ import { api } from "@/shared/config/database";
 import { validateZipFile } from "@/features/projects/services";
 import type { Project, CreateProjectForm } from "@/shared/types";
 import { uploadZipFile, getZipFileInfo, type ZipFileMeta } from "@/shared/utils/zipStorage";
-import { isRepositoryProject, isZipProject, getSourceTypeBadge, repositoryUrlPlaceholder, withRepositoryUrl } from "@/shared/utils/projectUtils";
+import { defaultRepositoryPlatform, isRepositoryProject, isZipProject, getSourceTypeBadge, repositoryUrlPlaceholder, withRepositoryUrl } from "@/shared/utils/projectUtils";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import CreateTaskDialog from "@/components/audit/CreateTaskDialog";
@@ -57,6 +57,11 @@ const PAGE_SIZE = 24;
 
 export default function Projects() {
   const { t: translate } = useTranslation();
+  const repositoryUrlHint = (platform: CreateProjectForm["repository_type"]) => {
+    if (platform === "gitblit") return translate("projects:gitblitRepositoryUrlHint");
+    if (platform === "other") return translate("projects:forSshKeyAuthenticationUseAnSshUrlStarting");
+    return translate("projects:forTokenAuthenticationUseAnHttpsUrl");
+  };
   const [projects, setProjects] = useState<Project[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -97,10 +102,10 @@ export default function Projects() {
     description: "",
     source_type: "repository",
     repository_url: "",
-    repository_type: "github",
     default_branch: "main",
     programming_languages: []
   });
+  const createPlatform = createForm.repository_type ?? defaultRepositoryPlatform(createForm.repository_url);
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
 
@@ -180,12 +185,13 @@ export default function Projects() {
     try {
       await api.createProject({
         ...createForm,
+        repository_type: createPlatform,
       } as any);
 
       import('@/shared/utils/logger').then(({ logger }) => {
         logger.logUserAction('Create project', {
           projectName: createForm.name,
-          repositoryType: createForm.repository_type,
+          repositoryType: createPlatform,
           languages: createForm.programming_languages,
         });
       });
@@ -210,7 +216,6 @@ export default function Projects() {
       description: "",
       source_type: "repository",
       repository_url: "",
-      repository_type: "github",
       default_branch: "main",
       programming_languages: []
     });
@@ -311,6 +316,7 @@ export default function Projects() {
       case 'gitlab': return <GitBranch className="w-5 h-5 text-orange-500" />;
       case 'gitea': return <GitBranch className="w-5 h-5 text-green-600" />;
       case 'bitbucket': return <GitBranch className="w-5 h-5 text-blue-600" />;
+      case 'gitblit': return <GitBranch className="w-5 h-5 text-sky-600" />;
       case 'other': return <Key className="w-5 h-5 text-cyan-500" />;
       default: return <Folder className="w-5 h-5 text-muted-foreground" />;
     }
@@ -507,9 +513,9 @@ export default function Projects() {
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="repository_type" className="font-mono font-bold uppercase text-xs text-muted-foreground">{translate("projects:authenticationMethod")}</Label>
+                    <Label htmlFor="repository_type" className="font-mono font-bold uppercase text-xs text-muted-foreground">{translate("common:repositoryPlatform")}</Label>
                     <Select
-                      value={createForm.repository_type}
+                      value={createPlatform}
                       onValueChange={(value: any) => setCreateForm({ ...createForm, repository_type: value })}
                     >
                       <SelectTrigger id="repository_type" className="cyber-input">
@@ -544,20 +550,13 @@ export default function Projects() {
                     <Input
                       id="repository_url"
                       value={createForm.repository_url}
-                      onChange={(e) => setCreateForm(withRepositoryUrl(createForm, e.target.value))}
-                      placeholder={repositoryUrlPlaceholder(createForm.repository_type)}
+                      onChange={(e) => setCreateForm({ ...createForm, repository_url: e.target.value })}
+                      placeholder={repositoryUrlPlaceholder(createPlatform)}
                       className="cyber-input"
                     />
-                    {createForm.repository_type === 'other' && (
-                      <p className="text-xs text-muted-foreground font-mono">
-                        {translate("projects:forSshKeyAuthenticationUseAnSshUrlStarting")}
-                      </p>
-                    )}
-                    {createForm.repository_type !== 'other' && (
-                      <p className="text-xs text-muted-foreground font-mono">
-                        {translate("projects:forTokenAuthenticationUseAnHttpsUrl")}
-                      </p>
-                    )}
+                    <p className="text-xs text-muted-foreground font-mono">
+                      {repositoryUrlHint(createPlatform)}
+                    </p>
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="default_branch" className="font-mono font-bold uppercase text-xs text-muted-foreground">{translate("common:defaultBranch")}</Label>
@@ -944,7 +943,7 @@ export default function Projects() {
                   {translate("projects:audit")}
                 </Button>
                 <div className="grid grid-cols-2 gap-2">
-                  <Button size="sm" variant="outline" className="cyber-btn-ghost h-8 px-0" onClick={() => handleEditClick(project)}>
+                  <Button size="sm" variant="outline" aria-label={translate("projects:editProjectSettings")} className="cyber-btn-ghost h-8 px-0" onClick={() => handleEditClick(project)}>
                     <Edit className="w-3 h-3" />
                   </Button>
                   <Button size="sm" variant="outline" aria-label={translate("projects:moveProjectToRecycleBin", { name: project.name })} className="cyber-btn-ghost h-8 px-0 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-500/30" onClick={() => handleDeleteClick(project)}>
@@ -1075,21 +1074,14 @@ export default function Projects() {
                     placeholder={repositoryUrlPlaceholder(editForm.repository_type)}
                     className="cyber-input mt-1"
                   />
-                  {editForm.repository_type === 'other' && (
-                    <p className="text-xs text-muted-foreground font-mono mt-1">
-                      {translate("projects:forSshKeyAuthenticationUseAnSshUrlStarting")}
-                    </p>
-                  )}
-                  {editForm.repository_type !== 'other' && (
-                    <p className="text-xs text-muted-foreground font-mono mt-1">
-                      {translate("projects:forTokenAuthenticationUseAnHttpsUrl")}
-                    </p>
-                  )}
+                  <p className="text-xs text-muted-foreground font-mono mt-1">
+                    {repositoryUrlHint(editForm.repository_type)}
+                  </p>
                 </div>
 
                 <div className="grid grid-cols-2 gap-4">
                   <div>
-                    <Label htmlFor="edit-repo-type" className="font-mono font-bold uppercase text-xs text-muted-foreground">{translate("projects:authenticationMethod")}</Label>
+                    <Label htmlFor="edit-repo-type" className="font-mono font-bold uppercase text-xs text-muted-foreground">{translate("common:repositoryPlatform")}</Label>
                     <Select
                       value={editForm.repository_type}
                       onValueChange={(value: any) => setEditForm({ ...editForm, repository_type: value })}

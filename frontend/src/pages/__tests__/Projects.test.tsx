@@ -33,7 +33,7 @@ it.each([
   const user = renderProjects();
   await user.click(screen.getByRole("button", { name: "New project" }));
   const dialog = within(screen.getByRole("dialog"));
-  const platform = dialog.getByRole("combobox", { name: "Authentication method" });
+  const platform = dialog.getByRole("combobox", { name: "Repository platform" });
   const url = dialog.getByLabelText("Repository URL");
   await user.type(url, "https://bitbucket.org.example/workspace/repo");
   expect(platform).toHaveTextContent("GitHub");
@@ -46,6 +46,49 @@ it.each([
   fireEvent.change(dialog.getByLabelText("Project name *"), { target: { value: "Sample" } });
   await user.click(dialog.getByRole("button", { name: "Create project" }));
   expect(create).toHaveBeenCalledWith(expect.objectContaining({ repository_url: repositoryUrl, repository_type: "bitbucket" }));
+});
+
+it("recognizes Gitblit clone and summary URLs and preserves an explicit platform selection", async () => {
+  vi.spyOn(api, "getProjectsPage").mockResolvedValue({ items: [], total: 0 });
+  const create = vi.spyOn(api, "createProject").mockResolvedValue(project("Team repo"));
+  const user = renderProjects();
+  await user.click(screen.getByRole("button", { name: "New project" }));
+  const dialog = within(screen.getByRole("dialog"));
+  fireEvent.change(dialog.getByLabelText("Project name *"), { target: { value: "Team repo" } });
+  const url = dialog.getByLabelText("Repository URL");
+  const platform = dialog.getByRole("combobox", { name: "Repository platform" });
+  fireEvent.change(url, { target: { value: "https://github.com/r/app" } });
+  expect(platform).toHaveTextContent("GitHub");
+  const summary = "https://git.example/summary/team%2Fapp.git";
+  for (const value of ["https://git.example/r/app.git", summary]) {
+    fireEvent.change(url, { target: { value } });
+    expect(platform).toHaveTextContent("Gitblit");
+    expect(url).toHaveAttribute("placeholder", "https://gitblit.example.com/r/group/repo.git");
+  }
+  await user.click(platform);
+  await user.click(await screen.findByRole("option", { name: "Gitea" }));
+  fireEvent.change(url, { target: { value: "https://git.example/r/other.git" } });
+  expect(platform).toHaveTextContent("Gitea");
+  await user.click(platform);
+  await user.click(await screen.findByRole("option", { name: "Gitblit" }));
+  fireEvent.change(url, { target: { value: summary } });
+  await user.click(dialog.getByRole("button", { name: "Create project" }));
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ repository_type: "gitblit", repository_url: summary }));
+});
+
+it("keeps the Gitblit platform when editing a saved project", async () => {
+  const gitblit: Project = { ...project("Team repo"), repository_type: "gitblit",
+    repository_url: "https://git.example/r/app.git" };
+  vi.spyOn(api, "getProjectsPage").mockResolvedValue({ items: [gitblit], total: 1 });
+  const update = vi.spyOn(api, "updateProject").mockResolvedValue(gitblit);
+  const user = renderProjects();
+  await user.click(await screen.findByRole("button", { name: "Edit project settings" }));
+  const dialog = within(screen.getByRole("dialog"));
+  expect(dialog.getByRole("combobox", { name: "Repository platform" })).toHaveTextContent("Gitblit");
+  const sshUrl = "ssh://reader@git.example:29418/team/app.git";
+  fireEvent.change(dialog.getByLabelText("Repository URL"), { target: { value: sshUrl } });
+  await user.click(dialog.getByRole("button", { name: "Save changes" }));
+  expect(update).toHaveBeenCalledWith(gitblit.id, expect.objectContaining({ repository_type: "gitblit", repository_url: sshUrl }));
 });
 
 it("pages through server results, debounces searches and resets the page on each filter change", async () => {

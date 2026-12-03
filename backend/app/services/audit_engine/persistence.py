@@ -19,7 +19,7 @@ from uuid import uuid4
 from sqlalchemy import and_, delete, func, insert, literal, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.encryption import SENSITIVE_LLM_FIELDS, SENSITIVE_OTHER_FIELDS, decrypt_config
+from app.core.encryption import SENSITIVE_LLM_FIELDS, SENSITIVE_OTHER_FIELDS, decrypt_config, decrypt_sensitive_data
 from app.models.agent_task import (
     AgentCheckpoint,
     AgentEvent,
@@ -37,6 +37,7 @@ from app.models.agent_task import (
 from app.models.project import Project
 from app.models.user import User
 from app.models.user_config import UserConfig
+from app.services.git_ssh_service import GitSSHOperations
 from app.services.llm import LLMError, LLMService
 from app.services.llm.factory import LLMFactory
 from app.services.llm.types import FatalLLMError
@@ -1156,6 +1157,9 @@ async def run_v2_task_worker(
 
         user_bundle = await _load_user_config_bundle(session_factory, task_meta["created_by"])
         other_cfg = user_bundle.get("otherConfig", {})
+        ssh_private_key = None
+        if project.repository_type == "gitblit" and GitSSHOperations.is_ssh_url(project.repository_url or ""):
+            ssh_private_key = decrypt_sensitive_data(other_cfg.get("sshPrivateKey", ""))
         llm_service = LLMService(user_config=user_bundle)
         llm_service.adapter_factory = task_adapter
 
@@ -1195,6 +1199,8 @@ async def run_v2_task_worker(
                     gitlab_token=repository_token("gitlab", other_cfg, is_superuser=is_superuser),
                     gitea_token=repository_token("gitea", other_cfg, is_superuser=is_superuser),
                     bitbucket_token=repository_token("bitbucket", other_cfg, is_superuser=is_superuser),
+                    gitblit_token=repository_token("gitblit", other_cfg, is_superuser=is_superuser),
+                    ssh_private_key=ssh_private_key,
                     cancel_check=cancel_event.is_set,
                 )
                 if isinstance(workspace, tuple):

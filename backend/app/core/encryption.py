@@ -158,7 +158,7 @@ SENSITIVE_LLM_FIELDS = [
     'siliconflowApiKey', 'xaiApiKey', 'mistralApiKey', 'groqApiKey',
     'togetherApiKey', 'fireworksApiKey', 'azureApiKey', 'llmCustomHeaders'
 ]
-SENSITIVE_OTHER_FIELDS = ['githubToken', 'gitlabToken', 'giteaToken', 'bitbucketToken']
+SENSITIVE_OTHER_FIELDS = ['githubToken', 'gitlabToken', 'giteaToken', 'bitbucketToken', 'gitblitToken']
 
 
 def encrypt_config(config: dict, sensitive_fields: list, *, accept_encrypted: bool = False) -> dict:

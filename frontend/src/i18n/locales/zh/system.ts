@@ -106,6 +106,8 @@ export default {
   "generating": "生成中...",
   "gitIntegration": "Git 集成",
   "giteaTokenOptional": "Gitea Token (可选)",
+  "gitblitCredentialFormat": "用户名:密码 或联邦令牌",
+  "gitblitTokenOptional": "Gitblit 令牌（可选）",
   "githubTokenOptional": "GitHub Token (可选)",
   "gitlabTokenOptional": "GitLab Token (可选)",
   "healthy": "健康",

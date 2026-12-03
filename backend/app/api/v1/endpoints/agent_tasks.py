@@ -382,6 +382,7 @@ async def _get_project_root(
     workspace_id: str | None = None,
     *,
     bitbucket_token: Optional[str] = None,
+    gitblit_token: Optional[str] = None,
 ) -> str | tuple[str, str]:
     """Resolve and stage a project workspace cleanly (tested directly by security regressions)."""
     del event_emitter
@@ -393,6 +394,7 @@ async def _get_project_root(
         gitlab_token=gitlab_token,
         gitea_token=gitea_token,
         bitbucket_token=bitbucket_token,
+        gitblit_token=gitblit_token,
         ssh_private_key=ssh_private_key,
         cancel_check=cancel_check or (lambda: is_task_cancelled(task_id)),
         git_clone_fn=run_git_clone,

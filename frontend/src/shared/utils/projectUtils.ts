@@ -50,6 +50,22 @@ export function getRepositoryPlatformLabel(platform?: string): string {
   return REPOSITORY_PLATFORM_LABELS[platform as keyof typeof REPOSITORY_PLATFORM_LABELS] || REPOSITORY_PLATFORM_LABELS.other;
 }
 
+export function defaultRepositoryPlatform(url?: string): RepositoryPlatform {
+  if (url) {
+    try {
+      const { protocol, hostname, pathname } = new URL(url);
+      if (protocol === 'https:' || protocol === 'http:') {
+        if (hostname === 'bitbucket.org' && pathname !== '/') return 'bitbucket';
+        if (!['github.com', 'gitlab.com', 'bitbucket.org'].includes(hostname)
+            && /^\/(r|summary)\/[^/]/.test(pathname)) return 'gitblit';
+      }
+    } catch {
+      // Keep the selected platform for SSH addresses and URLs still being typed.
+    }
+  }
+  return 'github';
+}
+
 export function withRepositoryUrl(form: CreateProjectForm, url: string): CreateProjectForm {
   const updated = { ...form, repository_url: url };
   try {
@@ -65,6 +81,7 @@ export function withRepositoryUrl(form: CreateProjectForm, url: string): CreateP
 
 export function repositoryUrlPlaceholder(platform?: RepositoryPlatform): string {
   if (platform === 'bitbucket') return 'https://bitbucket.org/workspace/repo';
+  if (platform === 'gitblit') return 'https://gitblit.example.com/r/group/repo.git';
   if (platform === 'other') return 'git@github.com:user/repo.git';
   return 'https://github.com/user/repo';
 }

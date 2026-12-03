@@ -106,6 +106,8 @@ export default {
   "generating": "Generating…",
   "gitIntegration": "Git integration",
   "giteaTokenOptional": "Gitea token (optional)",
+  "gitblitCredentialFormat": "username:password or a federation token",
+  "gitblitTokenOptional": "Gitblit token (optional)",
   "githubTokenOptional": "GitHub token (optional)",
   "gitlabTokenOptional": "GitLab token (optional)",
   "healthy": "Healthy",

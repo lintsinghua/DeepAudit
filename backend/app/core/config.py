@@ -108,8 +108,13 @@ class Settings(BaseSettings):
     GITEA_TOKEN: Optional[str] = None
     GITEA_ORIGIN: Optional[str] = None
 
+    # Bitbucket配置
     BITBUCKET_TOKEN: Optional[str] = None
     BITBUCKET_ORIGIN: str = "https://bitbucket.org"
+
+    # Gitblit配置
+    GITBLIT_TOKEN: Optional[str] = None
+    GITBLIT_ORIGIN: str = ""
     
     # 扫描配置
     MAX_ANALYZE_FILES: int = 0  # 最大分析文件数，0表示无限制

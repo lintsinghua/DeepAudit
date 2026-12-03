@@ -1,4 +1,5 @@
 from base64 import b64encode
+import re
 from urllib.parse import quote, unquote, urlparse
 from typing import Dict
 
@@ -6,7 +7,7 @@ from app.core.config import settings
 
 
 def repository_token(provider: str, other_config: dict, *, is_superuser: bool) -> str | None:
-    if provider not in ("github", "gitlab", "gitea", "bitbucket"):
+    if provider not in ("github", "gitlab", "gitea", "bitbucket", "gitblit"):
         return None
     return other_config.get(f"{provider}Token") or (
         getattr(settings, f"{provider.upper()}_TOKEN") if is_superuser else None
@@ -20,6 +21,7 @@ def trusted_repository_origin(url: str, repo_type: str) -> str:
         "gitlab": settings.GITLAB_ORIGIN,
         "gitea": settings.GITEA_ORIGIN,
         "bitbucket": settings.BITBUCKET_ORIGIN,
+        "gitblit": settings.GITBLIT_ORIGIN,
     }.get(repo_type)
     if not configured:
         raise ValueError(f"未配置 {repo_type} 受信任的仓库来源")
@@ -70,7 +72,7 @@ def parse_repository_url(repo_url: str, repo_type: str) -> Dict[str, str]:
 
     Args:
         repo_url: The repository URL.
-        repo_type: The repository platform ('github', 'gitlab', 'gitea', 'bitbucket').
+        repo_type: The repository platform ('github', 'gitlab', 'gitea', 'bitbucket', 'gitblit').
 
     Returns:
         A dictionary containing parsed components:
@@ -92,6 +94,24 @@ def parse_repository_url(repo_url: str, repo_type: str) -> Dict[str, str]:
     parsed = urlparse(repo_url)
     if parsed.scheme not in ('http', 'https'):
          raise ValueError(f"{repo_type} 仓库 URL 必须使用 http 或 https 协议")
+
+    if repo_type == "gitblit":
+        base = trusted_repository_origin(repo_url, repo_type)
+        route, _, name = parsed.path.removeprefix("/").removesuffix("/").partition("/")
+        if route not in ("r", "summary") or parsed.params or parsed.query or parsed.fragment:
+            raise ValueError("Gitblit 仓库地址须使用 /r/ 或 /summary/ 路径")
+        path = unquote(name, errors="strict").removesuffix(".git")
+        if route == "summary":
+            path = path.replace("!", "/")
+        # Reject empty/dot components, backslashes and residual (double) encoding.
+        if (any(part in ("", ".", "..") for part in path.split("/")) or re.search(r"%[0-9a-fA-F]{2}", path)
+                or any(c == "\\" or ord(c) < 32 or ord(c) == 127 for c in path)):
+            raise ValueError("Gitblit 仓库路径无效")
+        owner, _, repo = path.rpartition("/")
+        return {
+            "base_url": f"{base}/r", "server_url": base, "owner": owner, "repo": repo,
+            "project_path": path, "clone_url": f"{base}/r/{quote(path)}.git",
+        }
 
     # Remove .git suffix if present
     path = parsed.path.strip('/')

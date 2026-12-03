@@ -39,6 +39,7 @@ export default {
   "forSshKeyAuthenticationUseAnSshUrlStarting": "For SSH key authentication, use an SSH URL starting with git@.",
   "forTokenAuthenticationUseAnHttpsUrl": "For token authentication, use an https:// URL.",
   "gitRepository": "Git repository",
+  "gitblitRepositoryUrlHint": "Use a Gitblit /r/ clone URL, a /summary/ page URL, or an SSH URL.",
   "includeRequiredConfigurationFiles": "Include required configuration files",
   "includeTheCompleteProjectSource": "Include the complete project source",
   "initializeNewProject": "Initialize new project",

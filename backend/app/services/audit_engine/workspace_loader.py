@@ -18,9 +18,9 @@ from urllib.parse import quote, unquote, urlparse
 
 from app.models.project import Project
 from app.services.archive import MAX_ARCHIVE_BYTES, ArchiveError, extract_zip
-from app.services.git_ssh_service import GitSSHOperations, run_git_clone
+from app.services.git_ssh_service import GitSSHOperations, is_valid_branch_name, run_git_clone
 from app.utils.async_utils import prepare_in_thread
-from app.utils.git_transport import git_http_client, validate_git_url
+from app.utils.git_transport import git_http_client, gitblit_http_remote, validate_git_url
 from app.utils.repo_utils import basic_auth_header, bitbucket_git_credentials, parse_repository_url
 
 logger = logging.getLogger(__name__)
@@ -68,13 +68,7 @@ def workspace_fingerprint(root: Path) -> str:
 
 def validate_branch_name(branch: str) -> bool:
     """Validate Git branch ref safety (prevents path traversal and flag injection)."""
-    if not branch or len(branch) > 256:
-        return False
-    if not re.match(r"^[a-zA-Z0-9_\-\./]+$", branch):
-        return False
-    if ".." in branch or branch.startswith("/") or branch.endswith("/") or branch.startswith("-"):
-        return False
-    return True
+    return bool(branch and len(branch) <= 256 and branch.isascii() and is_valid_branch_name(branch))
 
 
 async def load_project_workspace(
@@ -86,6 +80,7 @@ async def load_project_workspace(
     gitlab_token: Optional[str] = None,
     gitea_token: Optional[str] = None,
     bitbucket_token: Optional[str] = None,
+    gitblit_token: Optional[str] = None,
     ssh_private_key: Optional[str] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
     git_clone_fn: Callable[..., subprocess.CompletedProcess] = run_git_clone,
@@ -129,10 +124,15 @@ async def load_project_workspace(
         repo_info = None
         origin = ""
         url_credentials = None
+        git_env = None
         if repo_url.lower().startswith(("http://", "https://")) and repo_type in ("github", "gitlab", "gitea", "bitbucket"):
             repo_info = parse_repository_url(repo_url, repo_type)
-        if not await asyncio.to_thread(validate_git_url, repo_url, repo_type):
+        if repo_type == "gitblit" and not is_ssh_url:
+            repo_url, git_env = await asyncio.to_thread(gitblit_http_remote, repo_url, gitblit_token)
+        elif not await asyncio.to_thread(validate_git_url, repo_url, repo_type):
             raise RuntimeError("无效或未获授权的仓库 URL")
+        if repo_type == "gitblit" and is_ssh_url and not ssh_private_key:
+            raise RuntimeError("请先配置 SSH 密钥")
         if repo_info:
             origin = repo_info["server_url"]
             parsed = urlparse(repo_url)
@@ -241,7 +241,6 @@ async def load_project_workspace(
                 raise RuntimeError("Git 检测超时") from exc
 
             git_command = ["git", "-c", "http.followRedirects=false"]
-            git_env = None
             if repo_info:
                 credentials = {
                     "github": f"x-access-token:{github_token}" if github_token else None,
@@ -323,7 +322,7 @@ async def load_project_workspace(
 
         if not download_success:
             if "Authentication failed" in last_error or "401" in last_error:
-                raise RuntimeError("认证失败，请检查仓库的 Token 配置")
+                raise RuntimeError("认证失败，请检查仓库凭据配置")
             if "not found" in last_error.lower() or "404" in last_error:
                 raise RuntimeError("仓库不存在或无访问权限")
             if "Could not resolve host" in last_error:
@@ -333,6 +332,8 @@ async def load_project_workspace(
             if repo_type == "bitbucket":
                 # Remote Git errors can echo the Authorization header.
                 raise RuntimeError("无法克隆 Bitbucket 仓库，请检查仓库地址、分支和访问权限")
+            if repo_type == "gitblit":
+                raise RuntimeError("Gitblit 克隆失败，请检查分支、仓库地址与访问权限")
             raise RuntimeError(f"克隆仓库失败: {last_error[:200]}")
 
     if not os.listdir(base_path):

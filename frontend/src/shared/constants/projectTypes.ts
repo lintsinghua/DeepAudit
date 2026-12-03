@@ -29,6 +29,7 @@ export const REPOSITORY_PLATFORM_LABELS: Record<RepositoryPlatform, string> = {
   gitlab: 'GitLab',
   gitea: 'Gitea',
   bitbucket: 'Bitbucket',
+  gitblit: 'Gitblit',
   get other() { return i18n.t("projects:other"); },
 };
 
@@ -69,5 +70,6 @@ export const PLATFORM_COLORS: Record<RepositoryPlatform, {
   gitlab: { bg: 'bg-orange-500', text: 'text-white' },
   gitea: { bg: 'bg-green-600', text: 'text-white' },
   bitbucket: { bg: 'bg-blue-600', text: 'text-white' },
+  gitblit: { bg: 'bg-sky-600', text: 'text-white' },
   other: { bg: 'bg-muted-foreground', text: 'text-background' }
 };

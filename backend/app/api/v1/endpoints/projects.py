@@ -13,7 +13,8 @@ import os
 import uuid
 import json
 
-from app.core.encryption import SENSITIVE_LLM_FIELDS, SENSITIVE_OTHER_FIELDS, decrypt_config
+from app.core.config import settings
+from app.core.encryption import SENSITIVE_LLM_FIELDS, SENSITIVE_OTHER_FIELDS, decrypt_config, decrypt_sensitive_data
 from app.api import deps
 from app.db.session import get_db, AsyncSessionLocal
 from app.models.project import Project
@@ -23,12 +24,14 @@ from app.models.agent_task import AgentTask, AgentTaskStatus, AgentFinding
 from app.models.user_config import UserConfig
 import zipfile
 from app.services.archive import MAX_ARCHIVE_BYTES
+from app.services.git_ssh_service import GitSSHOperations
+from app.utils.async_utils import prepare_in_thread
 from app.utils.git_transport import validate_git_url
 from app.utils.repo_utils import repository_token
 from app.services.scanner import (
-    get_bitbucket_branches, get_bitbucket_files, get_gitea_branches, get_gitea_files,
-    get_github_branches, get_github_files, get_gitlab_branches, get_gitlab_files,
-    is_text_file, scan_repo_task, should_exclude,
+    get_bitbucket_branches, get_bitbucket_files, get_gitblit_branches, get_gitblit_files,
+    get_gitea_branches, get_gitea_files, get_github_branches, get_github_files,
+    get_gitlab_branches, get_gitlab_files, is_text_file, scan_repo_task, should_exclude,
 )
 from app.services.zip_storage import (
     save_project_zip, open_project_zip, get_project_zip_meta,
@@ -452,8 +455,6 @@ async def get_project_files(
 
         # Get tokens from user config
         from sqlalchemy.future import select
-        from app.core.encryption import decrypt_sensitive_data
-        from app.services.git_ssh_service import GitSSHOperations
 
         result = await db.execute(
             select(UserConfig).where(UserConfig.user_id == current_user.id)
@@ -470,6 +471,7 @@ async def get_project_files(
 
         # 检查是否为SSH URL
         is_ssh_url = GitSSHOperations.is_ssh_url(project.repository_url)
+        repo_type = project.repository_type or "other"
         target_branch = branch or project.default_branch or "main"
 
         try:
@@ -482,16 +484,18 @@ async def get_project_files(
                     )
 
                 print(f"🔐 使用SSH方式获取文件列表: {project.repository_url}")
-                files_with_content = GitSSHOperations.get_repo_files_via_ssh(
+                files_with_content = await prepare_in_thread(
+                    GitSSHOperations.get_repo_files_via_ssh,
                     project.repository_url,
                     ssh_private_key,
                     target_branch,
-                    parsed_exclude_patterns
+                    parsed_exclude_patterns,
+                    max_file_size=settings.MAX_FILE_SIZE_BYTES if repo_type == "gitblit" else None,
                 )
-                files = [{"path": f["path"], "size": len(f.get("content", ""))} for f in files_with_content]
+                files = [{"path": f["path"], "size": f["size"] if repo_type == "gitblit" else len(f["content"])}
+                         for f in files_with_content]
             else:
                 # 使用API方式获取文件列表
-                repo_type = project.repository_type or "other"
                 token = repository_token(repo_type, other_config, is_superuser=current_user.is_superuser)
 
                 if repo_type == "github":
@@ -504,9 +508,11 @@ async def get_project_files(
                     repo_files = await get_gitea_files(project.repository_url, target_branch, token, parsed_exclude_patterns)
                 elif repo_type == "bitbucket":
                     repo_files = await get_bitbucket_files(project.repository_url, target_branch, token, parsed_exclude_patterns)
+                elif repo_type == "gitblit":
+                    repo_files = await get_gitblit_files(project.repository_url, target_branch, token, parsed_exclude_patterns)
                 else:
                     raise HTTPException(status_code=400, detail="不支持的仓库类型")
-                files = [{"path": f["path"], "size": 0} for f in repo_files]
+                files = [{"path": f["path"], "size": f["size"] if repo_type == "gitblit" else 0} for f in repo_files]
         except HTTPException:
             raise
         except Exception as e:
@@ -768,6 +774,12 @@ async def get_project_branches(
             branches = await get_gitea_branches(project.repository_url, token)
         elif repo_type == "bitbucket":
             branches = await get_bitbucket_branches(project.repository_url, token)
+        elif repo_type == "gitblit":
+            if GitSSHOperations.is_ssh_url(project.repository_url):
+                key = decrypt_sensitive_data(other_config.get("sshPrivateKey", ""))
+                branches = await get_gitblit_branches(project.repository_url, ssh_private_key=key)
+            else:
+                branches = await get_gitblit_branches(project.repository_url, token)
         else:
             # 对于其他类型，返回默认分支
             print(f"[Branch] 仓库类型 '{repo_type}' 不支持获取分支，返回默认分支")

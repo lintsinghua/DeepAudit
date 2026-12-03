@@ -39,6 +39,7 @@ export default {
   "forSshKeyAuthenticationUseAnSshUrlStarting": "💡 SSH Key认证请使用 git@ 格式的SSH URL",
   "forTokenAuthenticationUseAnHttpsUrl": "💡 Token认证请使用 https:// 格式的URL",
   "gitRepository": "Git 仓库",
+  "gitblitRepositoryUrlHint": "支持 Gitblit 的 /r/ 克隆地址、/summary/ 页面地址和 SSH 地址。",
   "includeRequiredConfigurationFiles": "包含必要的配置文件",
   "includeTheCompleteProjectSource": "确保完整的项目代码",
   "initializeNewProject": "初始化新项目",
