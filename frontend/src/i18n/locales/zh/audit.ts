@@ -142,6 +142,8 @@ export default {
   "logsSearchTheBackendContainerLogsForTaskId": "[LOGS] 可在后端容器日志中按任务 ID {{taskId}} 查询",
   "low": "低 (",
   "lowLow": "  [LOW] 低: {{low}} 个",
+  "markdownFormat": "Markdown 格式",
+  "markdownReportExported": "Markdown 报告已导出",
   "maximumFileSizeKb": "最大文件大小 (KB)",
   "medMedium": "  [MED] 中等: {{medium}} 个",
   "medium": "中等 (",

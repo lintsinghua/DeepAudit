@@ -142,6 +142,8 @@ export default {
   "logsSearchTheBackendContainerLogsForTaskId": "[LOGS] Search the backend container logs for task ID {{taskId}}",
   "low": "Low (",
   "lowLow": "  [LOW] Low: {{low}}",
+  "markdownFormat": "Markdown format",
+  "markdownReportExported": "Markdown report exported",
   "maximumFileSizeKb": "Maximum file size (KB)",
   "medMedium": "  [MED] Medium: {{medium}}",
   "medium": "Medium (",

@@ -1,5 +1,5 @@
 """
-PDF 报告生成服务 - 专业审计版 (WeasyPrint)
+审计报告生成服务（Markdown 和 PDF）
 """
 
 import io
@@ -11,18 +11,11 @@ import os
 import sys
 import base64
 
-# macOS Homebrew compatibility fix
-if sys.platform == 'darwin':
-    os.environ['DYLD_FALLBACK_LIBRARY_PATH'] = '/opt/homebrew/lib:' + os.environ.get('DYLD_FALLBACK_LIBRARY_PATH', '')
-
-from weasyprint import HTML, CSS
-from weasyprint.text.fonts import FontConfiguration
-try:
-    from weasyprint.urls import URLFetcherResponse
-except ImportError:
-    URLFetcherResponse = None
 from jinja2 import Template
 from markupsafe import Markup
+
+from app.services.task_markdown_report import build_task_markdown_report
+
 
 class ReportGenerator:
     """
@@ -494,6 +487,19 @@ class ReportGenerator:
 
     @classmethod
     def _render_pdf(cls, context: Dict[str, Any]) -> bytes:
+        # Load the native renderer only for PDF downloads.
+        if sys.platform == 'darwin':
+            fallback = os.environ.get('DYLD_FALLBACK_LIBRARY_PATH', '')
+            if '/opt/homebrew/lib' not in fallback.split(os.pathsep):
+                os.environ['DYLD_FALLBACK_LIBRARY_PATH'] = '/opt/homebrew/lib:' + fallback
+
+        from weasyprint import HTML
+        from weasyprint.text.fonts import FontConfiguration
+        try:
+            from weasyprint.urls import URLFetcherResponse
+        except ImportError:
+            URLFetcherResponse = None
+
         # 注入 Logo
         logo_b64 = cls._get_logo_base64()
         context['logo_b64'] = logo_b64
@@ -536,6 +542,8 @@ class ReportGenerator:
             'issues': cls._process_issues(issues)
         }
         return cls._render_pdf(context)
+
+    generate_task_markdown_report = staticmethod(build_task_markdown_report)
 
     @classmethod
     def generate_task_report(cls, task: Dict[str, Any], issues: List[Dict[str, Any]], project: str = "项目") -> bytes:

@@ -16,9 +16,9 @@ import {
 import { Button } from "@/components/ui/button";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Label } from "@/components/ui/label";
-import { FileJson, FileText, Download, Loader2, Terminal } from "lucide-react";
+import { FileCode, FileJson, FileText, Download, Loader2, Terminal } from "lucide-react";
 import type { AuditTask, AuditIssue } from "@/shared/types";
-import { exportToJSON, exportToPDF } from "@/features/reports/services/reportExport";
+import { exportToJSON, exportToMarkdown, exportToPDF } from "@/features/reports/services/reportExport";
 import { toast } from "sonner";
 
 interface ExportReportDialogProps {
@@ -28,7 +28,7 @@ interface ExportReportDialogProps {
     issues: AuditIssue[];
 }
 
-type ExportFormat = "json" | "pdf";
+type ExportFormat = "json" | "markdown" | "pdf";
 
 export default function ExportReportDialog({
     open,
@@ -48,6 +48,10 @@ export default function ExportReportDialog({
                     await exportToJSON(task, issues);
                     toast.success(translate("audit:jsonReportExported"));
                     break;
+                case "markdown":
+                    await exportToMarkdown(task, issues);
+                    toast.success(translate("audit:markdownReportExported"));
+                    break;
                 case "pdf":
                     await exportToPDF(task, issues);
                     toast.success(translate("audit:pdfReportExported"));
@@ -64,7 +68,7 @@ export default function ExportReportDialog({
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent className="sm:max-w-[600px] cyber-dialog border-border">
+            <DialogContent className="sm:max-w-[600px] max-h-[90dvh] overflow-y-auto cyber-dialog border-border">
                 <DialogHeader>
                     <DialogTitle className="flex items-center gap-3 text-lg font-bold uppercase tracking-wider text-foreground">
                         <Download className="w-5 h-5 text-primary" />
@@ -88,6 +92,16 @@ export default function ExportReportDialog({
                                 <div>
                                     <div className="font-bold text-foreground">{translate("audit:jsonFormat")}</div>
                                     <div className="text-xs text-muted-foreground">{translate("audit:structuredDataForProcessingAndIntegration")}</div>
+                                </div>
+                            </Label>
+                        </div>
+                        <div className="flex items-center space-x-3 p-4 border border-border rounded bg-muted/50 cursor-pointer hover:bg-muted">
+                            <RadioGroupItem value="markdown" id="markdown" />
+                            <Label htmlFor="markdown" className="flex items-center gap-3 cursor-pointer flex-1">
+                                <FileCode className="w-5 h-5 text-sky-400" />
+                                <div>
+                                    <div className="font-bold text-foreground">{translate("audit:markdownFormat")}</div>
+                                    <div className="text-xs text-muted-foreground">{translate("agent:editableDocument")}</div>
                                 </div>
                             </Label>
                         </div>

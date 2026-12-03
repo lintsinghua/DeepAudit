@@ -22,7 +22,7 @@ def test_task_pdf_renders_untrusted_values_as_text_and_only_fetches_its_logo():
             self.text.append(data)
 
     project, branch, issue = "R&D <project>", "feature/<branch>", "A < B & C"
-    with patch("app.services.report_generator.HTML", wraps=HTML) as render:
+    with patch("weasyprint.HTML", wraps=HTML) as render:
         pdf = ReportGenerator.generate_task_report(
             {"branch_name": branch}, [{"title": issue}], project
         )

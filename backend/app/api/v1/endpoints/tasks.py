@@ -1,5 +1,7 @@
 from typing import Any, List, Optional
+from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import Response
 from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -12,6 +14,7 @@ from app.db.session import get_db
 from app.models.audit import AuditTask, AuditIssue
 from app.models.project import Project
 from app.models.user import User
+from app.services.report_generator import ReportGenerator
 from app.services.scanner import task_control
 
 router = APIRouter()
@@ -251,18 +254,9 @@ async def update_issue(
     return issue
 
 
-@router.get("/{id}/report/pdf")
-async def export_task_report_pdf(
-    id: str,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(deps.get_current_user),
-) -> Any:
-    """
-    Export task audit report as PDF.
-    """
-    from fastapi.responses import Response
-    from app.services.report_generator import ReportGenerator
-    
+async def _load_task_report(
+    id: str, db: AsyncSession, current_user: User,
+) -> tuple[dict[str, Any], list[dict[str, Any]], str]:
     # 获取任务
     result = await db.execute(
         select(AuditTask)
@@ -302,25 +296,62 @@ async def export_task_report_pdf(
     issues_list = [
         {
             'title': issue.title,
+            'message': issue.message,
             'description': issue.description,
             'severity': issue.severity,
             'issue_type': issue.issue_type,
+            'status': issue.status,
             'file_path': issue.file_path,
             'line_number': issue.line_number,
             'column_number': issue.column_number,
             'code_snippet': issue.code_snippet,
             'suggestion': issue.suggestion,
+            'ai_explanation': issue.ai_explanation,
         }
         for issue in issues
     ]
     
     project_name = task.project.name if task.project else "Unknown Project"
-    
-    # 生成 PDF
+    return task_dict, issues_list, project_name
+
+
+@router.get(
+    "/{id}/report/markdown", response_class=Response,
+    responses={200: {"content": {"text/markdown": {}}}},
+)
+async def export_task_report_markdown(
+    id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(deps.get_current_user),
+) -> Response:
+    task, issues, project = await _load_task_report(id, db, current_user)
+    md_content = ReportGenerator.generate_task_markdown_report(task, issues, project)
+    filename = f"audit-report-{id[:8]}.md"
+    # Imported task IDs can contain characters which cannot go in a quoted HTTP header.
+    encoded_filename = quote(filename, safe="")
+    disposition = (
+        f'attachment; filename="{filename}"' if encoded_filename == filename
+        else f"attachment; filename*=UTF-8''{encoded_filename}"
+    )
+    return Response(
+        content=md_content.encode("utf-8"),
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": disposition},
+    )
+
+
+@router.get("/{id}/report/pdf")
+async def export_task_report_pdf(
+    id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(deps.get_current_user),
+) -> Any:
+    """Export task audit report as PDF."""
+    task_dict, issues_list, project_name = await _load_task_report(id, db, current_user)
     pdf_bytes = ReportGenerator.generate_task_report(task_dict, issues_list, project_name)
     
     # 返回 PDF 文件
-    filename = f"audit-report-{task.id[:8]}-{datetime.now(timezone.utc).strftime('%Y%m%d')}.pdf"
+    filename = f"audit-report-{id[:8]}-{datetime.now(timezone.utc).strftime('%Y%m%d')}.pdf"
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",

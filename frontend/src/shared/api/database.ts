@@ -191,6 +191,13 @@ export const api = {
 
   // ==================== 报告导出方法 ====================
 
+  async exportTaskReportMarkdown(taskId: string): Promise<Blob> {
+    const res = await apiClient.get<Blob>(`/tasks/${encodeURIComponent(taskId)}/report/markdown`, {
+      responseType: 'blob'
+    });
+    return res.data;
+  },
+
   async exportTaskReportPDF(taskId: string): Promise<Blob> {
     const res = await apiClient.get(`/tasks/${taskId}/report/pdf`, {
       responseType: 'blob'

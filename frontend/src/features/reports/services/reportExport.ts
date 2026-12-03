@@ -57,6 +57,11 @@ export async function exportToJSON(task: AuditTask, issues: AuditIssue[]) {
     downloadBlob(blob, `audit-report-${task.id.slice(0, 8)}-${Date.now()}.json`);
 }
 
+export async function exportToMarkdown(task: AuditTask, _issues: AuditIssue[]): Promise<void> {
+    const blob = await api.exportTaskReportMarkdown(task.id);
+    downloadBlob(blob, `audit-report-${task.id.slice(0, 8)}-${Date.now()}.md`);
+}
+
 // 导出任务审计报告 PDF（后端生成）
 export async function exportToPDF(task: AuditTask, _issues: AuditIssue[]) {
     try {

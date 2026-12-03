@@ -7,15 +7,23 @@ Covers:
 - cancel_task: successful cancel, 404, 403, 400 (wrong status)
 - read_task_issues: list issues, 404, 403
 - update_issue: resolve issue, 404
+- Markdown export: HTTP download, report contents, creator-only access
 """
 
-import pytest
+import json
+import re
+import subprocess
+import sys
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import quote
 
+import httpx
+import pytest
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.api import deps
 from app.api.v1.endpoints.tasks import (
     get_task_stats,
     list_tasks,
@@ -26,6 +34,7 @@ from app.api.v1.endpoints.tasks import (
     IssueUpdateSchema,
 )
 from app.db.base import Base
+from app.db.session import get_db
 from app.models.audit import AuditIssue, AuditTask
 from app.models.project import Project
 from app.models.user import User
@@ -474,3 +483,116 @@ class TestUpdateIssue:
         assert issue.status == "false_positive"
         # resolved_by should NOT be set since status is not "resolved"
         assert issue.resolved_by is None
+
+
+REPORT_TASK_ID = "12345678-scan"
+
+
+@pytest.fixture
+async def task_report_client(monkeypatch):
+    from app.main import app
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all, tables=[
+                User.__table__, Project.__table__, AuditTask.__table__, AuditIssue.__table__,
+            ])
+        async with async_sessionmaker(engine, expire_on_commit=False)() as db:
+            owner = User(id=USER_ID, email="owner@example.org", hashed_password="unused")
+            db.add_all([owner, User(id=OTHER_USER_ID, email="other@example.org", hashed_password="unused"),
+                        Project(id=PROJECT_ID, name="审计示例", owner_id=USER_ID)])
+            db.add_all([
+                AuditTask(id=REPORT_TASK_ID, project_id=PROJECT_ID, created_by=USER_ID, task_type="repository",
+                          status="completed", branch_name="feature/reports", quality_score=83.5,
+                          scanned_files=7, total_files=9, total_lines=234, issues_count=99),
+                AuditTask(id="空#task", project_id=PROJECT_ID, created_by=USER_ID, task_type="repository"),
+                AuditTask(id="private", project_id=PROJECT_ID, created_by=OTHER_USER_ID, task_type="repository"),
+            ])
+            db.add_all([
+                AuditIssue(task_id=REPORT_TASK_ID, file_path="style.py", severity="low", issue_type="style",
+                           message="Legacy title", status="false_positive"),
+                AuditIssue(task_id=REPORT_TASK_ID, file_path="module.py", severity="medium", issue_type="bug",
+                           title="Missing return", message="Repository scan description", column_number=5,
+                           ai_explanation="An earlier exit can skip the return."),
+                AuditIssue(task_id=REPORT_TASK_ID, file_path="cache.py", severity="high", issue_type="performance",
+                           title="Cache miss", line_number=8),
+                AuditIssue(task_id=REPORT_TASK_ID, file_path="config.py", severity="medium", issue_type="bug",
+                           title="Misconfigured retry", created_at=datetime(2000, 1, 1, tzinfo=timezone.utc),
+                           code_snippet='password: str = "fixture password"\nurl = "https://user:fixture-auth@example.invalid"'),
+                AuditIssue(task_id=REPORT_TASK_ID, file_path="docs/`sample`.md", severity="critical",
+                           issue_type="security", title="Exposed credential", line_number=12, column_number=4,
+                           description="Quoted ![image](https://example.invalid/image) in a document.",
+                           code_snippet='  API_KEY = "fixture-code-secret"\n```\n# literal code\n````\n  end()\n',
+                           suggestion="Load the credential at runtime.", status="resolved",
+                           ai_explanation=json.dumps({"what": "发现明文凭据", "why": "Bearer fixture-ai-secret",
+                                                      "how": "Remove ghp_fixtureToken from source."})),
+                AuditIssue(task_id="private", file_path="private.txt", severity="critical", issue_type="security",
+                           title="Other task's issue"),
+            ])
+            await db.commit()
+            monkeypatch.setitem(app.dependency_overrides, get_db, lambda: db)
+            monkeypatch.setitem(app.dependency_overrides, deps.get_current_user, lambda: owner)
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
+                yield client
+    finally:
+        await engine.dispose()
+
+
+async def test_markdown_report_download(task_report_client):
+    response = await task_report_client.get(f"/api/v1/tasks/{REPORT_TASK_ID}/report/markdown")
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "text/markdown; charset=utf-8"
+    assert response.headers["content-disposition"] == 'attachment; filename="audit-report-12345678.md"'
+    md = response.content.decode("utf-8")
+
+    for value in ("# DeepAudit 逐文件扫描报告", "审计示例", REPORT_TASK_ID, "feature/reports",
+                  "completed", "83.5/100", "7/9", "234", "问题汇总（5）"):
+        assert value in md
+    timestamp = re.search(r"\*\*导出时间 \(UTC\)\*\*: (.+)", md).group(1)
+    assert datetime.fromisoformat(timestamp).tzinfo == timezone.utc
+    for category in ("critical", "high", "low", "security", "performance", "style"):
+        assert f"| {category} | 1 |" in md
+    assert "| medium | 2 |" in md
+    assert "| bug | 2 |" in md
+    assert "| maintainability | 0 |" in md
+    assert re.findall(r"^### (.+)$", md, re.M) == [
+        "1. [CRITICAL] Exposed credential", "2. [HIGH] Cache miss",
+        "3. [MEDIUM] Missing return", "4. [MEDIUM] Misconfigured retry", "5. [LOW] Legacy title",
+    ]
+    for value in ("resolved", "false_positive", "docs/`sample`.md:12:4", "cache.py:8", "module.py (列 5)",
+                  "Repository scan description", "Load the credential at runtime.", "发现明文凭据",
+                  "An earlier exit can skip the return."):
+        assert value in md
+    assert "\n`````\n  API_KEY = [REDACTED]\n```\n# literal code\n````\n  end()\n`````\n" in md
+    for private in ("fixture-code-secret", "fixture-ai-secret", "ghp_fixtureToken", "fixture password",
+                    "fixture-auth", "Other task's issue"):
+        assert private not in md
+    assert "![image](" not in md
+
+
+async def test_markdown_report_empty_task(task_report_client):
+    response = await task_report_client.get(f"/api/v1/tasks/{quote('空#task')}/report/markdown")
+    assert response.status_code == 200
+    assert response.headers["content-disposition"] == "attachment; filename*=UTF-8''audit-report-%E7%A9%BA%23task.md"
+    assert "| critical | 0 |" in response.text
+    assert "| security | 0 |" in response.text
+    assert "暂无问题记录" in response.text
+    assert "### " not in response.text
+
+
+@pytest.mark.parametrize(("task_id", "status"), [("private", 403), ("missing", 404)])
+async def test_markdown_report_access(task_report_client, task_id, status):
+    response = await task_report_client.get(f"/api/v1/tasks/{task_id}/report/markdown")
+    assert response.status_code == status
+    assert "Content-Disposition" not in response.headers
+
+
+def test_markdown_report_without_weasyprint():
+    # A fresh interpreter also catches eager imports on machines that can render PDFs.
+    subprocess.run([sys.executable, "-c", """
+import sys
+sys.modules["weasyprint"] = None
+from app.services.report_generator import ReportGenerator
+assert "standalone-task" in ReportGenerator.generate_task_markdown_report({"id": "standalone-task"}, [])
+"""], check=True)

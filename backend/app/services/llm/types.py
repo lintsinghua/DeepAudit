@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from app.core.config import settings
 from app.utils.network import public_ip
+from app.utils.redaction import redact_secrets
 
 
 class LLMProvider(str, Enum):
@@ -200,14 +201,7 @@ def sanitized_llm_detail(value: str | None, *secrets: str | None) -> str:
     if field:
         text = field[2]
     text = re.sub(r"^(?:(?:[\w.]+(?:Error|Exception))\s*[:-]\s*)+", "", text.strip(), flags=re.I)
-    for secret in sorted({s for s in secrets if s}, key=len, reverse=True):
-        text = text.replace(secret, "[REDACTED]")
-    text = re.sub(r"""(?ix)(\b(?:authorization|(?:x[-_])?api[-_ ]?key(?:\s+provided)?|(?:access[-_]?|refresh[-_]?)?token|
-                      client[-_]secret|key)\b["']?\s*[:=]\s*)
-                      (?:"[^"]*"|'[^']*'|(?:(?:bearer|basic|token)\s+)?(?:\[REDACTED\]|[^\s,;&}"'\]]+))""",
-                  r"\1[REDACTED]", text)
-    text = re.sub(r"(?i)\b(?:bearer|basic)\s+[\w.+/~=-]+|\b(?:sk[-_]|gsk_|xai-|AIza)[\w.+/=*-]+|"
-                  r"\beyJ[\w-]+\.[\w-]+\.[\w-]+", "[REDACTED]", text)
+    text = redact_secrets(text, *secrets)
     return " ".join(text.replace("\x00", "").split())[:160]
 
 
