@@ -177,7 +177,7 @@ export default function Sidebar({ collapsed, setCollapsed }: SidebarProps) {
                     </div>
 
                     {/* Navigation */}
-                    <nav className="flex-1 min-h-0 py-3 px-3 relative">
+                    <nav className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden custom-scrollbar py-3 px-3 relative">
                         <div className="space-y-1">
                             {visibleRoutes.map((route) => {
                                 const isActive = location.pathname === route.path;
