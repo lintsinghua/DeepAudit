@@ -1,11 +1,13 @@
 import { useTranslation } from "react-i18next";
 import i18n from "@/i18n";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { ArrowDown, Filter, Loader2, X } from "lucide-react";
+import { ArrowDown, Download, Filter, Loader2, X } from "lucide-react";
+import { toast } from "sonner";
 import { TabsContent } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
-import type { AgentFinding, AgentTask, AgentTreeNode } from "@/shared/api/agentTasks";
-import { cn } from "@/shared/utils/utils";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { exportAgentEvents, type AgentFinding, type AgentTask, type AgentTreeNode } from "@/shared/api/agentTasks";
+import { cn, downloadBlob } from "@/shared/utils/utils";
 import type { AgentAuditStateHook, TraceConnection } from "../hooks/useAgentAuditState";
 import type { TracePosition, TraceState } from "../trace";
 import { formatTitle } from "../utils";
@@ -58,11 +60,23 @@ function useTraceView(positions: TracePosition[], tree: AgentTreeNode[], agent: 
 
 type TraceView = ReturnType<typeof useTraceView>;
 
-function TraceToolbar({ connection, view, total, active, agent, onAgent, autoScroll, onAutoScroll }: {
-  connection: TraceConnection; view: TraceView; total: number; active: boolean; agent: string; onAgent: (id: string) => void;
-  autoScroll: boolean; onAutoScroll: () => void;
+function TraceToolbar({ taskId, connection, view, total, active, agent, onAgent, autoScroll, onAutoScroll }: {
+  taskId: string; connection: TraceConnection; view: TraceView; total: number; active: boolean;
+  agent: string; onAgent: (id: string) => void; autoScroll: boolean; onAutoScroll: () => void;
 }) {
   const { t: translate } = useTranslation();
+  const [exporting, setExporting] = useState(false);
+  async function download(format: "json" | "markdown") {
+    setExporting(true);
+    try {
+      const blob = await exportAgentEvents(taskId, format, agent || undefined);
+      downloadBlob(blob, `deepaudit-activity-log-${taskId.slice(0, 8)}.${format === "json" ? "json" : "md"}`);
+    } catch {
+      toast.error(translate("agent:couldNotExportLog"));
+    } finally {
+      setExporting(false);
+    }
+  }
   return <div className="audit-trace-controls flex min-w-0 items-center gap-2 whitespace-nowrap font-mono text-[11px]">
     <span role="status" className={cn("inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-background px-2 py-0.5 text-muted-foreground",
       connection === "live" && "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
@@ -81,6 +95,19 @@ function TraceToolbar({ connection, view, total, active, agent, onAgent, autoScr
           autoScroll && "border-primary/40 bg-primary/10 text-primary")}>
         <ArrowDown className="size-3" /><span className="audit-auto-label">{translate("agent:autoScroll")}</span>
       </button>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild disabled={exporting}>
+          <Button type="button" variant="outline" size="sm" aria-label={translate("agent:exportLog")} aria-busy={exporting}
+            title={translate("agent:exportLog")} className="h-7 shrink-0 gap-1 px-1.5 text-[11px] font-normal [&_svg]:size-3.5">
+            {exporting ? <Loader2 className="motion-safe:animate-spin" /> : <Download />}
+            <span className="audit-export-label">{translate("agent:exportLog")}</span>
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="min-w-28">
+          <DropdownMenuItem className="px-2 py-1.5 text-xs" onSelect={() => download("json")}>JSON</DropdownMenuItem>
+          <DropdownMenuItem className="px-2 py-1.5 text-xs" onSelect={() => download("markdown")}>Markdown</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </>}
   </div>;
 }
@@ -104,7 +131,7 @@ export function TraceSection({ active, tree, children, ...props }: TraceProps & 
   return <>
     <div className="audit-toolbar flex shrink-0 items-center justify-between gap-x-2 border-b border-border bg-card px-4">
       {children}
-      <TraceToolbar connection={props.trace.connection} view={view} total={typeof snapshot === "number" ? snapshot : snapshot.positions.length}
+      <TraceToolbar taskId={props.task.id} connection={props.trace.connection} view={view} total={typeof snapshot === "number" ? snapshot : snapshot.positions.length}
         active={active} agent={props.agent} onAgent={props.onAgent} autoScroll={autoScroll} onAutoScroll={() => setAutoScroll(value => !value)} />
     </div>
     <TabsContent value="trace" className="min-h-0 min-w-0 data-[state=active]:flex data-[state=active]:flex-col">

@@ -4,6 +4,7 @@
  */
 
 import i18n from "@/i18n";
+import { downloadBlob } from "@/shared/utils/utils";
 import { apiClient, getAccessToken, handleAuthExpired, SessionExpiredError } from "./serverClient";
 import { isAxiosError } from "axios";
 import { EventSourceParserStream } from "eventsource-parser/stream";
@@ -323,6 +324,16 @@ export async function getAgentEvents(
   return response.data;
 }
 
+export async function exportAgentEvents(
+  taskId: string, format: "json" | "markdown", agentId?: string,
+): Promise<Blob> {
+  const response = await apiClient.get<Blob>(`/agent-tasks/${taskId}/events/export`, {
+    params: { format, agent_id: agentId },
+    responseType: "blob",
+  });
+  return response.data;
+}
+
 /**
  * 获取 Agent 任务发现列表
  */
@@ -575,11 +586,6 @@ export async function downloadAgentReport(taskId: string, format: "markdown" | "
     responseType: 'blob',
   });
 
-  // Create download link
-  const url = window.URL.createObjectURL(new Blob([response.data]));
-  const link = document.createElement('a');
-  link.href = url;
-
   // Calculate filename
   let filename = `audit-report-${taskId.slice(0, 8)}.md`;
   if (format === 'json') {
@@ -593,10 +599,6 @@ export async function downloadAgentReport(taskId: string, format: "markdown" | "
     if (match && match[1]) filename = match[1].replace(/['"]/g, ''); // Remove quotes if present
   }
 
-  link.setAttribute('download', filename);
-  document.body.appendChild(link);
-  link.click();
-  link.parentNode?.removeChild(link);
-  window.URL.revokeObjectURL(url);
+  downloadBlob(new Blob([response.data]), filename);
 }
 

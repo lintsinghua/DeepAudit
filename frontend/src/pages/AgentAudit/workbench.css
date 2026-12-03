@@ -50,6 +50,8 @@
 }
 
 @container audit-main (max-width: 31rem) {
+  .audit-trace-controls { flex-wrap: wrap; gap: 0.375rem; }
+  .audit-auto-label, .audit-export-label { display: none; }
   .audit-log-header { gap: 0.25rem; font-size: 10px; }
   .audit-agent-icon { display: block; }
   .audit-agent-name { display: none; }
@@ -67,7 +69,6 @@
 }
 
 @container audit-main (max-width: 22rem) {
-  .audit-auto-label { display: none; }
   .audit-log-header { gap: 0.1875rem; padding-inline: 0.375rem; }
   .audit-status-text { @apply sr-only; }
   .audit-status-icon { display: block; }

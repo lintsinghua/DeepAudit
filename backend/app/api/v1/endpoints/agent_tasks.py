@@ -10,6 +10,7 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 from functools import partial
 from typing import Any, Literal, Optional
+from urllib.parse import quote
 from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
@@ -52,6 +53,7 @@ from app.services.audit_engine.persistence import (
     request_task_cancel,
     run_v2_task_worker,
     runtime_event_to_sse_dict,
+    stream_activity_log,
     task_timeout_seconds,
     worker_identity,
 )
@@ -995,6 +997,24 @@ async def list_agent_events(
         )
     ).scalars().all()
     return [_serialize_event(r) for r in rows]
+
+
+@router.get("/{task_id}/events/export")
+async def export_agent_events(
+    task_id: str,
+    format: Literal["json", "markdown"] = Query("json"),
+    agent_id: Optional[str] = Query(None),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(deps.get_current_user),
+) -> StreamingResponse:
+    task, _ = await _get_authorized_task(db, task_id, current_user)
+    extension, media_type = ("json", "application/json") if format == "json" else ("md", "text/markdown")
+    filename = f"deepaudit-activity-log-{quote(task.id[:8], safe='')}.{extension}"
+    return StreamingResponse(
+        stream_activity_log(db, task, format, agent_id),
+        media_type=f"{media_type}; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"},
+    )
 
 
 async def _replay_event_history(
