@@ -15,6 +15,7 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from app.services.scanner import (
+    TEXT_EXTENSIONS,
     get_analysis_config,
     is_text_file,
     should_exclude,
@@ -25,6 +26,7 @@ from app.services.scanner import (
     gitea_api,
     fetch_file_content,
 )
+from app.utils.file_extensions import get_text_extensions
 
 
 # ---------------------------------------------------------------------------
@@ -120,6 +122,37 @@ class TestIsTextFile:
     def test_case_insensitive(self):
         assert is_text_file("README.MD") is False  # .md not in TEXT_EXTENSIONS
         assert is_text_file("script.PY") is True   # .py is in extensions, and lower() matches
+
+    @pytest.mark.parametrize(("path", "language"), [
+        ("src/App.vue", "vue"), ("Page.SVELTE", "svelte"),
+        ("main.mjs", "javascript"), ("main.cjs", "javascript"),
+        ("build.gradle.kts", "kotlin"), ("lib.hpp", "cpp"), ("lib.cxx", "cpp"), ("lib.hxx", "cpp"),
+        ("index.html", "html"), ("index.htm", "html"), ("schema.sql", "sql"), ("run.sh", "shell"),
+        ("app.json", "json"), ("app.yml", "yaml"), ("app.yaml", "yaml"), ("app.toml", "toml"),
+        ("app.properties", "properties"), ("build.gradle", "groovy"),
+    ])
+    def test_scannable_languages(self, path, language):
+        assert is_text_file(path)
+        assert get_language_from_path(path) == language
+        assert "." + path.rsplit(".", 1)[1].lower() in TEXT_EXTENSIONS
+
+    def test_configured_extensions_follow_current_settings(self, mock_settings):
+        mock_settings.SCAN_EXTRA_EXTENSIONS = " .Vue, GraphQL, .PROTO, graphql, , . "
+        extensions = get_text_extensions()
+        assert extensions.count(".vue") == extensions.count(".graphql") == 1
+        assert is_text_file("src/types.GRAPHQL") and is_text_file("service.proto")
+        assert get_language_from_path("service.proto") == "text"
+        assert not is_text_file("no_extension") and not is_text_file("trailing.")
+
+        mock_settings.SCAN_EXTRA_EXTENSIONS = ""
+        assert not is_text_file("service.proto") and is_text_file("src/App.vue")
+
+    def test_legacy_scanner_extension_list(self):
+        TEXT_EXTENSIONS.append(".legacy-source")
+        try:
+            assert is_text_file("custom.legacy-source")
+        finally:
+            TEXT_EXTENSIONS.remove(".legacy-source")
 
 
 # ---------------------------------------------------------------------------

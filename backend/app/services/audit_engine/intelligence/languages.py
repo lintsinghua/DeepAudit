@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import ast
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import PurePosixPath
 
-from tree_sitter import Node, Parser
+from tree_sitter import Node, Parser, Range
 from tree_sitter_language_pack import get_parser
 
 from . import _grammars as g
@@ -19,6 +20,7 @@ EXTENSIONS = {
     "python": (".py",),
     "javascript": (".js", ".jsx", ".mjs", ".cjs"),
     "typescript": (".ts", ".tsx"),
+    "vue": (".vue",),
     "java": (".java",),
     "kotlin": (".kt", ".kts"),
     "go": (".go",),
@@ -112,11 +114,11 @@ def _documentation(anchor: Node, language: str, body: Node | None) -> str | None
 
 
 class _Walker:
-    def __init__(self, path: str, source: bytes, language: str, root: Node):
+    def __init__(self, path: str, source: bytes, language: str, file_root: Node):
         self.path = path
         self.source = source
         self.language = language
-        self.root = root
+        self.file_root = file_root
         self.grammar = GRAMMARS[language]
         self.symbols: list[SymbolRecord] = []
         self.imports: list[ImportRecord] = []
@@ -193,7 +195,7 @@ class _Walker:
 
     def module(self) -> SymbolRecord:
         if self.file_symbol is None:
-            root = self.root
+            root = self.file_root
             name = PurePosixPath(self.path).name
             self.file_symbol = SymbolRecord(
                 f"{self.path}:module",
@@ -218,12 +220,12 @@ class _Walker:
             )
         )
 
-    def walk(self):
+    def walk(self, root: Node):
         # Visit iteratively: deeply nested expressions do not depend on Python's recursion limit.
         package_node = next(
             (
                 n
-                for n in self.root.named_children
+                for n in root.named_children
                 if n.type == self.grammar.package_type and not n.child_by_field_name("body")
             ),
             None,
@@ -235,7 +237,7 @@ class _Walker:
             )
         if self.language == "php" and PurePosixPath(self.path).name == "index.php":
             self.module()
-        stack = [(self.root, self.package, "module", self.file_symbol)]
+        stack = [(root, self.package, "module", self.file_symbol)]
         while stack:
             node, scope, parent_kind, caller = stack.pop()
             if node == package_node or node.type in DECORATORS or node.type in COMMENTS:
@@ -305,11 +307,36 @@ class _Walker:
         )
 
 
+def _vue_scripts(root: Node) -> Iterator[tuple[str, Range]]:
+    for element in root.named_children:
+        if element.type != "script_element":
+            continue
+        tag = g.child(element, "start_tag")
+        body = g.child(element, "raw_text")
+        if tag is None or body is None or body.start_byte == body.end_byte:
+            continue
+        dialect = "javascript"
+        for attr in tag.named_children:
+            if g.text(g.child(attr, "attribute_name")).lower() == "lang":
+                value = g.text(g.child(attr, "attribute_value", "quoted_attribute_value"))
+                dialect = {"ts": "typescript", "tsx": "tsx"}.get(value.strip("\"'").lower(), dialect)
+                break
+        yield dialect, body.range
+
+
 class SourceExtractor:
     """A build reuses parsers, but each parse tree lives only for one extract() call."""
 
     def __init__(self):
         self.parsers: dict[str, Parser] = {}
+
+    def _parse(self, dialect: str, source: bytes, region: Range | None = None) -> Node:
+        if dialect not in self.parsers:
+            self.parsers[dialect] = get_parser(dialect)
+        parser = self.parsers[dialect]
+        # Parse embedded scripts in the original buffer so every node keeps its SFC coordinates.
+        parser.included_ranges = [region] if region is not None else []
+        return parser.parse(source).root_node
 
     def extract(self, path: str, source: bytes, language: str) -> ExtractedFile:
         dialect = "tsx" if path.lower().endswith(".tsx") else language
@@ -318,11 +345,13 @@ class SourceExtractor:
             rb"\b(?:namespace|class|template)\s+\w|::", source
         ):
             dialect = "cpp"
-        if dialect not in self.parsers:
-            self.parsers[dialect] = get_parser(dialect)
-        tree = self.parsers[dialect].parse(source)
-        walker = _Walker(path, source, language, tree.root_node)
-        walker.walk()
+        root = self._parse(dialect, source)
+        walker = _Walker(path, source, "javascript" if language == "vue" else language, root)
+        if language == "vue":
+            for script_dialect, region in _vue_scripts(root):
+                walker.walk(self._parse(script_dialect, source, region))
+        else:
+            walker.walk(root)
         is_test, score, tags = file_risk(
             path,
             source.decode("utf-8", "replace"),

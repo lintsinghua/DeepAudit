@@ -8,7 +8,7 @@ from .languages import EXTENSIONS
 
 
 def family(language: str) -> str:
-    if language in {"javascript", "typescript"}:
+    if language in {"javascript", "typescript", "vue"}:
         return "js"
     if language in {"c", "cpp"}:
         return "native"
@@ -95,12 +95,12 @@ class Resolver:
                 if submodule:
                     return submodule, None
             return self._path(base, ext, "__init__", suffix=not dots), None
-        if lang in {"javascript", "typescript"}:
+        if family(lang) == "js":
             if not module.startswith("."):
                 return None, None
             ext = EXTENSIONS["typescript"] + EXTENSIONS["javascript"]
             base = posixpath.join(directory, module)
-            path = self._path(base, ext, "index")
+            path = self._path(base, ext + EXTENSIONS["vue"], "index")
             if not path and posixpath.splitext(base)[1] in EXTENSIONS["javascript"]:
                 path = self._path(posixpath.splitext(base)[0], ext)
             return path, None

@@ -42,14 +42,6 @@ def normalize_path(path: str) -> str:
     return path.replace("\\", "/")
 
 
-# 支持的文件扩展名
-TEXT_EXTENSIONS = [
-    ".js", ".ts", ".tsx", ".jsx", ".py", ".java", ".go", ".rs",
-    ".cpp", ".c", ".h", ".cc", ".hh", ".cs", ".php", ".rb",
-    ".kt", ".swift", ".sql", ".sh", ".json", ".yml", ".yaml"
-]
-
-
 def _read_zip_text(path, *, cancel_check):
     if cancel_check():
         raise asyncio.CancelledError

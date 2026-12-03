@@ -70,6 +70,7 @@ services:
       - GITEA_ORIGIN
       - GIT_ALLOWED_HOSTS
       - SSH_ALLOWED_HOSTS
+      - SCAN_EXTRA_EXTENSIONS
       # LLM 配置 - 请根据需要修改
       - LLM_PROVIDER=${LLM_PROVIDER:-openai}
       - LLM_MODEL=${LLM_MODEL:-}

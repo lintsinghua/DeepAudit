@@ -255,6 +255,99 @@ def test_alternate_extensions_use_their_grammar(tmp_path):
                 assert index.read_symbol("read", f"unit.{ext}")[0].kind == "function"
 
 
+def test_vue_scripts_keep_sfc_lines_and_resolve_imports(tmp_path):
+    sources = {
+        "Card.vue": """<template>你好</template>
+<script>import { label } from "./labels";
+export function render(value) {
+  return label(value);
+}
+</script>
+""",
+        "App.vue": """<!-- <script>ignored()</script> -->
+<template><div v-html="title" /></template>
+<script lang="ts">
+import { label } from "./labels";
+label("component");
+</script>
+<script
+  setup lang='ts' generic="T extends string">
+import { render as show } from "./Card.vue";
+interface Props { value: string }
+const title = (props: Props): string => {
+  return show(props.value);
+};
+title({ value: "ready" });
+</script>
+""",
+        "labels.ts": "export const label = (value: string) => value;",
+        "main.js": 'import { render } from "./Card";\nrender("ready");',
+    }
+    write_files(tmp_path, sources)
+    with CodeIndex(tmp_path) as index:
+        summary = index.build(target_files=sources)
+        assert summary.languages == {"vue": 2, "typescript": 1, "javascript": 1}
+        assert summary.frameworks == ["Vue"]
+        (risky,) = summary.high_risk_files
+        assert risky.file_path == "App.vue" and "xss" in risky.risk_tags and risky.risk_score > 0
+
+        outline = {s.name: (s.kind, s.line_start, s.line_end) for s in index.get_file_outline("App.vue")}
+        assert outline == {
+            "App.vue": ("module", 1, 15),
+            "Props": ("interface", 10, 10),
+            "title": ("function", 11, 13),
+        }
+        render, code = index.read_symbol("render", "Card.vue")
+        assert (render.line_start, render.line_end) == (3, 5)
+        assert code == "3: export function render(value) {\n4:   return label(value);\n5: }"
+        with closing(sqlite3.connect(index.db_path)) as db:
+            imports = db.execute(
+                "SELECT file_path, line, resolved_file_path FROM imports ORDER BY file_path, line"
+            ).fetchall()
+        assert imports == [
+            ("App.vue", 4, "labels.ts"), ("App.vue", 9, "Card.vue"),
+            ("Card.vue", 2, "labels.ts"), ("main.js", 1, "Card.vue"),
+        ]
+        for name, path, sites in (
+            ("label", "labels.ts", [("App.vue", 5), ("render", 4)]),
+            ("render", "Card.vue", [("title", 12), ("main.js", 2)]),
+        ):
+            edges = index.find_references(name, path)
+            assert [(e.caller_name, e.line) for e in edges] == sites
+            assert all(e.confidence == 0.95 for e in edges)
+        (call,) = index.find_references("title", "App.vue")
+        assert (call.caller_symbol_id, call.line) == ("App.vue:module", 14)
+        assert not index.find_references("ignored")
+
+
+def test_vue_tsx_and_template_only_components(tmp_path):
+    write_files(tmp_path, {
+        "Label.vue": """<script setup lang="tsx">
+interface Props { text: string }
+const view = (props: Props) => <b>{format(props.text)}</b>;
+</script>
+""",
+        "Static.vue": '<template><div v-html="content"></div></template>',
+    })
+    with CodeIndex(tmp_path) as index:
+        summary = index.build()
+        assert summary.languages == {"vue": 2} and summary.frameworks == ["Vue"]
+        assert index.read_symbol("Props", "Label.vue")[0].kind == "interface"
+        (call,) = index.find_references("format")
+        assert (call.caller_name, call.line) == ("view", 3)
+        assert not index.get_file_outline("Static.vue")
+        (risky,) = summary.high_risk_files
+        assert risky.file_path == "Static.vue" and "xss" in risky.risk_tags
+
+
+@pytest.mark.parametrize("sink", ["el.innerHTML = text", "document.write(text)", "{ dangerouslySetInnerHTML: value }"])
+def test_vue_script_html_sinks(tmp_path, sink):
+    write_files(tmp_path, {"Render.vue": f"<script>const render = () => ({sink});</script>"})
+    with CodeIndex(tmp_path) as index:
+        (record,) = index.build().high_risk_files
+        assert record.risk_tags == ["xss"] and record.risk_score > 0
+
+
 def test_relative_imports_shadowing_aliases_and_confidence(tmp_path):
     write_files(
         tmp_path,

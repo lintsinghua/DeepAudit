@@ -498,3 +498,31 @@ def test_hard_gate_accepts_inline_php_snippets_with_string_literals(tmp_path):
     )
     passed, errors, _ = HardGateValidator(tmp_path).validate(finding)
     assert passed, errors
+
+
+@pytest.mark.parametrize(("line", "symbol", "snippet", "valid"), [
+    (2, None, 'v-html="caption"', True),
+    (6, "display", 'return format("label", value);', True),
+    (6, "unrelated", 'return format("label", value);', False),
+    (6, "display", 'return format("other", value);', False),
+    (8, None, "discard(value)", False),
+])
+def test_hard_gate_vue_template_and_script_evidence(tmp_path, line, symbol, snippet, valid):
+    path = "Panel.VUE"
+    (tmp_path / path).write_text("""<template>
+  <div v-html="caption" />
+</template>
+<script setup lang="ts">
+function display(value: string) {
+  return format("label", value); // keep the label
+}
+const note = "discard(value)";
+</script>
+""")
+    step = EvidenceStep(step=1, role="sink", file_path=path, line_start=line, line_end=line,
+                        symbol=symbol, code_snippet=snippet, explanation="Cited component line.")
+    finding = candidate().model_copy(update={
+        "file_path": path, "line_start": line, "line_end": line, "evidence_chain": [step],
+    })
+    passed, errors, _ = HardGateValidator(tmp_path).validate(finding)
+    assert passed is valid, errors

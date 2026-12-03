@@ -18,6 +18,7 @@ FRAMEWORK_IMPORTS = {
     "Express": r"^express(?:/|$)",
     "NestJS": r"^@nestjs/",
     "Next.js": r"^next(?:/|$)",
+    "Vue": r"^(?:vue(?:/|$)|@vue/)",
     "Spring Boot": r"^org\.springframework\.",
     "Gin": r"(?:^|/)gin-gonic/gin(?:/|$)",
     "Echo": r"(?:^|/)labstack/echo(?:/|$)",
@@ -83,6 +84,8 @@ def frameworks(
     }
     if language in {"javascript", "typescript"} and NEXT_ROUTE.search(path):
         found.add("Next.js")
+    if language == "vue":
+        found.add("Vue")
     if language == "ruby" and (
         path.endswith("config/routes.rb")
         or any("ApplicationController" in s.signature for s in symbols)
@@ -182,6 +185,9 @@ RISK_TERMS = {
     "network": r"http|socket|webhook|fetch\(|requests\.",
 }
 RISK_TERMS = {name: re.compile(pattern, re.I) for name, pattern in RISK_TERMS.items()}
+VUE_HTML_SINK = re.compile(
+    r"(?<![\w:-])v-html\s*=|\b(?:innerHTML|dangerouslySetInnerHTML)\b|\bdocument\s*\.\s*write\s*\("
+)
 TEST_PATH = re.compile(
     r"(?:^|/)(?:tests?|specs?|__tests__)(?:[/._]|$)|[._](?:tests?|specs?)[._]|(?:Tests?|Spec)\."
 )
@@ -191,6 +197,8 @@ PENALTY_PATH = re.compile(r"(?:^|[/_.-])(mocks?|__mocks__|vendor|third[_-]party)
 def file_risk(path: str, source: str, has_entrypoint: bool) -> tuple[bool, float, list[str]]:
     evidence = path + "\n" + source
     tags = [name for name, pattern in RISK_TERMS.items() if pattern.search(evidence)]
+    if path.lower().endswith(".vue") and VUE_HTML_SINK.search(source):
+        tags.append("xss")
     if has_entrypoint:
         tags.append("route")
     is_test = bool(TEST_PATH.search(path))

@@ -14,6 +14,11 @@ from urllib.parse import urlparse, quote
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
+from app.utils.file_extensions import (
+    TEXT_EXTENSIONS as TEXT_EXTENSIONS,
+    get_language_from_path,
+    is_text_file,
+)
 from app.utils.repo_utils import parse_repository_url, repository_token, trusted_repository_origin
 from app.utils.git_transport import git_http_client, validate_git_url
 from app.utils.async_utils import prepare_in_thread
@@ -44,13 +49,6 @@ def get_analysis_config(user_config: Optional[Dict[str, Any]] = None) -> Dict[st
     }
 
 
-# 支持的文本文件扩展名
-TEXT_EXTENSIONS = [
-    ".js", ".ts", ".tsx", ".jsx", ".py", ".java", ".go", ".rs", 
-    ".cpp", ".c", ".h", ".cc", ".hh", ".cs", ".php", ".rb", 
-    ".kt", ".swift", ".sql", ".sh", ".json", ".yml", ".yaml"
-]
-
 # 排除的目录和文件模式
 EXCLUDE_PATTERNS = [
     "node_modules/", "vendor/", "dist/", "build/", ".git/",
@@ -61,30 +59,10 @@ EXCLUDE_PATTERNS = [
 ]
 
 
-def is_text_file(path: str) -> bool:
-    """检查是否为文本文件"""
-    return any(path.lower().endswith(ext) for ext in TEXT_EXTENSIONS)
-
-
 def should_exclude(path: str, exclude_patterns: List[str] = None) -> bool:
     """检查是否应该排除该文件"""
     all_patterns = EXCLUDE_PATTERNS + (exclude_patterns or [])
     return any(pattern in path for pattern in all_patterns)
-
-
-def get_language_from_path(path: str) -> str:
-    """从文件路径获取语言类型"""
-    ext = path.split('.')[-1].lower() if '.' in path else ''
-    language_map = {
-        'js': 'javascript', 'jsx': 'javascript',
-        'ts': 'typescript', 'tsx': 'typescript',
-        'py': 'python', 'java': 'java', 'go': 'go',
-        'rs': 'rust', 'cpp': 'cpp', 'c': 'cpp',
-        'cc': 'cpp', 'h': 'cpp', 'hh': 'cpp',
-        'cs': 'csharp', 'php': 'php', 'rb': 'ruby',
-        'kt': 'kotlin', 'swift': 'swift'
-    }
-    return language_map.get(ext, 'text')
 
 
 class TaskControlManager:

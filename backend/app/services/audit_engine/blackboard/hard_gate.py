@@ -7,6 +7,7 @@ from typing import NamedTuple
 
 from pygments.lexer import Lexer
 from pygments.lexers import get_lexer_for_filename
+from pygments.lexers.html import HtmlLexer
 from pygments.lexers.php import PhpLexer
 from pygments.lexers.special import TextLexer
 from pygments.token import Comment, String
@@ -49,14 +50,23 @@ class _Source:
     @classmethod
     def read(cls, path: Path) -> "_Source":
         text = path.read_text(encoding="utf-8-sig")
+        is_vue = path.suffix.lower() == ".vue"
         try:
-            lexer = get_lexer_for_filename(path.name)
+            lexer = get_lexer_for_filename(path.name.lower() if is_vue else path.name)
             if isinstance(lexer, PhpLexer):
                 lexer = PhpLexer(startinline=True)
         except ClassNotFound:
-            lexer = TextLexer()
+            lexer = HtmlLexer() if is_vue else TextLexer()
         lines = text.removesuffix("\n").split("\n") if text else []
         return cls(path, lines, lexer, _lex_lines(text, lexer))
+
+    def lex_snippet(self, snippet: str):
+        yield _lex_lines(snippet, self.lexer)
+        if self.path.suffix.lower() == ".vue":
+            # Supply the missing context for a bare script statement or template attribute.
+            for opening, closing in (("<script>", "</script>"), ("<div", ">")):
+                rows = _lex_lines(f"{opening}\n{snippet}\n{closing}", self.lexer)
+                yield rows[1 : 2 + snippet.count("\n")]
 
     @cached_property
     def symbols(self):
@@ -75,7 +85,16 @@ class _Match(NamedTuple):
 def _match_snippet(snippet: str, source: _Source, start: int, end: int) -> _Match | None:
     if not snippet.strip():
         return None
-    expected = [token for row in _lex_lines(snippet, source.lexer) for token in row]
+    for rows in source.lex_snippet(snippet):
+        expected = [token for row in rows for token in row]
+        if matched := _match_tokens(snippet, source, start, end, expected):
+            return matched
+    return None
+
+
+def _match_tokens(
+    snippet: str, source: _Source, start: int, end: int, expected: list[_Lexeme]
+) -> _Match | None:
     if not any(literal or value not in _LAYOUT for literal, value in expected):
         # An entire comment or delimiter has to be quoted as an actual source line.
         window = source.lines[start:end]
