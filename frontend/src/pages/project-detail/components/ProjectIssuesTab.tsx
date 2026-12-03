@@ -1,49 +1,14 @@
 import { useTranslation } from "react-i18next";
-import i18n from "@/i18n";
 import { Link } from "react-router-dom";
-import { AlertTriangle, CheckCircle, ChevronDown, FileText } from "lucide-react";
+import { AlertTriangle, CheckCircle, FileText } from "lucide-react";
 
+import { IssueStatusMenu } from "@/components/audit/IssueStatusMenu";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { AUDIT_ISSUE_STATUSES } from "@/shared/constants";
 import type { IssuesSummary, LatestProblem } from "@/shared/types";
 
-const STATUS_LABELS: Record<string, string> = {
-  get open() { return i18n.t("common:pending"); },
-  get new() { return i18n.t("common:pending"); },
-  get resolved() { return i18n.t("common:resolved"); },
-  get false_positive() { return i18n.t("common:falsePositive"); },
-  get fixed() { return i18n.t("common:fixed"); },
-  get wont_fix() { return i18n.t("projects:wontFix"); },
-  get verified() { return i18n.t("common:verified"); },
-  get analyzing() { return i18n.t("common:analyzing"); },
-  get needs_review() { return i18n.t("projects:awaitingReview"); },
-  get duplicate() { return i18n.t("common:duplicate"); },
-};
-
-function getStatusLabel(status?: string): string {
-  if (!status) return i18n.t("common:pending");
-  return STATUS_LABELS[status] || status;
-}
-
-function getStatusBadgeClass(status?: string): string {
-  switch (status) {
-    case "resolved":
-    case "fixed":
-      return "bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border-emerald-500/30";
-    case "false_positive":
-    case "wont_fix":
-    case "duplicate":
-      return "bg-gray-500/20 text-gray-600 dark:text-gray-400 border-gray-500/30";
-    default:
-      return "bg-amber-500/20 text-amber-600 dark:text-amber-400 border-amber-500/30";
-  }
-}
+const agentStatusOptions = ["fixed", "wont_fix", "false_positive", "new"] as const;
 
 export function ProjectIssuesTab(props: {
   hasAnyTasks: boolean;
@@ -124,30 +89,9 @@ export function ProjectIssuesTab(props: {
                     </Button>
                   </Link>
                   {onStatusChange && (
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button variant="outline" size="sm" className={`text-xs font-mono border ${getStatusBadgeClass(issue.status)}`}>
-                          {getStatusLabel(issue.status)}
-                          <ChevronDown className="w-3 h-3 ml-1" />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
-                        {issue.kind === "audit" ? (
-                          <>
-                            <DropdownMenuItem onClick={() => onStatusChange(issue, "resolved")}>{translate("common:resolved")}</DropdownMenuItem>
-                            <DropdownMenuItem onClick={() => onStatusChange(issue, "false_positive")}>{translate("common:falsePositive")}</DropdownMenuItem>
-                            <DropdownMenuItem onClick={() => onStatusChange(issue, "open")}>{translate("common:restore")}</DropdownMenuItem>
-                          </>
-                        ) : (
-                          <>
-                            <DropdownMenuItem onClick={() => onStatusChange(issue, "fixed")}>{translate("common:fixed")}</DropdownMenuItem>
-                            <DropdownMenuItem onClick={() => onStatusChange(issue, "wont_fix")}>{translate("projects:wontFix")}</DropdownMenuItem>
-                            <DropdownMenuItem onClick={() => onStatusChange(issue, "false_positive")}>{translate("common:falsePositive")}</DropdownMenuItem>
-                            <DropdownMenuItem onClick={() => onStatusChange(issue, "new")}>{translate("common:restore")}</DropdownMenuItem>
-                          </>
-                        )}
-                      </DropdownMenuContent>
-                    </DropdownMenu>
+                    <IssueStatusMenu status={issue.status}
+                      options={issue.kind === "audit" ? AUDIT_ISSUE_STATUSES : agentStatusOptions}
+                      onChange={status => onStatusChange(issue, status)} />
                   )}
                   <Badge
                     className={`

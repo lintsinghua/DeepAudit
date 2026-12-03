@@ -267,6 +267,75 @@ describe("workbench route", () => {
     expect(screen.getByText("当前筛选下没有发现")).toBeVisible();
   });
 
+  it("combines finding type, keyword and manual status across the automated groups", async () => {
+    const user = userEvent.setup();
+    const accepted = finding({ verification_tier: "tier_c_static", critic_verdict: "accepted", file_path: "src/checks.ts" });
+    vi.mocked(api.getAgentFindings).mockResolvedValue([
+      { ...accepted, id: "amount", title: "Amount limit", file_path: "src/ledger.ts", cwe_id: "CWE-20",
+        vulnerability_type: "Validation", description: "Decimal precision", status: "needs_review" },
+      { ...accepted, id: "legacy", title: "Legacy input", vulnerability_type: "Validation", status: "open" },
+      { ...accepted, id: "role", title: "Role check", vulnerability_type: "Access", status: "new" },
+      finding({ id: "owner", title: "Owner check", vulnerability_type: "Access", status: "confirmed", file_path: "src/owner.ts" }),
+    ]);
+    renderTask();
+    await user.click(await screen.findByRole("tab", { name: "漏洞与证据链" }));
+    const type = screen.getByRole("combobox", { name: "漏洞类型" });
+    const status = screen.getByRole("combobox", { name: "处置状态" });
+    const severity = screen.getByRole("combobox", { name: "严重度" });
+    const search = screen.getByRole("searchbox");
+    expect(within(type).getAllByRole("option").map(option => option.textContent)).toEqual(["全部类型", "Access", "Validation"]);
+
+    await user.selectOptions(type, "Validation");
+    expect(screen.getByText("Legacy input")).toBeVisible();
+    expect(screen.queryByText("Role check")).toBeNull();
+    await user.selectOptions(status, "needs_review");
+    expect(screen.getByText("Amount limit")).toBeVisible();
+    expect(screen.queryByText("Legacy input")).toBeNull();
+    expect(screen.getByRole("button", { name: /已确证高置信.*1/ })).toHaveAttribute("aria-pressed", "true");
+    await user.selectOptions(severity, "high");
+    await user.type(search, "cWe-99");
+    expect(screen.getByText("当前筛选下没有发现")).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "清除筛选" }));
+    expect(search).toHaveValue("");
+    for (const select of [type, status, severity]) expect(select).toHaveValue("");
+    expect(screen.queryByRole("button", { name: "清除筛选" })).toBeNull();
+    expect(screen.getAllByRole("article")).toHaveLength(3);
+    for (const term of ["AMOUNT", "LEDGER", "  cWe-20  ", "precision"]) {
+      fireEvent.change(search, { target: { value: term } });
+      expect(screen.getAllByRole("article")).toHaveLength(1);
+      expect(screen.getByText("Amount limit")).toBeVisible();
+    }
+    fireEvent.change(search, { target: { value: "vALIDation" } });
+    expect(screen.getAllByRole("article")).toHaveLength(2);
+    await user.clear(search);
+    await user.selectOptions(status, "new");
+    expect(screen.getAllByRole("article")).toHaveLength(2);
+    expect(screen.getByText("Legacy input")).toBeVisible();
+    expect(screen.getByText("Role check")).toBeVisible();
+    await user.selectOptions(status, "confirmed");
+    expect(screen.getByText("Owner check")).toBeVisible();
+  });
+
+  it("marks a finding as suspicious and displays the refreshed needs_review status", async () => {
+    const user = userEvent.setup();
+    const entry = finding();
+    const updated = { ...entry, status: "needs_review" };
+    vi.mocked(api.getAgentFindings).mockResolvedValue([entry]);
+    renderTask();
+    await user.click(await screen.findByRole("tab", { name: "漏洞与证据链" }));
+    const status = screen.getByRole("combobox", { name: "处置状态" });
+    await user.selectOptions(status, "new");
+    vi.mocked(api.updateAgentFinding).mockResolvedValue(updated);
+    vi.mocked(api.getAgentFindings).mockResolvedValue([updated]);
+    await user.click(screen.getByRole("button", { name: "可疑 / 待复核" }));
+    expect(api.updateAgentFinding).toHaveBeenCalledWith(entry.task_id, entry.id, { status: "needs_review" });
+    expect(await screen.findByText("当前筛选下没有发现")).toBeVisible();
+    await user.selectOptions(status, "needs_review");
+    expect(screen.getByRole("button", { name: "可疑 / 待复核" })).toBeDisabled();
+    expect(screen.getByText("人工处置")).toHaveTextContent("可疑 / 待复核");
+  });
+
   it("links agents to slices and custom rules to recorded signal hits and findings", async () => {
     vi.mocked(api.getAgentSlices).mockResolvedValue([{
       id: "slice", task_id: "task", slice_key: "module", slice_type: "entrypoint_module", title: "校验模块",

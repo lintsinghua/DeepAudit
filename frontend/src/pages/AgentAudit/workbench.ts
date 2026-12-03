@@ -58,9 +58,10 @@ export const statusLabels: Record<string, string> = {
   get duplicate() { return i18n.t("common:duplicate"); },
   get skipped() { return i18n.t("agent:skipped"); },
   get new() { return i18n.t("agent:newFinding"); },
+  get open() { return i18n.t("common:pending"); },
   get fixed() { return i18n.t("common:fixed"); },
   get verified() { return i18n.t("common:verified"); },
-  get needs_review() { return i18n.t("agent:needsReview"); },
+  get needs_review() { return i18n.t("agent:suspiciousNeedsReview"); },
   get wont_fix() { return i18n.t("agent:wontFix"); },
 };
 

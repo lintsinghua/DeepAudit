@@ -1,8 +1,8 @@
-from typing import Any, List, Optional
+from typing import Any, List, Literal, Optional
 from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
@@ -45,7 +45,7 @@ class AuditIssueSchema(BaseModel):
 
 
 class IssueUpdateSchema(BaseModel):
-    status: Optional[str] = None
+    status: Optional[Literal["open", "confirmed", "suspicious", "false_positive", "resolved"]] = None
 
 
 class TaskStats(BaseModel):
@@ -195,6 +195,10 @@ async def read_task_issues(
     id: str,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
+    severity: Optional[str] = None,
+    issue_type: Optional[str] = None,
+    status: Optional[str] = None,
+    search: Optional[str] = None,
 ) -> Any:
     """
     Get issues for a specific task.
@@ -211,15 +215,24 @@ async def read_task_issues(
     if task.created_by != current_user.id:
         raise HTTPException(status_code=403, detail="无权查看此任务的问题")
     
-    result = await db.execute(
-        select(AuditIssue)
-        .where(AuditIssue.task_id == id)
-        .order_by(
-            # 按严重程度排序
-            AuditIssue.severity.desc(),
-            AuditIssue.created_at.desc()
-        )
-    )
+    query = select(AuditIssue).where(AuditIssue.task_id == id)
+    if severity:
+        query = query.where(AuditIssue.severity == severity)
+    if issue_type:
+        query = query.where(AuditIssue.issue_type == issue_type)
+    if status:
+        query = query.where(AuditIssue.status == status)
+    term = (search or "").strip()
+    if term:
+        escaped = term.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_")
+        pattern = f"%{escaped}%"
+        query = query.where(or_(
+            AuditIssue.title.ilike(pattern, escape="\\"),
+            AuditIssue.description.ilike(pattern, escape="\\"),
+            AuditIssue.file_path.ilike(pattern, escape="\\"),
+            AuditIssue.message.ilike(pattern, escape="\\"),
+        ))
+    result = await db.execute(query.order_by(AuditIssue.severity.desc(), AuditIssue.created_at.desc()))
     return result.scalars().all()
 
 

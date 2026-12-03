@@ -2,6 +2,7 @@ import { useTranslation } from "react-i18next";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, FileCode2, GitPullRequest, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { updateAgentFinding, type AgentFinding, type EvidenceStep } from "@/shared/api/agentTasks";
 import { cn } from "@/shared/utils/utils";
 import { formatTitle } from "../utils";
@@ -11,6 +12,15 @@ import { findingGroup, groupLabels, locationLabel, orderedEvidence, severityLabe
 const roles: Record<string, string> = {
   source: "Source", propagator: "Propagator", sanitizer_bypass: "Sanitizer Bypass", sink: "Sink",
 };
+
+const triageActions = [
+  { status: "confirmed", label: "agent:confirmVulnerability" },
+  { status: "needs_review", label: "agent:suspiciousNeedsReview" },
+  { status: "false_positive", label: "agent:markAsFalsePositive" },
+  { status: "fixed", label: "agent:markAsFixed" },
+] as const;
+
+const emptyFilters = { search: "", severity: "", vulnerabilityType: "", status: "" };
 
 export function EvidenceChainViewer({ steps }: { steps: EvidenceStep[] }) {
   const { t: translate } = useTranslation();
@@ -91,9 +101,9 @@ function VerificationCard({ finding, legacy, refresh }: { finding: AgentFinding;
     {finding.fix_code && <details><summary className="cursor-pointer rounded text-sm">{translate("agent:fixDiff")}</summary><EvidenceCode code={finding.fix_code} diff /></details>}
     <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
       <span className="mr-auto text-xs text-muted-foreground">{translate("agent:manualTriage")} <strong className="font-medium text-foreground">{statusLabels[finding.status] ?? finding.status}</strong></span>
-      {!legacy && (["confirmed", "false_positive", "fixed"] as const).map(status =>
+      {!legacy && triageActions.map(({ status, label }) =>
         <Button key={status} size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={saving || finding.status === status} onClick={() => void triage(status)}>
-          {finding.status === status && <Check size={12} />}{({ confirmed: translate("agent:confirmVulnerability"), false_positive: translate("agent:markAsFalsePositive"), fixed: translate("agent:markAsFixed") })[status]}
+          {finding.status === status && <Check size={12} />}{translate(label)}
         </Button>)}
     </div>
     {error && <p role="alert" className="text-sm text-destructive">{translate("common:updateFailed")} {error}</p>}
@@ -108,17 +118,37 @@ export function FindingsPanel({ findings, legacy, focusId, refresh }: {
   const linked = useRef<HTMLElement>(null);
   useEffect(() => { linked.current?.scrollIntoView?.({ block: "nearest" }); }, [focused?.id]);
   const [chosenGroup, setGroup] = useState<FindingGroup | null>(null);
-  const [severity, setSeverity] = useState("");
+  const [filters, setFilters] = useState(emptyFilters);
   const [openId, setOpenId] = useState<string | null>();
+  const { search, severity, vulnerabilityType, status } = filters;
+  const keyword = search.trim().toLowerCase();
+  const hasFilters = Boolean(keyword || severity || vulnerabilityType || status || chosenGroup);
+  const vulnerabilityTypes = useMemo(() => (
+    [...new Set(findings.map(finding => finding.vulnerability_type).filter(Boolean))].sort((a, b) => a.localeCompare(b))
+  ), [findings]);
+  function changeFilter(key: keyof typeof filters, value: string) {
+    setFilters(previous => ({ ...previous, [key]: value }));
+    setOpenId(undefined);
+  }
+  function clearFilters() {
+    setFilters(emptyFilters);
+    setGroup(null);
+    setOpenId(undefined);
+  }
   const groups = useMemo(() => {
     const result: Record<FindingGroup, AgentFinding[]> = { confirmed: [], review: [], rejected: [] };
     for (const finding of findings) {
-      if (!severity || severity === finding.severity) result[findingGroup(finding, legacy)].push(finding);
+      if (severity && severity !== finding.severity) continue;
+      if (vulnerabilityType && vulnerabilityType !== finding.vulnerability_type) continue;
+      if (status && status !== (finding.status === "open" ? "new" : finding.status)) continue;
+      if (keyword && ![finding.title, finding.file_path, finding.cwe_id, finding.vulnerability_type, finding.description]
+        .some(field => field?.toLowerCase().includes(keyword))) continue;
+      result[findingGroup(finding, legacy)].push(finding);
     }
     return result;
-  }, [findings, legacy, severity]);
+  }, [findings, legacy, severity, vulnerabilityType, status, keyword]);
   const available: FindingGroup[] = legacy ? ["confirmed", "review"] : ["confirmed", "review", "rejected"];
-  const group = chosenGroup ?? (focused && findingGroup(focused, legacy)) ?? available.find(key => groups[key].length) ?? "confirmed";
+  const group = chosenGroup ?? (focused && available.find(key => groups[key].includes(focused))) ?? available.find(key => groups[key].length) ?? "confirmed";
   const items = groups[group];
   const initial = focusId && !focused && !chosenGroup ? undefined : items.find(item => item.id === focused?.id) ?? items[0];
   const expanded = openId === undefined ? initial?.id : openId;
@@ -127,7 +157,7 @@ export function FindingsPanel({ findings, legacy, focusId, refresh }: {
     {focusId && !focused && <div role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
       {translate("agent:linkedFindingHasNotLoaded")}<button type="button" onClick={refresh} className="rounded px-1 text-primary hover:underline">{translate("agent:refreshFindings")}</button>
     </div>}
-    <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="flex flex-wrap items-center gap-2">
       <div aria-label={translate("agent:findingGroups")} role="group" className="flex flex-wrap gap-1.5">
         {available.map(key => <button key={key} type="button" aria-pressed={group === key}
           className={cn("rounded-full border border-border px-3 py-1.5 text-xs transition-colors hover:bg-muted", group === key && "border-primary/50 bg-primary/10 font-semibold")}
@@ -135,10 +165,22 @@ export function FindingsPanel({ findings, legacy, focusId, refresh }: {
           {legacy && key === "confirmed" ? translate("common:verified") : groupLabels[key]} <span className="ml-1 font-mono tabular-nums">{groups[key].length}</span>
         </button>)}
       </div>
-      <FilterSelect aria-label={translate("agent:severity")} value={severity} onChange={e => { setSeverity(e.target.value); setOpenId(undefined); }}>
+      <Input type="search" aria-label={translate("agent:searchFindings")} placeholder={translate("agent:searchFindings")}
+        value={search} onChange={e => changeFilter("search", e.target.value)} className="h-9 flex-[1_1_12rem] px-3 py-1 text-sm" />
+      <FilterSelect aria-label={translate("agent:severity")} value={severity} onChange={e => changeFilter("severity", e.target.value)}>
         <option value="">{translate("agent:allSeverities")}</option>
         {Object.entries(severityLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
       </FilterSelect>
+      <FilterSelect aria-label={translate("agent:vulnerabilityType")} value={vulnerabilityType} onChange={e => changeFilter("vulnerabilityType", e.target.value)}>
+        <option value="">{translate("audit:allTypes")}</option>
+        {vulnerabilityTypes.map(type => <option key={type} value={type}>{type}</option>)}
+      </FilterSelect>
+      <FilterSelect aria-label={translate("audit:triageStatus")} value={status} onChange={e => changeFilter("status", e.target.value)}>
+        <option value="">{translate("agent:allTriageStatuses")}</option>
+        <option value="new">{translate("agent:newOrOpen")}</option>
+        {triageActions.map(action => <option key={action.status} value={action.status}>{statusLabels[action.status]}</option>)}
+      </FilterSelect>
+      {hasFilters && <Button type="button" size="sm" variant="ghost" onClick={clearFilters}>{translate("agent:clearFilters")}</Button>}
     </div>
     {items.length === 0 && <Empty>{findings.length ? translate("agent:noFindingsMatchTheseFilters") : translate("agent:noFindingsYet")}</Empty>}
     <div className="space-y-2">

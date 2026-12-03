@@ -5,12 +5,15 @@
 
 import { uiLocale } from "@/i18n";
 import { useTranslation } from "react-i18next";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useParams, Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { IssueStatusMenu, issueStatusLabel } from "@/components/audit/IssueStatusMenu";
 import {
   ArrowLeft,
   Activity,
@@ -33,12 +36,7 @@ import {
   ChevronDown,
   ChevronRight
 } from "lucide-react";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { AUDIT_ISSUE_STATUSES, ISSUE_TYPES } from "@/shared/constants";
 import { api } from "@/shared/config/database";
 import type { AuditTask, AuditIssue } from "@/shared/types";
 import { toast } from "sonner";
@@ -47,9 +45,61 @@ import { calculateTaskProgress } from "@/shared/utils/utils";
 import { isRepositoryProject, getSourceTypeLabel, getRepositoryPlatformLabel } from "@/shared/utils/projectUtils";
 import { parseAiExplain } from "@/shared/utils/parseAiExplain";
 
-// Issues List Component
-function IssuesList({ issues, onStatusChange }: { issues: AuditIssue[]; onStatusChange?: (issue: AuditIssue, newStatus: string) => void }) {
+const issueTypeLabels = {
+  [ISSUE_TYPES.SECURITY]: "audit:security",
+  [ISSUE_TYPES.BUG]: "dashboard:potentialBugs",
+  [ISSUE_TYPES.PERFORMANCE]: "common:performance",
+  [ISSUE_TYPES.STYLE]: "common:codeStyle",
+  [ISSUE_TYPES.MAINTAINABILITY]: "common:maintainability",
+};
+
+const severityTabs = [
+  {
+    severity: "critical", activeClass: "data-[state=active]:bg-rose-500 data-[state=active]:text-foreground",
+    emptyTitle: "audit:noCriticalIssuesFound", emptyDetail: "audit:theCodePassedCriticalSeverityChecks",
+  },
+  {
+    severity: "high", activeClass: "data-[state=active]:bg-orange-500 data-[state=active]:text-foreground",
+    emptyTitle: "audit:noHighPriorityIssuesFound", emptyDetail: "audit:theCodePassedHighPriorityChecks",
+  },
+  {
+    severity: "medium", activeClass: "data-[state=active]:bg-amber-500 data-[state=active]:text-background",
+    emptyTitle: "audit:noMediumPriorityIssuesFound", emptyDetail: "audit:theCodePassedMediumPriorityChecks",
+  },
+  {
+    severity: "low", activeClass: "data-[state=active]:bg-sky-500 data-[state=active]:text-foreground",
+    emptyTitle: "audit:noLowPriorityIssuesFound", emptyDetail: "audit:theCodePassedLowPriorityChecks",
+  },
+] as const;
+
+function IssuesList({ issues, onStatusChange }: {
+  issues: AuditIssue[];
+  onStatusChange: (issue: AuditIssue, newStatus: AuditIssue["status"]) => void;
+}) {
   const { t: translate } = useTranslation();
+  const [search, setSearch] = useState("");
+  const [issueType, setIssueType] = useState("all");
+  const [status, setStatus] = useState("all");
+  const [severity, setSeverity] = useState("all");
+  const keyword = search.trim().toLowerCase();
+  const matchingIssues = useMemo(() => issues.filter(issue =>
+    (issueType === "all" || issue.issue_type === issueType) &&
+    (status === "all" || issue.status === status) &&
+    (!keyword || [issue.title, issue.file_path, issue.description, issue.code_snippet, issue.message]
+      .some(field => field?.toLowerCase().includes(keyword)))
+  ), [issues, issueType, status, keyword]);
+  const tabs = useMemo(() => severityTabs.map(tab => ({
+    ...tab, issues: matchingIssues.filter(issue => issue.severity === tab.severity),
+  })), [matchingIssues]);
+  const listFilterCount = [Boolean(keyword), issueType !== "all", status !== "all"].filter(Boolean).length;
+  const activeFilterCount = listFilterCount + Number(severity !== "all");
+  function clearFilters() {
+    setSearch("");
+    setIssueType("all");
+    setStatus("all");
+    setSeverity("all");
+  }
+
   const getSeverityClasses = (severity: string) => {
     switch (severity) {
       case 'critical': return 'severity-critical';
@@ -71,11 +121,6 @@ function IssuesList({ issues, onStatusChange }: { issues: AuditIssue[]; onStatus
     }
   };
 
-  const criticalIssues = issues.filter(issue => issue.severity === 'critical');
-  const highIssues = issues.filter(issue => issue.severity === 'high');
-  const mediumIssues = issues.filter(issue => issue.severity === 'medium');
-  const lowIssues = issues.filter(issue => issue.severity === 'low');
-
   const renderIssue = (issue: AuditIssue, index: number) => (
     <div key={issue.id || index} className="cyber-card p-4 hover:border-border transition-all group">
       <div className="flex items-start justify-between mb-3">
@@ -88,7 +133,7 @@ function IssuesList({ issues, onStatusChange }: { issues: AuditIssue[]; onStatus
             {getTypeIcon(issue.issue_type)}
           </div>
           <div className="flex-1">
-            <h4 className="font-bold text-base text-foreground mb-1 group-hover:text-primary transition-colors uppercase">{issue.title}</h4>
+            <h4 className="font-bold text-base text-foreground mb-1 group-hover:text-primary transition-colors uppercase">{issue.title || issue.message}</h4>
             <div className="flex items-center space-x-1 text-xs text-muted-foreground font-mono">
               <FileText className="w-3 h-3" />
               <span className="bg-muted px-2 py-0.5 rounded border border-border">{issue.file_path}</span>
@@ -103,21 +148,7 @@ function IssuesList({ issues, onStatusChange }: { issues: AuditIssue[]; onStatus
           </div>
         </div>
         <div className="flex items-center gap-2">
-          {onStatusChange && (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="outline" size="sm" className="text-xs font-mono">
-                  {issue.status === 'resolved' ? translate("common:resolved") : issue.status === 'false_positive' ? translate("common:falsePositive") : translate("common:pending")}
-                  <ChevronDown className="w-3 h-3 ml-1" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem onClick={() => onStatusChange(issue, "resolved")}>{translate("common:resolved")}</DropdownMenuItem>
-                <DropdownMenuItem onClick={() => onStatusChange(issue, "false_positive")}>{translate("common:falsePositive")}</DropdownMenuItem>
-                <DropdownMenuItem onClick={() => onStatusChange(issue, "open")}>{translate("common:restore")}</DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )}
+          <IssueStatusMenu status={issue.status} options={AUDIT_ISSUE_STATUSES} onChange={value => onStatusChange(issue, value)} />
           <Badge className={`${getSeverityClasses(issue.severity)} font-bold uppercase px-2 py-1 rounded text-xs`}>
             {issue.severity === 'critical' ? translate("common:critical") :
               issue.severity === 'high' ? translate("common:high") :
@@ -254,77 +285,57 @@ function IssuesList({ issues, onStatusChange }: { issues: AuditIssue[]; onStatus
     );
   }
 
+  const activeTab = tabs.find(tab => tab.severity === severity);
+  const visibleIssues = activeTab?.issues ?? matchingIssues;
+  const emptyState = activeTab && listFilterCount === 0 ? (
+    <div className="cyber-card p-12 text-center border-dashed">
+      <CheckCircle className="w-16 h-16 text-emerald-600 dark:text-emerald-400 mx-auto mb-4" />
+      <h3 className="text-lg font-bold text-foreground uppercase mb-2">{translate(activeTab.emptyTitle)}</h3>
+      <p className="text-muted-foreground font-mono">{translate(activeTab.emptyDetail)}</p>
+    </div>
+  ) : (
+    <p className="cyber-card border-dashed p-6 text-center text-sm text-muted-foreground">
+      {translate("agent:noFindingsMatchTheseFilters")}
+    </p>
+  );
   return (
-    <Tabs defaultValue="all" className="w-full">
+    <Tabs value={severity} onValueChange={setSeverity} className="w-full">
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <Input type="search" aria-label={translate("audit:searchIssues")} placeholder={translate("audit:searchIssues")}
+          value={search} onChange={event => setSearch(event.target.value)} className="h-9 flex-[1_1_14rem] px-3 py-1 text-sm" />
+        <Select value={issueType} onValueChange={setIssueType}>
+          <SelectTrigger aria-label={translate("audit:issueType")} className="h-9 w-auto gap-2 px-3 py-1 text-sm"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">{translate("audit:allTypes")}</SelectItem>
+            {Object.entries(issueTypeLabels).map(([value, key]) => <SelectItem key={value} value={value}>{translate(key)}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Select value={status} onValueChange={setStatus}>
+          <SelectTrigger aria-label={translate("audit:triageStatus")} className="h-9 w-auto gap-2 px-3 py-1 text-sm"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">{translate("agent:allTriageStatuses")}</SelectItem>
+            {AUDIT_ISSUE_STATUSES.map(value => <SelectItem key={value} value={value}>{issueStatusLabel(value)}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        {activeFilterCount > 0 && <>
+          <span className="text-xs text-muted-foreground">{translate("audit:activeFilterCount", { count: activeFilterCount })}</span>
+          <Button type="button" variant="ghost" size="sm" onClick={clearFilters}>{translate("agent:clearFilters")}</Button>
+        </>}
+      </div>
       <TabsList className="grid w-full grid-cols-5 bg-muted border border-border p-1 h-auto gap-1 rounded">
         <TabsTrigger value="all" className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
-          {translate("audit:allIssuesTab")}{issues.length})
+          {translate("audit:allIssuesTab")}{matchingIssues.length})
         </TabsTrigger>
-        <TabsTrigger value="critical" className="data-[state=active]:bg-rose-500 data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
-          {translate("audit:critical")}{criticalIssues.length})
-        </TabsTrigger>
-        <TabsTrigger value="high" className="data-[state=active]:bg-orange-500 data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
-          {translate("audit:high")}{highIssues.length})
-        </TabsTrigger>
-        <TabsTrigger value="medium" className="data-[state=active]:bg-amber-500 data-[state=active]:text-background font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
-          {translate("audit:medium")}{mediumIssues.length})
-        </TabsTrigger>
-        <TabsTrigger value="low" className="data-[state=active]:bg-sky-500 data-[state=active]:text-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs">
-          {translate("audit:low")}{lowIssues.length})
-        </TabsTrigger>
+        {tabs.map(tab => <TabsTrigger key={tab.severity} value={tab.severity} className={`${tab.activeClass} font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm text-xs`}>
+          {translate(`audit:${tab.severity}`)}{tab.issues.length})
+        </TabsTrigger>)}
       </TabsList>
 
-      <TabsContent value="all" className="space-y-4 mt-6">
-        {issues.map((issue, index) => renderIssue(issue, index))}
-      </TabsContent>
-
-      <TabsContent value="critical" className="space-y-4 mt-6">
-        {criticalIssues.length > 0 ? (
-          criticalIssues.map((issue, index) => renderIssue(issue, index))
-        ) : (
-          <div className="cyber-card p-12 text-center border-dashed">
-            <CheckCircle className="w-16 h-16 text-emerald-600 dark:text-emerald-400 mx-auto mb-4" />
-            <h3 className="text-lg font-bold text-foreground uppercase mb-2">{translate("audit:noCriticalIssuesFound")}</h3>
-            <p className="text-muted-foreground font-mono">{translate("audit:theCodePassedCriticalSeverityChecks")}</p>
-          </div>
-        )}
-      </TabsContent>
-
-      <TabsContent value="high" className="space-y-4 mt-6">
-        {highIssues.length > 0 ? (
-          highIssues.map((issue, index) => renderIssue(issue, index))
-        ) : (
-          <div className="cyber-card p-12 text-center border-dashed">
-            <CheckCircle className="w-16 h-16 text-emerald-600 dark:text-emerald-400 mx-auto mb-4" />
-            <h3 className="text-lg font-bold text-foreground uppercase mb-2">{translate("audit:noHighPriorityIssuesFound")}</h3>
-            <p className="text-muted-foreground font-mono">{translate("audit:theCodePassedHighPriorityChecks")}</p>
-          </div>
-        )}
-      </TabsContent>
-
-      <TabsContent value="medium" className="space-y-4 mt-6">
-        {mediumIssues.length > 0 ? (
-          mediumIssues.map((issue, index) => renderIssue(issue, index))
-        ) : (
-          <div className="cyber-card p-12 text-center border-dashed">
-            <CheckCircle className="w-16 h-16 text-emerald-600 dark:text-emerald-400 mx-auto mb-4" />
-            <h3 className="text-lg font-bold text-foreground uppercase mb-2">{translate("audit:noMediumPriorityIssuesFound")}</h3>
-            <p className="text-muted-foreground font-mono">{translate("audit:theCodePassedMediumPriorityChecks")}</p>
-          </div>
-        )}
-      </TabsContent>
-
-      <TabsContent value="low" className="space-y-4 mt-6">
-        {lowIssues.length > 0 ? (
-          lowIssues.map((issue, index) => renderIssue(issue, index))
-        ) : (
-          <div className="cyber-card p-12 text-center border-dashed">
-            <CheckCircle className="w-16 h-16 text-emerald-600 dark:text-emerald-400 mx-auto mb-4" />
-            <h3 className="text-lg font-bold text-foreground uppercase mb-2">{translate("audit:noLowPriorityIssuesFound")}</h3>
-            <p className="text-muted-foreground font-mono">{translate("audit:theCodePassedLowPriorityChecks")}</p>
-          </div>
-        )}
-      </TabsContent>
+      {["all", ...tabs.map(tab => tab.severity)].map(value => (
+        <TabsContent key={value} value={value} className="space-y-4 mt-6">
+          {value === severity && (visibleIssues.length ? visibleIssues.map(renderIssue) : emptyState)}
+        </TabsContent>
+      ))}
     </Tabs>
   );
 }
@@ -444,10 +455,10 @@ export default function TaskDetail() {
     }
   };
 
-  const handleIssueStatusChange = async (issue: AuditIssue, newStatus: string) => {
+  const handleIssueStatusChange = async (issue: AuditIssue, newStatus: AuditIssue["status"]) => {
     if (!id) return;
     try {
-      await api.updateAuditIssue(id, issue.id, { status: newStatus } as any);
+      await api.updateAuditIssue(id, issue.id, { status: newStatus });
       toast.success(translate("common:statusUpdated"));
       const issuesData = await api.getAuditIssues(id);
       setIssues(issuesData);

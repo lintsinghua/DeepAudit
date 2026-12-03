@@ -25,6 +25,8 @@ export const ISSUE_TYPES = {
   MAINTAINABILITY: 'maintainability',
 } as const;
 
+export const AUDIT_ISSUE_STATUSES = ["open", "confirmed", "suspicious", "false_positive", "resolved"] as const;
+
 // 问题严重程度
 export const SEVERITY_LEVELS = {
   CRITICAL: 'critical',

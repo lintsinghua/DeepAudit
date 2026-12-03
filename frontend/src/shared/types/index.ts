@@ -1,3 +1,5 @@
+import type { AUDIT_ISSUE_STATUSES } from "@/shared/constants";
+
 // 通用选项接口
 export interface Option {
   label: string;
@@ -86,11 +88,12 @@ export interface AuditIssue {
   issue_type: 'bug' | 'security' | 'performance' | 'style' | 'maintainability';
   severity: 'critical' | 'high' | 'medium' | 'low';
   title: string;
+  message?: string | null;
   description?: string;
   suggestion?: string;
   code_snippet?: string;
   ai_explanation?: string;
-  status: 'open' | 'resolved' | 'false_positive';
+  status: (typeof AUDIT_ISSUE_STATUSES)[number];
   resolved_by?: string;
   resolved_at?: string;
   created_at: string;

@@ -48,6 +48,7 @@ USER_ID = "user-001"
 OTHER_USER_ID = "user-002"
 PROJECT_ID = "proj-001"
 TASK_ID = "task-001"
+ISSUES_URL = f"/api/v1/tasks/{TASK_ID}/issues"
 
 
 def _make_user(user_id=USER_ID, is_active=True, is_superuser=False):
@@ -358,7 +359,69 @@ class TestCancelTask:
 # read_task_issues
 # ===================================================================
 
+@pytest.fixture
+async def issues_client(monkeypatch):
+    from app.main import app
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all, tables=[
+                User.__table__, Project.__table__, AuditTask.__table__, AuditIssue.__table__,
+            ])
+        async with async_sessionmaker(engine, expire_on_commit=False)() as db:
+            owner = User(id=USER_ID, email="owner@example.org", hashed_password="unused")
+            other = User(id=OTHER_USER_ID, email="other@example.org", hashed_password="unused")
+            db.add_all([
+                owner, other, Project(id=PROJECT_ID, name="Project", owner_id=owner.id),
+                AuditTask(id=TASK_ID, project_id=PROJECT_ID, created_by=owner.id, task_type="repository"),
+                AuditTask(id="other-task", project_id=PROJECT_ID, created_by=other.id, task_type="repository"),
+                AuditIssue(id="target", task_id=TASK_ID, severity="high", issue_type="security", status="suspicious",
+                           title="Bounds check", description="Threshold 75%", file_path=r"src\rate_limit.py",
+                           message="Legacy diagnostic", created_at=datetime(2026, 1, 2)),
+                AuditIssue(id="older", task_id=TASK_ID, severity="high", issue_type="bug", status="open",
+                           file_path="src/rateXlimit.py", created_at=datetime(2026, 1, 1)),
+                AuditIssue(id="low", task_id=TASK_ID, severity="low", issue_type="security", status="confirmed",
+                           title="Other bounds check", file_path="src/low.py"),
+                AuditIssue(id="foreign", task_id="other-task", severity="high", issue_type="security",
+                           status="suspicious", title="Bounds check", file_path="src/foreign.py"),
+            ])
+            await db.commit()
+            monkeypatch.setitem(app.dependency_overrides, get_db, lambda: db)
+            monkeypatch.setitem(app.dependency_overrides, deps.get_current_user, lambda: owner)
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                yield client
+    finally:
+        await engine.dispose()
+
+
 class TestReadTaskIssues:
+
+    async def test_http_filters_and_original_order(self, issues_client):
+        for params, expected in [
+            ({}, ["low", "target", "older"]),
+            ({"severity": "high"}, ["target", "older"]),
+            ({"issue_type": "security"}, ["low", "target"]),
+            ({"status": "suspicious"}, ["target"]),
+            ({"search": "  bOuNds  "}, ["low", "target"]),
+            ({"severity": "high", "issue_type": "security", "status": "suspicious", "search": "bounds"}, ["target"]),
+            ({"severity": "low", "issue_type": "security", "status": "suspicious"}, []),
+        ]:
+            response = await issues_client.get(ISSUES_URL, params=params)
+            assert response.status_code == 200
+            assert [issue["id"] for issue in response.json()] == expected, params
+
+    async def test_http_search_matches_literal_text_across_fields(self, issues_client):
+        for term in ("THRESHOLD", "RATE_LIMIT.PY", "legacy DIAGnostic", "%", "_", "\\"):
+            response = await issues_client.get(ISSUES_URL, params={"search": term})
+            assert response.status_code == 200
+            assert [issue["id"] for issue in response.json()] == ["target"], term
+
+    async def test_filters_and_triage_respect_task_ownership(self, issues_client):
+        other_url = "/api/v1/tasks/other-task/issues"
+        assert (await issues_client.get(other_url, params={"search": "bounds"})).status_code == 403
+        for url in (f"{other_url}/foreign", f"{ISSUES_URL}/foreign"):
+            assert (await issues_client.patch(url, json={"status": "confirmed"})).status_code == 404
 
     @pytest.mark.asyncio
     async def test_read_issues_success(self):
@@ -417,6 +480,19 @@ class TestReadTaskIssues:
 # ===================================================================
 
 class TestUpdateIssue:
+
+    async def test_http_triage_statuses(self, issues_client):
+        url = f"{ISSUES_URL}/older"
+        for status in ("confirmed", "suspicious", "false_positive", "resolved", "open"):
+            response = await issues_client.patch(url, json={"status": status})
+            assert response.status_code == 200
+            assert response.json()["status"] == status
+            matching = await issues_client.get(ISSUES_URL, params={"status": status, "issue_type": "bug"})
+            assert [issue["id"] for issue in matching.json()] == ["older"]
+
+        assert (await issues_client.patch(url, json={"status": "unknown"})).status_code == 422
+        matching = await issues_client.get(ISSUES_URL, params={"status": "open"})
+        assert [issue["id"] for issue in matching.json()] == ["older"]
 
     @pytest.mark.asyncio
     async def test_resolve_issue_success(self):
