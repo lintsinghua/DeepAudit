@@ -21,7 +21,7 @@ beforeEach(async () => {
 afterEach(() => vi.restoreAllMocks());
 
 function openDialog(projects: Project[]) {
-  vi.spyOn(api, "getProjects").mockResolvedValue(projects);
+  vi.spyOn(api, "getAllProjects").mockResolvedValue(projects);
   render(<MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
     <CreateTaskDialog open onOpenChange={vi.fn()} onTaskCreated={vi.fn()} />
   </MemoryRouter>);

@@ -1,6 +1,7 @@
 export default {
   "adjustYourSearch": "调整搜索参数",
   "agentAuditTasks": "Agent 审计任务",
+  "allSources": "全部来源",
   "audit": "审计",
   "auditDataIsRetained": "审计数据保留",
   "auditSummary": "已完成逐文件扫描：{{audits}} 次 / Agent 审计：{{agents}} 次",
@@ -50,7 +51,9 @@ export default {
   "loadingZipDetails": "正在加载ZIP文件信息...",
   "manageZipFile": "ZIP文件管理",
   "matching": "，匹配",
+  "matchingProjects": "匹配的项目数",
   "maximum500MbFormatZip": "最大: 500MB // 格式: .ZIP",
+  "moveProjectToRecycleBin": "将“{{name}}”移到回收站",
   "namedProjectCreated": "项目 \"{{name}}\" 已创建",
   "newFile": "新文件:",
   "newProject": "新建项目",
@@ -62,6 +65,7 @@ export default {
   "noZipFileYet": "暂无ZIP文件",
   "other": "其他",
   "owner": "所有者",
+  "pageIndicator": "第 {{page}} 页，共 {{totalPages}} 页",
   "projectCreated": "项目创建成功",
   "projectCreationError": "创建项目失败: {{errorMessage}}",
   "projectDeletionError": "删除项目失败: {{errorMessage}}",
@@ -73,11 +77,13 @@ export default {
   "projectNamePrompt": "请输入项目名称",
   "projectNotFound": "项目未找到",
   "projectSettings": "项目设置",
+  "projectSource": "项目来源",
   "projectUpdated": "项目 \"{{name}}\" 已更新",
   "recentActivity": "最近活动",
   "recoverable": "可恢复",
   "recycleProjectPrompt": "您确定要将项目“{{name}}”移到回收站吗？",
   "removeDependencyDirectoriesSuchAsNodeModules": "移除 node_modules 等依赖目录",
+  "repositoriesOnPage": "本页仓库项目",
   "repositoryDetails": "仓库信息",
   "repositoryUrl": "仓库地址",
   "restoreThisProjectFromTheRecycleBin": "您可以在回收站中恢复此项目",
@@ -126,5 +132,6 @@ export default {
   "zipSavedTheProjectIsReadyToAudit": "ZIP文件已保存，您可以启动代码审计",
   "zipUpdated": "ZIP文件已更新: {{original_filename}}",
   "zipUploadFailed": "ZIP文件上传失败: {{message}}",
-  "zipUploadRequired": "需要上传ZIP文件"
+  "zipUploadRequired": "需要上传ZIP文件",
+  "zipUploadsOnPage": "本页 ZIP 项目"
 };

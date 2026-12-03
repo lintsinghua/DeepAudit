@@ -114,7 +114,7 @@ export function useProjects() {
   const loadProjects = useCallback(async () => {
     try {
       setLoading(true);
-      const data = await api.getProjects();
+      const data = await (api.getAllProjects?.() ?? api.getProjects());
       setProjects(data.filter((p) => p.is_active));
     } catch (error) {
       console.error("Failed to load projects:", error);

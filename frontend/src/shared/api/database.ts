@@ -11,12 +11,38 @@ import type {
   CreateAuditTaskForm
 } from "../types/index";
 
+interface ProjectFilters {
+  search?: string;
+  source_type?: string;
+}
+
+interface ProjectListParams extends ProjectFilters {
+  skip?: number;
+  limit?: number;
+}
+
 export const api = {
   // ==================== Project 相关方法 ====================
 
-  async getProjects(): Promise<Project[]> {
-    const res = await apiClient.get('/projects/');
-    return res.data;
+  async getProjects(params?: ProjectListParams): Promise<Project[]> {
+    return (await api.getProjectsPage(params)).items;
+  },
+
+  async getProjectsPage(params?: ProjectListParams): Promise<{ items: Project[]; total: number }> {
+    const { data, headers } = params
+      ? await apiClient.get<Project[]>('/projects/', { params })
+      : await apiClient.get<Project[]>('/projects/');
+    const total = Number(headers?.['x-total-count'] ?? headers?.['X-Total-Count'] ?? data.length);
+    return { items: data, total: Number.isSafeInteger(total) && total >= 0 ? total : data.length };
+  },
+
+  async getAllProjects(params?: ProjectFilters): Promise<Project[]> {
+    const projects: Project[] = [];
+    while (true) {
+      const { items, total } = await api.getProjectsPage({ ...params, skip: projects.length, limit: 500 });
+      projects.push(...items);
+      if (items.length === 0 || projects.length >= total) return projects;
+    }
   },
 
   async getProjectById(id: string): Promise<Project | null> {

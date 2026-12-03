@@ -1,6 +1,7 @@
 export default {
   "adjustYourSearch": "Adjust your search",
   "agentAuditTasks": "Agent audit tasks",
+  "allSources": "All sources",
   "audit": "Audit",
   "auditDataIsRetained": "Audit data is retained",
   "auditSummary": "Completed audits: {{audits}} file-by-file scans and {{agents}} Agent audits",
@@ -50,7 +51,9 @@ export default {
   "loadingZipDetails": "Loading ZIP details…",
   "manageZipFile": "Manage ZIP file",
   "matching": ", matching",
+  "matchingProjects": "Matching projects",
   "maximum500MbFormatZip": "Maximum: 500 MB // Format: .ZIP",
+  "moveProjectToRecycleBin": "Move “{{name}}” to the recycle bin",
   "namedProjectCreated": "Project “{{name}}” created",
   "newFile": "New file:",
   "newProject": "New project",
@@ -62,6 +65,7 @@ export default {
   "noZipFileYet": "No ZIP file yet",
   "other": "Other",
   "owner": "Owner",
+  "pageIndicator": "Page {{page}} of {{totalPages}}",
   "projectCreated": "Project created",
   "projectCreationError": "Could not create project: {{errorMessage}}",
   "projectDeletionError": "Could not delete project: {{errorMessage}}",
@@ -73,11 +77,13 @@ export default {
   "projectNamePrompt": "Enter a project name",
   "projectNotFound": "Project not found",
   "projectSettings": "Project settings",
+  "projectSource": "Project source",
   "projectUpdated": "Project “{{name}}” updated",
   "recentActivity": "Recent activity",
   "recoverable": "Recoverable",
   "recycleProjectPrompt": "Move project “{{name}}” to the recycle bin?",
   "removeDependencyDirectoriesSuchAsNodeModules": "Remove dependency directories such as node_modules",
+  "repositoriesOnPage": "Repositories on this page",
   "repositoryDetails": "Repository details",
   "repositoryUrl": "Repository URL",
   "restoreThisProjectFromTheRecycleBin": "Restore this project from the recycle bin.",
@@ -126,5 +132,6 @@ export default {
   "zipSavedTheProjectIsReadyToAudit": "ZIP saved. The project is ready to audit.",
   "zipUpdated": "ZIP updated: {{original_filename}}",
   "zipUploadFailed": "ZIP upload failed: {{message}}",
-  "zipUploadRequired": "ZIP upload required"
+  "zipUploadRequired": "ZIP upload required",
+  "zipUploadsOnPage": "ZIP uploads on this page"
 };

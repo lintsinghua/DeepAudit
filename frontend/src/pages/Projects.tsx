@@ -6,6 +6,7 @@
 import { uiLocale } from "@/i18n";
 import { useTranslation } from "react-i18next";
 import { sanitizeLogData } from "@/shared/utils/logRedaction";
+import { useDebounce } from "@/shared/hooks/useDebounce";
 import { useState, useEffect, useRef } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -21,6 +22,8 @@ import { Progress } from "@/components/ui/progress";
 import {
   Plus,
   Search,
+  ChevronLeft,
+  ChevronRight,
   GitBranch,
   Calendar,
   Users,
@@ -50,11 +53,22 @@ import CreateTaskDialog from "@/components/audit/CreateTaskDialog";
 import TerminalProgressDialog from "@/components/audit/TerminalProgressDialog";
 import { SUPPORTED_LANGUAGES, REPOSITORY_PLATFORMS } from "@/shared/constants";
 
+const PAGE_SIZE = 24;
+
 export default function Projects() {
   const { t: translate } = useTranslation();
   const [projects, setProjects] = useState<Project[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [listStatus, setListStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [listVersion, setListVersion] = useState(0);
   const [searchTerm, setSearchTerm] = useState("");
+  const [sourceType, setSourceType] = useState("all");
+  const trimmedSearch = searchTerm.trim();
+  const search = useDebounce(trimmedSearch, 275);
+  const hasFilters = Boolean(search || sourceType !== "all");
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const ready = listStatus === "ready";
   const [showCreateDialog, setShowCreateDialog] = useState(false);
   const [createTab, setCreateTab] = useState<"repository" | "upload">("repository");
   const [showCreateTaskDialog, setShowCreateTaskDialog] = useState(false);
@@ -118,21 +132,34 @@ export default function Projects() {
   const supportedLanguages = SUPPORTED_LANGUAGES.map(formatLanguageName);
 
   useEffect(() => {
-    loadProjects();
-  }, []);
+    setListStatus("loading");
+    if (search !== trimmedSearch) return;
 
-  const loadProjects = async () => {
-    try {
-      setLoading(true);
-      const data = await api.getProjects();
-      setProjects(data);
-    } catch (error) {
+    let ignore = false;
+    api.getProjectsPage({
+      skip: (page - 1) * PAGE_SIZE,
+      limit: PAGE_SIZE,
+      search: search || undefined,
+      source_type: sourceType === "all" ? undefined : sourceType,
+    }).then(({ items, total }) => {
+      if (ignore) return;
+      const lastPage = Math.max(1, Math.ceil(total / PAGE_SIZE));
+      if (page > lastPage) {
+        setPage(lastPage);
+        return;
+      }
+      setProjects(items);
+      setTotal(total);
+      setListStatus("ready");
+    }).catch(error => {
+      if (ignore) return;
       console.error('Failed to load projects:', sanitizeLogData(error));
-      toast.error(translate("common:couldNotLoadProjects"));
-    } finally {
-      setLoading(false);
-    }
-  };
+      setListStatus("error");
+    });
+    return () => { ignore = true; };
+  }, [page, trimmedSearch, search, sourceType, listVersion]);
+
+  const refreshProjects = () => setListVersion(version => version + 1);
 
   const handleFastScanStarted = (taskId: string) => {
     setCurrentTaskId(taskId);
@@ -166,7 +193,8 @@ export default function Projects() {
       toast.success(translate("projects:projectCreated"));
       setShowCreateDialog(false);
       resetCreateForm();
-      loadProjects();
+      setPage(1);
+      refreshProjects();
     } catch (error) {
       import('@/shared/utils/errorHandler').then(({ handleError }) => {
         handleError(error, translate("projects:couldNotCreateProject"));
@@ -257,7 +285,8 @@ export default function Projects() {
 
       setShowCreateDialog(false);
       resetCreateForm();
-      loadProjects();
+      setPage(1);
+      refreshProjects();
 
       toast.success(translate("projects:namedProjectCreated", { name: project.name }), {
         description: translate("projects:zipSavedTheProjectIsReadyToAudit"),
@@ -275,11 +304,6 @@ export default function Projects() {
       setUploadProgress(0);
     }
   };
-
-  const filteredProjects = projects.filter(project =>
-    project.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    project.description?.toLowerCase().includes(searchTerm.toLowerCase())
-  );
 
   const getRepositoryIcon = (type?: string) => {
     switch (type) {
@@ -353,7 +377,7 @@ export default function Projects() {
       setProjectToEdit(null);
       setEditZipFile(null);
       setEditZipInfo(null);
-      loadProjects();
+      refreshProjects();
     } catch (error) {
       console.error('Failed to update project:', sanitizeLogData(error));
       toast.error(translate("projects:couldNotUpdateProject"));
@@ -393,7 +417,7 @@ export default function Projects() {
       });
       setShowDeleteDialog(false);
       setProjectToDelete(null);
-      loadProjects();
+      refreshProjects();
     } catch (error) {
       import('@/shared/utils/errorHandler').then(({ handleError }) => {
         handleError(error, translate("projects:couldNotDeleteProject"));
@@ -409,17 +433,6 @@ export default function Projects() {
       duration: 5000
     });
   };
-
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center min-h-[60vh]">
-        <div className="text-center space-y-4">
-          <div className="loading-spinner mx-auto" />
-          <p className="text-muted-foreground font-mono text-sm uppercase tracking-wider">{translate("projects:loadingProjectData")}</p>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="space-y-6 p-6 bg-background min-h-screen font-mono relative">
@@ -752,69 +765,84 @@ export default function Projects() {
       </Dialog>
 
       {/* Stats Section */}
-      {projects.length > 0 && (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 relative z-10">
-          <div className="cyber-card p-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="stat-label">{translate("projects:totalProjects")}</p>
-                <p className="stat-value">{projects.length}</p>
-              </div>
-              <div className="stat-icon text-primary">
-                <Code className="w-6 h-6" />
-              </div>
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 relative z-10">
+        <div className="cyber-card p-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="stat-label">{translate(hasFilters ? "projects:matchingProjects" : "projects:totalProjects")}</p>
+              <p className="stat-value">{ready ? total : "—"}</p>
             </div>
-          </div>
-
-          <div className="cyber-card p-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="stat-label">{translate("common:activeProjects")}</p>
-                <p className="stat-value">{projects.filter(p => p.is_active).length}</p>
-              </div>
-              <div className="stat-icon text-emerald-700 dark:text-emerald-400">
-                <Activity className="w-6 h-6" />
-              </div>
-            </div>
-          </div>
-
-          <div className="cyber-card p-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="stat-label">{translate("common:remoteRepository")}</p>
-                <p className="stat-value">{projects.filter(p => isRepositoryProject(p)).length}</p>
-              </div>
-              <div className="stat-icon text-sky-700 dark:text-sky-400">
-                <GitBranch className="w-6 h-6" />
-              </div>
-            </div>
-          </div>
-
-          <div className="cyber-card p-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="stat-label">{translate("common:zipUpload")}</p>
-                <p className="stat-value">{projects.filter(p => isZipProject(p)).length}</p>
-              </div>
-              <div className="stat-icon text-amber-700 dark:text-amber-400">
-                <Upload className="w-6 h-6" />
-              </div>
+            <div className="stat-icon text-primary">
+              <Code className="w-6 h-6" />
             </div>
           </div>
         </div>
-      )}
+
+        <div className="cyber-card p-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="stat-label">{translate("common:activeProjects")}</p>
+              <p className="stat-value">{ready ? total : "—"}</p>
+            </div>
+            <div className="stat-icon text-emerald-700 dark:text-emerald-400">
+              <Activity className="w-6 h-6" />
+            </div>
+          </div>
+        </div>
+
+        <div className="cyber-card p-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="stat-label">{translate("projects:repositoriesOnPage")}</p>
+              <p className="stat-value">{ready ? projects.filter(isRepositoryProject).length : "—"}</p>
+            </div>
+            <div className="stat-icon text-sky-700 dark:text-sky-400">
+              <GitBranch className="w-6 h-6" />
+            </div>
+          </div>
+        </div>
+
+        <div className="cyber-card p-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="stat-label">{translate("projects:zipUploadsOnPage")}</p>
+              <p className="stat-value">{ready ? projects.filter(isZipProject).length : "—"}</p>
+            </div>
+            <div className="stat-icon text-amber-700 dark:text-amber-400">
+              <Upload className="w-6 h-6" />
+            </div>
+          </div>
+        </div>
+      </div>
 
       {/* Search and Filter */}
-      <div className="cyber-card p-4 flex items-center gap-4 relative z-10">
+      <div className="cyber-card p-4 flex flex-col gap-3 sm:flex-row sm:items-center relative z-10">
         <div className="flex-1 relative">
           <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground w-4 h-4 z-10" />
           <Input
+            aria-label={translate("common:searchProjects")}
             placeholder={translate("common:searchProjects")}
             value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
+            onChange={(e) => {
+              setSearchTerm(e.target.value);
+              setPage(1);
+            }}
             className="cyber-input !pl-10"
           />
         </div>
+        <Select value={sourceType} onValueChange={value => {
+          setSourceType(value);
+          setPage(1);
+        }}>
+          <SelectTrigger aria-label={translate("projects:projectSource")} className="cyber-input sm:w-48">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent className="cyber-dialog border-border">
+            <SelectItem value="all">{translate("projects:allSources")}</SelectItem>
+            <SelectItem value="repository">{translate("common:remoteRepository")}</SelectItem>
+            <SelectItem value="zip">{translate("common:zipUpload")}</SelectItem>
+          </SelectContent>
+        </Select>
         <Button className="cyber-btn-primary h-10" onClick={() => handleCreateDialogOpenChange(true)}>
           <Plus className="w-4 h-4 mr-2" />
           {translate("projects:newProject")}
@@ -822,9 +850,19 @@ export default function Projects() {
       </div>
 
       {/* Project List */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 relative z-10">
-        {filteredProjects.length > 0 ? (
-          filteredProjects.map((project) => (
+      <div aria-busy={listStatus === "loading"} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 relative z-10">
+        {listStatus === "loading" ? (
+          <div role="status" className="col-span-full py-16 text-center space-y-4">
+            <div className="loading-spinner mx-auto" />
+            <p className="text-muted-foreground text-sm">{translate("projects:loadingProjectData")}</p>
+          </div>
+        ) : listStatus === "error" ? (
+          <div className="col-span-full cyber-card p-8 text-center space-y-4">
+            <p role="alert">{translate("common:couldNotLoadProjects")}</p>
+            <Button variant="outline" className="cyber-btn-outline" onClick={refreshProjects}>{translate("common:retry")}</Button>
+          </div>
+        ) : projects.length > 0 ? (
+          projects.map((project) => (
             <div key={project.id} className="cyber-card flex flex-col h-full group">
               {/* Card Header */}
               <div className="p-4 border-b border-border bg-muted/50 flex justify-between items-start">
@@ -912,7 +950,7 @@ export default function Projects() {
                   <Button size="sm" variant="outline" className="cyber-btn-ghost h-8 px-0" onClick={() => handleEditClick(project)}>
                     <Edit className="w-3 h-3" />
                   </Button>
-                  <Button size="sm" variant="outline" className="cyber-btn-ghost h-8 px-0 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-500/30" onClick={() => handleDeleteClick(project)}>
+                  <Button size="sm" variant="outline" aria-label={translate("projects:moveProjectToRecycleBin", { name: project.name })} className="cyber-btn-ghost h-8 px-0 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-500/30" onClick={() => handleDeleteClick(project)}>
                     <Trash2 className="w-3 h-3" />
                   </Button>
                 </div>
@@ -924,12 +962,12 @@ export default function Projects() {
             <div className="cyber-card p-16 text-center border-dashed">
               <Code className="w-16 h-16 text-muted-foreground mx-auto mb-4" />
               <h3 className="text-xl font-bold text-foreground mb-2">
-                {searchTerm ? translate("projects:noMatches") : translate("projects:noProjectsYet")}
+                {hasFilters ? translate("projects:noMatches") : translate("projects:noProjectsYet")}
               </h3>
               <p className="text-muted-foreground font-mono mb-6">
-                {searchTerm ? translate("projects:adjustYourSearch") : translate("projects:initializeYourFirstProjectToGetStarted")}
+                {hasFilters ? translate("audit:tryChangingYourSearchOrFilters") : translate("projects:initializeYourFirstProjectToGetStarted")}
               </p>
-              {!searchTerm && (
+              {!hasFilters && (
                 <Button onClick={() => handleCreateDialogOpenChange(true)} className="cyber-btn-primary">
                   <Plus className="w-4 h-4 mr-2" />
                   {translate("projects:initializeProject")}
@@ -939,6 +977,20 @@ export default function Projects() {
           </div>
         )}
       </div>
+
+      {totalPages > 1 && (
+        <nav aria-label={translate("common:uiPagination")} className="relative z-10 flex flex-wrap items-center justify-center gap-3">
+          <Button variant="outline" size="sm" className="cyber-btn-outline" disabled={!ready || page === 1} onClick={() => setPage(page - 1)}>
+            <ChevronLeft /> {translate("common:uiPrevious")}
+          </Button>
+          <span aria-live="polite" className="text-sm tabular-nums text-muted-foreground">
+            {translate("projects:pageIndicator", { page, totalPages })}
+          </span>
+          <Button variant="outline" size="sm" className="cyber-btn-outline" disabled={!ready || page === totalPages} onClick={() => setPage(page + 1)}>
+            {translate("common:uiNext")} <ChevronRight />
+          </Button>
+        </nav>
+      )}
 
       {/* Create Task Dialog */}
       <CreateTaskDialog

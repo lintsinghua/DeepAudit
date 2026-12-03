@@ -12,12 +12,19 @@ Covers:
 """
 
 import json
+import httpx
 import pytest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.api import deps
+from app.db.base import Base
+from app.db.session import get_db
+from app.models.project import Project
+from app.models.user import User
 from app.api.v1.endpoints.projects import (
     create_project,
     read_projects,
@@ -37,6 +44,7 @@ from app.api.v1.endpoints.projects import (
 
 USER_ID = "user-001"
 OTHER_USER_ID = "user-002"
+PROJECTS_URL = "/api/v1/projects/"
 
 
 def _make_user(user_id=USER_ID, is_superuser=False):
@@ -160,7 +168,80 @@ class TestCreateProject:
 # read_projects
 # ===================================================================
 
+@pytest.fixture
+async def projects_client(monkeypatch):
+    from app.main import app
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all, tables=[User.__table__, Project.__table__])
+        async with async_sessionmaker(engine, expire_on_commit=False)() as db:
+            owner = User(id=USER_ID, email="owner@example.org", hashed_password="unused")
+            other = User(id=OTHER_USER_ID, email="other@example.org", hashed_password="unused")
+            newest = datetime(2026, 1, 1, tzinfo=timezone.utc)
+            projects = [
+                Project(
+                    name=f"Project {i:03}", owner_id=owner.id,
+                    source_type="repository" if i % 2 else "zip",
+                    created_at=newest - timedelta(minutes=i),
+                )
+                for i in range(1, 107)
+            ]
+            target = projects[104]
+            target.description = r"75% of Team_A\Notes"
+            target.repository_url = "https://example.org/LegacyMirror"
+            db.add_all([owner, other, *projects,
+                        Project(name=target.name, owner_id=owner.id, is_active=False),
+                        Project(name=target.name, owner_id=other.id)])
+            await db.commit()
+            monkeypatch.setitem(app.dependency_overrides, get_db, lambda: db)
+            monkeypatch.setitem(app.dependency_overrides, deps.get_current_user, lambda: owner)
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                yield client
+    finally:
+        await engine.dispose()
+
+
 class TestReadProjects:
+
+    async def test_http_pages_past_100_and_cors_count(self, projects_client):
+        first = await projects_client.get(PROJECTS_URL, headers={"Origin": "http://frontend.test"})
+        assert first.status_code == 200
+        assert first.headers["X-Total-Count"] == "106"
+        assert "x-total-count" in first.headers["Access-Control-Expose-Headers"].lower()
+        assert [p["name"] for p in first.json()] == [f"Project {i:03}" for i in range(1, 101)]
+
+        page = await projects_client.get(PROJECTS_URL, params={"skip": 100, "limit": 5})
+        assert page.headers["X-Total-Count"] == "106"
+        assert [p["name"] for p in page.json()] == [f"Project {i}" for i in range(101, 106)]
+
+        empty = await projects_client.get(PROJECTS_URL, params={"skip": 106})
+        assert empty.headers["X-Total-Count"] == "106"
+        assert empty.json() == []
+        for params in ({"skip": -1}, {"limit": 0}, {"limit": 501}):
+            assert (await projects_client.get(PROJECTS_URL, params=params)).status_code == 422
+
+    async def test_http_literal_search_across_project_fields(self, projects_client):
+        for search in ("  pROJECT 105 ", "TEAM", "legacymirror", "%", "_", "\\"):
+            result = await projects_client.get(PROJECTS_URL, params={"search": search})
+            assert result.headers["X-Total-Count"] == "1", search
+            assert [p["name"] for p in result.json()] == ["Project 105"], search
+
+        deleted = await projects_client.get(PROJECTS_URL, params={"search": "Project 105", "include_deleted": True})
+        assert deleted.headers["X-Total-Count"] == "2"
+        assert {p["is_active"] for p in deleted.json()} == {False, True}
+        assert all(p["owner_id"] == USER_ID for p in deleted.json())
+
+    async def test_http_source_filters_share_the_search_and_count(self, projects_client):
+        for source in ("repository", "zip"):
+            result = await projects_client.get(PROJECTS_URL, params={"source_type": source, "search": "  ", "limit": 2})
+            assert result.headers["X-Total-Count"] == "53"
+            assert [p["source_type"] for p in result.json()] == [source, source]
+
+        result = await projects_client.get(PROJECTS_URL, params={"source_type": "zip", "search": "Project 105"})
+        assert result.headers["X-Total-Count"] == "0"
+        assert result.json() == []
 
     @pytest.mark.asyncio
     async def test_list_projects_returns_active_only(self):

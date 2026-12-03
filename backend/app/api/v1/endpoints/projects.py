@@ -1,6 +1,7 @@
-from typing import Any, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, UploadFile, File
+from typing import Annotated, Any, List, Optional
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, UploadFile, File, Query, Response
 from fastapi.responses import FileResponse
+from sqlalchemy import func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
@@ -127,20 +128,40 @@ async def create_project(
 @router.get("/", response_model=List[ProjectResponse])
 async def read_projects(
     db: AsyncSession = Depends(get_db),
-    skip: int = 0,
-    limit: int = 100,
+    skip: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
     include_deleted: bool = False,
     current_user: User = Depends(deps.get_current_user),
+    search: Annotated[Optional[str], Query()] = None,
+    source_type: Annotated[Optional[str], Query()] = None,
+    response: Response = None,
 ) -> Any:
     """
     Retrieve projects for current user.
     """
-    query = select(Project).options(selectinload(Project.owner))
-    # 只返回当前用户的项目
-    query = query.where(Project.owner_id == current_user.id)
+    filters = [Project.owner_id == current_user.id]
     if not include_deleted:
-        query = query.where(Project.is_active == True)
-    query = query.order_by(Project.created_at.desc()).offset(skip).limit(limit)
+        filters.append(Project.is_active.is_(True))
+    if source_type in ("repository", "zip"):
+        filters.append(Project.source_type == source_type)
+    term = (search or "").strip()
+    if term:
+        escaped = term.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_")
+        pattern = f"%{escaped}%"
+        filters.append(or_(
+            Project.name.ilike(pattern, escape="\\"),
+            Project.description.ilike(pattern, escape="\\"),
+            Project.repository_url.ilike(pattern, escape="\\"),
+        ))
+
+    if response is not None:
+        total = await db.scalar(select(func.count(Project.id)).where(*filters))
+        response.headers["X-Total-Count"] = str(total)
+
+    query = (
+        select(Project).options(selectinload(Project.owner)).where(*filters)
+        .order_by(Project.created_at.desc(), Project.id.desc()).offset(skip).limit(limit)
+    )
     result = await db.execute(query)
     return result.scalars().all()
 
