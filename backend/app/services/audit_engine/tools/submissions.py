@@ -68,6 +68,11 @@ class VerificationRecord(ToolArgs):
     remediation_guide: str | None = None
     fix_diff: str | None = None
 
+    @field_validator("reproduction_steps", mode="before")
+    @classmethod
+    def _none_steps_to_empty(cls, value: Any) -> Any:
+        return [] if value is None else value
+
 
 class ArchitectSubmission(ToolArgs):
     artifact_type: Literal["architecture_plan"]
@@ -137,7 +142,9 @@ def _submitted(kind: str, data: dict, *, terminal: bool = False) -> ToolExecutio
 
 def authored_custom_signal_ids(snapshot: dict, agent_id: str) -> set[str]:
     return {
-        sid for note in snapshot.get("custom_rules", ()) if note.get("author_agent_id") == agent_id
+        sid
+        for note in snapshot.get("custom_rules", ())
+        if note.get("author_agent_id") == agent_id
         for sid in (note.get("payload") or {}).get("signal_ids", ())
     }
 
@@ -193,8 +200,15 @@ class SubmitArtifactTool(AuditTool[Submission]):
                 if payload.calibrated_severity is not None:
                     finding.severity = payload.calibrated_severity.lower()
                 elif payload.verdict == "downgraded":
-                    step_down = {"critical": "high", "high": "medium", "medium": "low", "low": "info"}
-                    finding.severity = step_down.get((finding.severity or "medium").lower(), finding.severity)
+                    step_down = {
+                        "critical": "high",
+                        "high": "medium",
+                        "medium": "low",
+                        "low": "info",
+                    }
+                    finding.severity = step_down.get(
+                        (finding.severity or "medium").lower(), finding.severity
+                    )
                 if payload.attack_preconditions is not None:
                     finding.attack_preconditions = payload.attack_preconditions
             else:
@@ -208,13 +222,20 @@ class SubmitArtifactTool(AuditTool[Submission]):
                     update=payload.model_dump(exclude={"finding_id"}, exclude_unset=True)
                 )
             await self.board.add_finding(finding)
-            if (isinstance(payload, CriticReview) and payload.verdict == "rejected_fp"
-                    and payload.duplicate_of_finding_id and payload.calibrated_severity):
+            if (
+                isinstance(payload, CriticReview)
+                and payload.verdict == "rejected_fp"
+                and payload.duplicate_of_finding_id
+                and payload.calibrated_severity
+            ):
                 retained = await self.board.get_finding(payload.duplicate_of_finding_id)
                 severity = payload.calibrated_severity.strip().lower()
-                if (retained and retained.critic_verdict != "rejected_fp"
-                        and retained.severity.lower() in _SEVERITY_RANK
-                        and _SEVERITY_RANK.get(severity, -1) > _SEVERITY_RANK[retained.severity.lower()]):
+                if (
+                    retained
+                    and retained.critic_verdict != "rejected_fp"
+                    and retained.severity.lower() in _SEVERITY_RANK
+                    and _SEVERITY_RANK.get(severity, -1) > _SEVERITY_RANK[retained.severity.lower()]
+                ):
                     retained.original_severity = retained.original_severity or retained.severity
                     retained.severity = severity
                     await self.board.add_finding(retained)
@@ -228,7 +249,9 @@ class SubmitArtifactTool(AuditTool[Submission]):
         finding = CandidateFinding(
             **payload.model_dump(include=_CANDIDATE_FIELDS), author_agent_id=self.ctx.agent_id
         )
-        passed, errors, repairs = await asyncio.to_thread(self.ctx.hard_gate.validate_aligned, finding)
+        passed, errors, repairs = await asyncio.to_thread(
+            self.ctx.hard_gate.validate_aligned, finding
+        )
         if not passed:
             return ToolExecutionResult.failure(
                 "hard_gate_failed",
