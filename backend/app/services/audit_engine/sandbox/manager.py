@@ -5,24 +5,32 @@ import math
 import os
 import signal
 import socket
+import ssl
+import struct
 import tarfile
 import tempfile
 import time
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterator
 from contextlib import closing, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol, Self, runtime_checkable
 
-import docker
 from docker.errors import NotFound
 from docker.models.containers import Container
 from docker.types import Mount
+from docker.utils import socket as docker_socket
 from docker.utils.socket import STDERR, frames_iter
+
+import docker
 
 from . import _exec_supervisor, _work_files
 from ._workspace import project_archive
 from .models import ExecResult, SandboxSpec
+
+_SUPERVISOR_SCRIPT = Path(_exec_supervisor.__file__).read_text(encoding="utf-8")
+_WORK_FILES_SCRIPT = Path(_work_files.__file__).read_text(encoding="utf-8")
+_CONNECT_TIMEOUT_FLOOR = 5.0
 
 
 @runtime_checkable
@@ -88,6 +96,70 @@ def _exit_code(container: Container, exec_id: str) -> int:
         time.sleep(0.01)
         state = container.client.api.exec_inspect(exec_id)
     return state["ExitCode"]
+
+
+def _drain_buffered_stream(stream) -> bytes:
+    """Recover bytes http.client buffered past the HTTP 101 Upgrade headers."""
+    response = getattr(stream, "_response", None)
+    fp = getattr(getattr(getattr(response, "raw", None), "_fp", None), "fp", None)
+    if not isinstance(fp, io.BufferedReader) or fp.closed:
+        return b""
+    raw = getattr(fp, "raw", None)
+    sock = getattr(stream, "_sock", stream)
+    if raw is not stream and getattr(raw, "_sock", None) is not sock:
+        return b""
+    if not hasattr(sock, "gettimeout") or not hasattr(sock, "setblocking"):
+        return b""
+    timeout = sock.gettimeout()
+    try:
+        sock.setblocking(False)
+        try:
+            return fp.read1() or b""
+        except (BlockingIOError, ssl.SSLWantReadError, OSError):
+            return b""
+    finally:
+        with suppress(OSError):
+            sock.settimeout(timeout)
+
+
+def _iter_exec_frames(stream, prefetched: bytes = b"") -> Iterator[tuple[int, bytes]]:
+    """Yield multiplexed Docker exec frames without losing pre-buffered bytes."""
+    if not prefetched:
+        yield from frames_iter(stream, tty=False)
+        return
+
+    pending = bytearray(prefetched)
+
+    def read_exact(count: int) -> bytes | None:
+        while len(pending) < count:
+            chunk = docker_socket.read(stream, count - len(pending))
+            if chunk is None:
+                continue
+            if not chunk:
+                return None
+            pending.extend(chunk)
+        data = bytes(pending[:count])
+        del pending[:count]
+        return data
+
+    while True:
+        header = read_exact(8)
+        if header is None:
+            return
+        channel, remaining = struct.unpack(">BxxxL", header)
+        while remaining > 0:
+            if pending:
+                take = min(remaining, len(pending))
+                chunk = bytes(pending[:take])
+                del pending[:take]
+            else:
+                chunk = docker_socket.read(stream, min(remaining, 65536))
+                if chunk is None:
+                    continue
+                if not chunk:
+                    return
+            remaining -= len(chunk)
+            yield channel, chunk
 
 
 class PersistentSandbox:
@@ -209,15 +281,23 @@ class PersistentSandbox:
         connected: Callable[[socket.socket], None],
         timeout: float,
     ) -> int:
-        script = Path(_exec_supervisor.__file__).read_text(encoding="utf-8")
-        command = ["/usr/local/bin/python", "-I", "-c", script, str(timeout + 2), *argv]
+        command = [
+            "/usr/local/bin/python",
+            "-I",
+            "-S",
+            "-c",
+            _SUPERVISOR_SCRIPT,
+            str(timeout + 2),
+            *argv,
+        ]
         api = container.client.api
         exec_id = api.exec_create(
             container.id, command, user="1000:1000", stdin=True, workdir=workdir, environment=env
         )["Id"]
         with closing(api.exec_start(exec_id, socket=True)) as stream:
+            prefetched = _drain_buffered_stream(stream)
             connected(getattr(stream, "_sock", stream))
-            for channel, chunk in frames_iter(stream, tty=False):
+            for channel, chunk in _iter_exec_frames(stream, prefetched):
                 output.append(output.stderr if channel == STDERR else output.stdout, chunk)
         return _exit_code(container, exec_id)
 
@@ -235,8 +315,12 @@ class PersistentSandbox:
         loop = asyncio.get_running_loop()
         connection = loop.create_future()
 
+        def set_connection(transport: socket.socket) -> None:
+            if not connection.done():
+                connection.set_result(transport)
+
         def connected(transport: socket.socket) -> None:
-            loop.call_soon_threadsafe(connection.set_result, transport)
+            loop.call_soon_threadsafe(set_connection, transport)
 
         job = asyncio.create_task(
             asyncio.to_thread(
@@ -250,10 +334,21 @@ class PersistentSandbox:
                 timeout,
             )
         )
+        connected_in_time = False
         try:
-            status = await asyncio.wait_for(asyncio.shield(job), timeout)
+            # Start the command deadline once Docker attaches the exec socket, while
+            # still bounding daemon stalls during exec_create/exec_start.
+            async with asyncio.timeout(max(timeout, _CONNECT_TIMEOUT_FLOOR)):
+                await asyncio.wait([connection, job], return_when=asyncio.FIRST_COMPLETED)
+            connected_in_time = True
+            if job.done():
+                status = await job
+            else:
+                status = await asyncio.wait_for(asyncio.shield(job), timeout)
         except (TimeoutError, asyncio.CancelledError) as exc:
             try:
+                if not connected_in_time and isinstance(exc, TimeoutError):
+                    raise exc
                 # Cancellation can arrive even before the SDK starts the exec.
                 async with asyncio.timeout(5):
                     await asyncio.wait([connection, job], return_when=asyncio.FIRST_COMPLETED)
@@ -274,12 +369,11 @@ class PersistentSandbox:
 
     @staticmethod
     def _work_io(container: Container, path: str, content: bytes | None) -> bytes:
-        script = Path(_work_files.__file__).read_text(encoding="utf-8")
         argv = [
             "/usr/local/bin/python",
             "-I",
             "-c",
-            script,
+            _WORK_FILES_SCRIPT,
             "read" if content is None else "write",
             path,
             str(len(content or b"")),
@@ -290,12 +384,13 @@ class PersistentSandbox:
         )["Id"]
         stdout, stderr = bytearray(), bytearray()
         with closing(api.exec_start(exec_id, socket=True)) as stream:
+            prefetched = _drain_buffered_stream(stream)
             if content is not None:
                 transport = getattr(stream, "_sock", stream)
                 with suppress(BrokenPipeError):
                     transport.sendall(content)
                     transport.shutdown(socket.SHUT_WR)
-            for channel, chunk in frames_iter(stream, tty=False):
+            for channel, chunk in _iter_exec_frames(stream, prefetched):
                 (stderr if channel == STDERR else stdout).extend(chunk)
         status = _exit_code(container, exec_id)
         if status == 3:
