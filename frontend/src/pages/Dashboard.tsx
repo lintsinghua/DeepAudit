@@ -18,7 +18,7 @@ import {
   BarChart3, Target, ArrowUpRight, Calendar,
   MessageSquare, Bot, Cpu, Terminal
 } from "lucide-react";
-import { api, dbMode, isDemoMode } from "@/shared/config/database";
+import { api } from "@/shared/config/database";
 import type { AuditTask, UnifiedTask } from "@/shared/types";
 import { Link } from "react-router-dom";
 import { getRuleSets } from "@/shared/api/rules";
@@ -159,21 +159,6 @@ export default function Dashboard() {
     <div className="space-y-6 p-6 bg-background min-h-screen font-mono relative">
       {/* Grid background */}
       <div className="absolute inset-0 cyber-grid-subtle pointer-events-none" />
-
-      {/* Demo Mode Warning */}
-      {isDemoMode && (
-        <div className="relative z-10 cyber-card p-4 border-amber-500/30 bg-amber-500/5">
-          <div className="flex items-start gap-3">
-            <AlertTriangle className="w-5 h-5 text-amber-700 dark:text-amber-400 mt-0.5" />
-            <div className="text-sm text-foreground/80">
-              {translate("dashboard:currentlyUsing")}<span className="text-amber-700 dark:text-amber-400 font-bold">{translate("common:demoMode")}</span>{translate("dashboard:showingDemoData")}
-              <Link to="/admin" className="ml-2 text-primary font-bold hover:underline">
-                {translate("dashboard:openSettings")}
-              </Link>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Stats Cards */}
       <div aria-busy={loadingStats} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 relative z-10">
@@ -511,13 +496,8 @@ export default function Dashboard() {
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-base text-muted-foreground">{translate("dashboard:databaseMode")}</span>
-                <Badge className={`
-                  ${dbMode === 'api' ? 'cyber-badge-primary' :
-                    dbMode === 'local' ? 'cyber-badge-info' :
-                    dbMode === 'supabase' ? 'cyber-badge-success' :
-                    'cyber-badge-muted'}
-                `}>
-                  {dbMode === 'api' ? translate("dashboard:backend") : dbMode === 'local' ? translate("dashboard:local") : dbMode === 'supabase' ? translate("dashboard:cloud") : translate("dashboard:demo")}
+                <Badge className="cyber-badge-primary">
+                  {translate("dashboard:backend")}
                 </Badge>
               </div>
               <div className="flex items-center justify-between">

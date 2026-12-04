@@ -177,4 +177,17 @@ describe("Logger", () => {
 		const entry = logger.getLogs()[0];
 		expect(entry.data).toEqual({ foo: "bar" });
 	});
+
+	it("LogCategory should expose only active categories and logPerformance should use SYSTEM", () => {
+		expect(Object.values(LogCategory)).toEqual([
+			LogCategory.USER_ACTION,
+			LogCategory.API_CALL,
+			LogCategory.SYSTEM,
+			LogCategory.CONSOLE_ERROR,
+		]);
+		logger.logPerformance("render", 42);
+		const entry = logger.getLogs()[0];
+		expect(entry.category).toBe(LogCategory.SYSTEM);
+		expect(entry.message).toBe("render: 42ms");
+	});
 });

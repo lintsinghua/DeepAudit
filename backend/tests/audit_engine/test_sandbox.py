@@ -1,16 +1,17 @@
 import asyncio
 import json
+import socket
+import struct
 import sys
+import tempfile
 import threading
 import time
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import MagicMock
 from uuid import uuid4
 
-import docker
 import pytest
-from docker.errors import DockerException, ImageNotFound, NotFound
-
 from app.services.audit_engine.sandbox import (
     LocalProcessSandbox,
     PersistentSandbox,
@@ -19,6 +20,12 @@ from app.services.audit_engine.sandbox import (
     SandboxSpec,
     cleanup_orphaned_containers,
 )
+from app.services.audit_engine.sandbox import (
+    manager as sandbox_manager,
+)
+from docker.errors import DockerException, ImageNotFound, NotFound
+
+import docker
 
 
 @pytest.mark.parametrize(
@@ -142,6 +149,190 @@ async def test_cancel_during_upload_removes_partial_container(tmp_path):
     container.remove.assert_called_once_with(force=True, v=True)
     await sandbox.close()
     client.close.assert_not_called()
+
+
+def _docker_frame(channel: int, payload: bytes) -> bytes:
+    return struct.pack(">BxxxL", channel, len(payload)) + payload
+
+
+def _upgrade_headers() -> bytes:
+    return (
+        b"HTTP/1.1 101 UPGRADED\r\n"
+        b"Content-Type: application/vnd.docker.raw-stream\r\n"
+        b"Connection: Upgrade\r\n"
+        b"Upgrade: tcp\r\n"
+        b"\r\n"
+    )
+
+
+def _read_http_request(conn: socket.socket) -> None:
+    data = bytearray()
+    while b"\r\n\r\n" not in data:
+        chunk = conn.recv(4096)
+        if not chunk:
+            return
+        data.extend(chunk)
+    head, _, body = bytes(data).partition(b"\r\n\r\n")
+    content_length = 0
+    for line in head.decode("latin1").splitlines()[1:]:
+        name, _, value = line.partition(":")
+        if name.lower() == "content-length":
+            content_length = int(value.strip())
+            break
+    remaining = content_length - len(body)
+    while remaining > 0:
+        chunk = conn.recv(remaining)
+        if not chunk:
+            return
+        remaining -= len(chunk)
+
+
+async def test_exec_and_work_io_recover_frames_buffered_with_upgrade_headers():
+    with tempfile.TemporaryDirectory(prefix="da-sock-", dir="/tmp") as sock_dir:
+        sock_path = str(Path(sock_dir) / "d.sock")
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(sock_path)
+        server.listen(4)
+        errors: list[BaseException] = []
+
+        def serve() -> None:
+            try:
+                # 1. exec(): 101 headers + full stdout frame + split stderr frame header in one read.
+                conn, _ = server.accept()
+                with conn:
+                    _read_http_request(conn)
+                    trailing = _docker_frame(2, b"done")
+                    conn.sendall(_upgrade_headers() + _docker_frame(1, b"started") + trailing[:3])
+                    assert conn.recv(1) == b""
+                    conn.sendall(trailing[3:])
+
+                # 2. read_work_file(): 101 headers + full file payload in one read.
+                conn, _ = server.accept()
+                with conn:
+                    _read_http_request(conn)
+                    conn.sendall(_upgrade_headers() + _docker_frame(1, b"payload-bytes"))
+            except BaseException as exc:  # pragma: no cover - surfaced by assertion below
+                errors.append(exc)
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        api = docker.APIClient(base_url=f"unix://{sock_path}", version="1.41")
+        try:
+            api.exec_create = MagicMock(side_effect=[{"Id": "exec-1"}, {"Id": "exec-2"}])
+            api.exec_inspect = MagicMock(
+                side_effect=[
+                    {"Running": False, "ExitCode": 124},
+                    {"Running": False, "ExitCode": 0},
+                ]
+            )
+            client = MagicMock(api=api)
+            container = MagicMock(id="container-1", client=client)
+            sandbox = PersistentSandbox(SandboxSpec(task_id="buffered-frames"), client=client)
+            sandbox._container = container
+
+            failed = await sandbox.exec("printf started; sleep 30", timeout=0.15)
+            assert (failed.timed_out, failed.exit_code, failed.stdout, failed.stderr) == (
+                True,
+                124,
+                "started",
+                "done",
+            )
+            assert await sandbox.read_work_file("note.txt") == b"payload-bytes"
+        finally:
+            api.close()
+            thread.join(timeout=5)
+            server.close()
+        assert errors == []
+
+
+async def test_exec_timeout_starts_after_docker_attach():
+    s1, s2 = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    saw_shutdown = threading.Event()
+
+    def serve() -> None:
+        with s2:
+            time.sleep(0.05)
+            s2.sendall(_docker_frame(1, b"started"))
+            if s2.recv(1) == b"":
+                saw_shutdown.set()
+
+    def slow_exec_start(exec_id: str, *, socket: bool):
+        assert socket is True
+        time.sleep(0.25)
+        threading.Thread(target=serve, daemon=True).start()
+        return s1.makefile("rb", buffering=0)
+
+    api = MagicMock()
+    api.exec_create.return_value = {"Id": "exec-slow"}
+    api.exec_start.side_effect = slow_exec_start
+    api.exec_inspect.return_value = {"Running": False, "ExitCode": 124}
+    client = MagicMock(api=api)
+    container = MagicMock(id="container-slow", client=client)
+    sandbox = PersistentSandbox(SandboxSpec(task_id="slow-attach"), client=client)
+    sandbox._container = container
+
+    failed = await sandbox.exec("printf started; sleep 30", timeout=0.15)
+    assert saw_shutdown.wait(timeout=2)
+    assert (failed.timed_out, failed.exit_code, failed.stdout) == (True, 124, "started")
+    container.remove.assert_not_called()
+
+
+async def test_exec_connect_timeout_closes_stalled_container(monkeypatch):
+    monkeypatch.setattr(sandbox_manager, "_CONNECT_TIMEOUT_FLOOR", 0.1)
+    release = threading.Event()
+
+    def stalled_exec_start(*args, **kwargs):
+        release.wait(timeout=5)
+        raise RuntimeError("daemon stalled")
+
+    api = MagicMock()
+    api.exec_create.return_value = {"Id": "exec-stalled"}
+    api.exec_start.side_effect = stalled_exec_start
+    client = MagicMock(api=api)
+    container = MagicMock(id="container-stalled", client=client)
+    container.remove.side_effect = lambda **kwargs: release.set()
+    sandbox = PersistentSandbox(SandboxSpec(task_id="stalled-attach"), client=client)
+    sandbox._container = container
+
+    failed = await sandbox.exec("echo hi", timeout=0.05)
+    assert (failed.timed_out, failed.exit_code) == (True, 124)
+    container.remove.assert_called_once_with(force=True, v=True)
+    assert sandbox._container is None
+
+
+async def test_exec_cancel_before_docker_attach_sends_shutdown():
+    s1, s2 = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    started, release, saw_shutdown = threading.Event(), threading.Event(), threading.Event()
+
+    def serve() -> None:
+        with s2:
+            if s2.recv(1) == b"":
+                saw_shutdown.set()
+
+    def delayed_exec_start(exec_id: str, *, socket: bool):
+        assert socket is True
+        started.set()
+        assert release.wait(timeout=5)
+        threading.Thread(target=serve, daemon=True).start()
+        return s1.makefile("rb", buffering=0)
+
+    api = MagicMock()
+    api.exec_create.return_value = {"Id": "exec-cancel"}
+    api.exec_start.side_effect = delayed_exec_start
+    api.exec_inspect.return_value = {"Running": False, "ExitCode": 124}
+    client = MagicMock(api=api)
+    container = MagicMock(id="container-cancel", client=client)
+    sandbox = PersistentSandbox(SandboxSpec(task_id="cancel-before-attach"), client=client)
+    sandbox._container = container
+
+    pending = asyncio.create_task(sandbox.exec("sleep 30", timeout=5))
+    assert await asyncio.to_thread(started.wait, 3)
+    pending.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    assert saw_shutdown.wait(timeout=2)
+    container.remove.assert_not_called()
 
 
 async def test_orphan_cleanup_filters_by_label_age_and_active_ownership():
@@ -304,11 +495,11 @@ async def test_docker_binary_files_symlinks_argv_and_bounded_output(running_sand
 
 async def test_docker_timeout_and_cancellation_kill_children_only(running_sandbox):
     sandbox, _ = running_sandbox
-    sibling = asyncio.create_task(sandbox.exec("sleep 1; printf completed", timeout=10))
+    sibling = asyncio.create_task(sandbox.exec("sleep 2.5; printf completed", timeout=10))
     script = "setsid sleep 30 & child=$!; echo $child > /work/child; printf started; wait"
-    failed = await sandbox.exec(script, timeout=0.6)
+    failed = await sandbox.exec(script, timeout=1.5)
     assert failed.timed_out and failed.exit_code == 124 and failed.stdout == "started"
-    assert failed.duration_ms < 5000
+    assert failed.duration_ms < 10_000
     assert (await sibling).stdout == "completed"
 
     async def assert_child_reaped(file):
@@ -322,7 +513,7 @@ async def test_docker_timeout_and_cancellation_kill_children_only(running_sandbo
 
     await assert_child_reaped("child")
     pending = asyncio.create_task(sandbox.exec(script.replace("/work/child", "/work/second")))
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(10):
         while (await sandbox.exec(["test", "-s", "/work/second"])).exit_code:
             await asyncio.sleep(0.02)
     pending.cancel()

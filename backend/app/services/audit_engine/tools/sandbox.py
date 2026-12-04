@@ -2,10 +2,13 @@
 
 import json
 import posixpath
-from typing import Literal
+from pathlib import PurePosixPath
+from typing import Any, Literal
 
 from pydantic import Field, model_validator
 
+from ..intelligence._detection import TEST_PATH
+from ..intelligence.search import workspace_path
 from ..runtime.tool_protocol import ToolExecutionResult
 from ._base import AuditTool, NonEmpty, ToolArgs
 
@@ -85,18 +88,35 @@ class SandboxExecArgs(ToolArgs):
         "verify_script",
         description="Relative filename inside /work when writing script_content.",
     )
-    workdir: str = Field("/work", description="Working directory inside sandbox (/work or /workspace).")
+    test_path: NonEmpty | None = Field(
+        None,
+        description=(
+            "Run an existing Python (.py) or Node (.js/.cjs/.mjs) repository regression test file "
+            "inside /workspace."
+        ),
+    )
+    workdir: str = Field(
+        "/work", description="Working directory inside sandbox (/work or /workspace)."
+    )
     timeout: float = Field(30.0, ge=1.0, le=120.0)
 
     @model_validator(mode="after")
     def _validate_mode(self) -> "SandboxExecArgs":
-        has_cmd = bool(self.command)
+        has_cmd = self.command is not None
+        if has_cmd and not self.command:
+            raise ValueError("command must not be empty")
         has_script = self.script_content is not None or self.script_language is not None
-        if has_cmd and has_script:
-            raise ValueError("Provide either command or script_language+script_content, not both")
-        if not has_cmd and not has_script:
-            raise ValueError("Provide either command or script_language+script_content")
-        if has_script and (not self.script_language or not self.script_content):
+        has_test = self.test_path is not None
+        modes = sum((has_cmd, has_script, has_test))
+        if modes > 1:
+            raise ValueError(
+                "Provide exactly one of command, script_language+script_content, or test_path"
+            )
+        if modes == 0:
+            raise ValueError("Provide one of command, script_language+script_content, or test_path")
+        if has_script and (
+            not self.script_language or not self.script_content or not self.script_content.strip()
+        ):
             raise ValueError("Both script_language and script_content are required for script mode")
         return self
 
@@ -104,31 +124,72 @@ class SandboxExecArgs(ToolArgs):
 class SandboxExecTool(AuditTool[SandboxExecArgs]):
     name = "sandbox_exec"
     description = (
-        "Run a Tier A/B verification command or faithful module-importing script inside the "
-        "network-isolated task sandbox (/workspace is read-only source, /work is writable scratch)."
+        "Run a Tier A/B verification command, faithful module-importing script, or existing "
+        "Python/Node repository regression test inside the network-isolated task sandbox "
+        "(/workspace is read-only source, /work is writable scratch)."
     )
     args_model = SandboxExecArgs
     read_only = False
     timeout_seconds = 130.0
 
-    async def execute(self, args: SandboxExecArgs) -> ToolExecutionResult:
+    async def _run_exec(
+        self, args: SandboxExecArgs
+    ) -> tuple[dict[str, Any] | None, str | None, ToolExecutionResult]:
         sandbox = self.ctx.sandbox
         if sandbox is None:
-            return ToolExecutionResult.failure("unavailable", "No sandbox is configured for this task.")
+            return (
+                None,
+                None,
+                ToolExecutionResult.failure(
+                    "unavailable", "No sandbox is configured for this task."
+                ),
+            )
         try:
             workdir = _safe_workdir(args.workdir)
         except ValueError as exc:
-            return ToolExecutionResult.failure("invalid_workdir", str(exc))
+            return None, None, ToolExecutionResult.failure("invalid_workdir", str(exc))
 
         env = {
             "PYTHONPATH": "/workspace",
             "NODE_PATH": "/workspace/node_modules:/workspace",
         }
-        if args.script_language and args.script_content is not None:
+        test_path: str | None = None
+        if args.test_path is not None:
+            try:
+                path = workspace_path(args.test_path)
+            except ValueError as exc:
+                return None, None, ToolExecutionResult.failure("invalid_test", str(exc))
+            resolved_root = self.ctx.project_root.resolve()
+            target = resolved_root / path
+            suffix = PurePosixPath(path).suffix
+            if not TEST_PATH.search(path) or target.resolve() != target or not target.is_file():
+                return (
+                    None,
+                    None,
+                    ToolExecutionResult.failure(
+                        "invalid_test", "Select an existing repository test file."
+                    ),
+                )
+            if suffix == ".py":
+                cmd = ["python3", "-m", "pytest", "-q", "--tb=short", "--", f"/workspace/{path}"]
+            elif suffix in {".js", ".cjs", ".mjs"}:
+                cmd = ["node", "--test", f"/workspace/{path}"]
+            else:
+                return (
+                    None,
+                    None,
+                    ToolExecutionResult.failure(
+                        "unsupported_test",
+                        "Use command/script mode or static review for this toolchain.",
+                    ),
+                )
+            workdir = "/workspace"
+            test_path = path
+        elif args.script_language and args.script_content is not None:
             try:
                 rel = _safe_work_relpath(args.script_name)
             except ValueError as exc:
-                return ToolExecutionResult.failure("invalid_script_name", str(exc))
+                return None, None, ToolExecutionResult.failure("invalid_script_name", str(exc))
             ext = _DEFAULT_EXTENSIONS[args.script_language]
             if not rel.endswith(ext):
                 rel = f"{rel}{ext}"
@@ -138,21 +199,26 @@ class SandboxExecTool(AuditTool[SandboxExecArgs]):
             cmd = list(args.command or [])
 
         res = await sandbox.exec(cmd, workdir=workdir, timeout=args.timeout, env=env)
-        return await self.output(
-            {
-                "exit_code": res.exit_code,
-                "stdout": res.stdout,
-                "stderr": res.stderr,
-                "duration_ms": res.duration_ms,
-                "timed_out": res.timed_out,
-                "truncated": res.truncated,
-            }
-        )
+        record = {
+            "exit_code": res.exit_code,
+            "stdout": res.stdout,
+            "stderr": res.stderr,
+            "duration_ms": res.duration_ms,
+            "timed_out": res.timed_out,
+            "truncated": res.truncated,
+        }
+        return record, test_path, await self.output(record)
+
+    async def execute(self, args: SandboxExecArgs) -> ToolExecutionResult:
+        _, _, result = await self._run_exec(args)
+        return result
 
 
 class SandboxHttpArgs(ToolArgs):
     method: Literal["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD"] = "GET"
-    path: NonEmpty = Field(description="Request path starting with '/', e.g. '/api/orders/ord-200'.")
+    path: NonEmpty = Field(
+        description="Request path starting with '/', e.g. '/api/orders/ord-200'."
+    )
     port: int = Field(ge=1, le=65535, description="Loopback port inside the isolated sandbox.")
     headers: dict[str, str] | None = None
     body: str | None = None
@@ -162,10 +228,16 @@ class SandboxHttpArgs(ToolArgs):
     def _validate_loopback_path(self) -> "SandboxHttpArgs":
         if not self.path.startswith("/") or self.path.startswith("//"):
             raise ValueError("path must be a relative HTTP path starting with a single '/'")
-        if any(ch in self.path for ch in ("\r", "\n", " ", "\t")):
+        if any(ord(ch) < 32 or ord(ch) == 127 or ch in (" ", "\t") for ch in self.path):
             raise ValueError("path must not contain whitespace or control characters")
         if "://" in self.path:
-            raise ValueError("Only loopback paths on 127.0.0.1 are permitted; do not pass full URLs")
+            raise ValueError(
+                "Only loopback paths on 127.0.0.1 are permitted; do not pass full URLs"
+            )
+        if self.headers:
+            for key, value in self.headers.items():
+                if any(ch in key or ch in value for ch in ("\r", "\n", "\x00")):
+                    raise ValueError("headers must not contain CR, LF, or NUL characters")
         return self
 
 
@@ -179,10 +251,17 @@ class SandboxHttpTool(AuditTool[SandboxHttpArgs]):
     read_only = False
     timeout_seconds = 65.0
 
-    async def execute(self, args: SandboxHttpArgs) -> ToolExecutionResult:
+    async def _run_http(
+        self, args: SandboxHttpArgs
+    ) -> tuple[dict[str, Any] | None, ToolExecutionResult]:
         sandbox = self.ctx.sandbox
         if sandbox is None:
-            return ToolExecutionResult.failure("unavailable", "No sandbox is configured for this task.")
+            return (
+                None,
+                ToolExecutionResult.failure(
+                    "unavailable", "No sandbox is configured for this task."
+                ),
+            )
         payload = json.dumps(
             {
                 "method": args.method,
@@ -206,11 +285,23 @@ class SandboxHttpTool(AuditTool[SandboxHttpArgs]):
             except json.JSONDecodeError:
                 parsed = None
         if res.timed_out or res.exit_code != 0 or (isinstance(parsed, dict) and "error" in parsed):
-            err = parsed.get("error") if isinstance(parsed, dict) else (res.stderr or "HTTP request failed")
-            return ToolExecutionResult.failure(
-                "http_error",
-                str(err),
-                exit_code=res.exit_code,
-                timed_out=res.timed_out,
+            err = (
+                parsed.get("error")
+                if isinstance(parsed, dict)
+                else (res.stderr or "HTTP request failed")
             )
-        return await self.output(parsed if parsed is not None else {"raw": res.stdout})
+            return (
+                None,
+                ToolExecutionResult.failure(
+                    "http_error",
+                    str(err),
+                    exit_code=res.exit_code,
+                    timed_out=res.timed_out,
+                ),
+            )
+        response = parsed if parsed is not None else {"raw": res.stdout}
+        return response, await self.output(response)
+
+    async def execute(self, args: SandboxHttpArgs) -> ToolExecutionResult:
+        _, result = await self._run_http(args)
+        return result
