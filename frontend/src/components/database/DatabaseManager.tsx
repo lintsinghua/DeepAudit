@@ -19,7 +19,6 @@ import {
   AlertTriangle,
   Info
 } from 'lucide-react';
-import { dbMode } from '@/shared/config/database';
 import { api } from '@/shared/api/database';
 import { toast } from 'sonner';
 
@@ -431,9 +430,7 @@ export function DatabaseManager() {
               <Info className="h-5 w-5 text-sky-700 dark:text-sky-400 mt-0.5 flex-shrink-0" />
               <p className="text-sm text-sky-700 dark:text-sky-300/90">
                 <strong className="uppercase text-sky-700 dark:text-sky-400">{translate("system:tip")}</strong>
-                {dbMode === 'api'
-                  ? translate("system:dataIsStoredInPostgresqlAndSyncsAcrossUsers")
-                  : translate("system:exportRegularBackupsToPreventAccidentalDataLoss")}
+                {translate("system:dataIsStoredInPostgresqlAndSyncsAcrossUsers")}
               </p>
             </div>
           </div>
