@@ -114,7 +114,6 @@
 | LLM API | OpenAI, Google Gemini, Anthropic Claude | 代码分析 |
 | LLM API | 通义千问, DeepSeek, 智谱AI, Kimi | 代码分析 |
 | LLM API | 百度文心, MiniMax, 字节豆包 | 代码分析 |
-| 数据库 | Supabase | 数据存储（可选） |
 | 代码托管 | GitHub, GitLab | 仓库集成 |
 
 ### 数据传输说明

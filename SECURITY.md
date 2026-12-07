@@ -144,7 +144,6 @@
 | Anthropic Claude | LLM API | [Privacy Policy](https://www.anthropic.com/privacy) |
 | 阿里云通义千问 | LLM API | [隐私政策](https://terms.alicdn.com/legal-agreement/terms/suit_bu1_ali_cloud/suit_bu1_ali_cloud202112071754_83380.html) |
 | DeepSeek | LLM API | [Privacy Policy](https://www.deepseek.com/privacy) |
-| Supabase | 数据库 | [Privacy Policy](https://supabase.com/privacy) |
 | GitHub | 仓库集成 | [Privacy Policy](https://docs.github.com/en/site-policy/privacy-policies) |
 
 ---
