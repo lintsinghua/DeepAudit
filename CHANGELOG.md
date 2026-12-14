@@ -2,6 +2,28 @@
 
 All notable changes to this project will be documented in this file.
 
+## [4.0.4] - 2026-12-15
+
+### Added
+
+- Unified single-source-of-truth RBAC module (`backend/app/core/permissions.py`) using `users.role == "admin"` for authorization while keeping `is_superuser` strictly synchronized, plus fail-closed startup role reconciliation (`reconcile_user_roles`) (#270, #271).
+- Admin-only User Management page (`/admin`) with user listing, search, role/status filters, pagination, user creation, profile/role editing, password reset, enable/disable toggle, and safe user deletion with `409` conflict protection and optional `reassign_to` project/task ownership transfer (#270, #271).
+- Dedicated Personal Settings route (`/settings`) separating per-user LLM/repository/SSH configuration and personal data management from admin-only `/admin` (hidden in sidebar for non-admins and guarded by `AdminRoute`) (#270, #271).
+- Project Member Management tab (`ProjectMembersTab`) and member candidate lookup (`GET /api/v1/projects/{id}/member-candidates`, email/user_id add support) with full `ProjectMember.role` enforcement (`viewer`, `member`, project `admin`, `owner`, `system_admin`) across projects, tasks, scans, Agent tasks, background workers, and permission-aware UI views (#270, #271).
+
+### Changed
+
+- Removed deprecated legacy `supabase/migrations/full_schema.sql` directory and outdated Supabase documentation references in `SECURITY.md` and `DISCLAIMER.md` (#267, #268).
+- Restricted server-wide `DELETE /api/v1/ssh-keys/known-hosts` to system administrators, aligned admin authorization errors to HTTP `403`, and added immediate JWT `token_version` revocation when disabling or demoting a user (#270, #271).
+- Removed dead `LogCategory.PERFORMANCE` enum and unreachable non-`'api'` `dbMode` branches in frontend `Dashboard` and `DatabaseManager` (#266).
+
+### Fixed
+
+- Restored dynamic Tier A/B sandbox verification (`sandbox_exec` and `sandbox_http`) for the Verifier agent while preserving static-only fallback, isolation guards, and checkpoint-resume recovery (#266).
+- Preserved `AuditSlice`, `AuditSastSignal`, `AgentFinding.slice_id`/`signal_id`, and `AuditSastSignal.linked_finding_id` relationships across v2 backup export/clear/restore (#266).
+- Drained buffered Docker exec pre-read bytes after HTTP 101 Upgrade and separated bounded attach deadlines from command timeouts in the sandbox client (#266).
+- Fixed inactive `TabsContent` panels retaining layout spacing in `ProjectDetail` and `Settings` when styled with `flex` (#271).
+
 ## [4.0.3] - 2026-12-03
 
 ### Added
