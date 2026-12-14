@@ -16,12 +16,17 @@ from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
 
+from sqlalchemy import and_, delete, func, insert, literal, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+# isort: split
 from app.core.encryption import (
     SENSITIVE_LLM_FIELDS,
     SENSITIVE_OTHER_FIELDS,
     decrypt_config,
     decrypt_sensitive_data,
 )
+from app.core.permissions import ProjectPermission, user_has_project_permission_by_id
 from app.models.agent_task import (
     AgentCheckpoint,
     AgentEvent,
@@ -37,7 +42,6 @@ from app.models.agent_task import (
     VerificationTier,
 )
 from app.models.project import Project
-from app.models.user import User
 from app.models.user_config import UserConfig
 from app.services.git_ssh_service import GitSSHOperations
 from app.services.llm import LLMError, LLMService
@@ -45,8 +49,6 @@ from app.services.llm.factory import LLMFactory
 from app.services.llm.types import FatalLLMError
 from app.utils.redaction import redact_log_value
 from app.utils.repo_utils import repository_token
-from sqlalchemy import and_, delete, func, insert, literal, or_, select, update
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from .agents.budget import AuditTokenBudget
 from .blackboard import models as board_models
@@ -1415,6 +1417,20 @@ async def _pin_source(session_factory, task_id, run_id, fingerprint, resume_stat
         return resume_state, warning
 
 
+async def _authorized_worker_project(
+    db: AsyncSession, project_id: str, creator_id: str
+) -> tuple[Project, bool]:
+    project = await db.get(Project, project_id)
+    if project is None:
+        raise ValueError("关联项目不存在")
+    allowed, is_admin = await user_has_project_permission_by_id(
+        db, project, creator_id, ProjectPermission.SCAN
+    )
+    if not allowed:
+        raise ValueError("无权审计此项目")
+    return project, is_admin
+
+
 async def run_v2_task_worker(
     task_id: str,
     session_factory: Callable,
@@ -1461,14 +1477,9 @@ async def run_v2_task_worker(
 
     try:
         async with session_factory() as db:
-            project = await db.get(Project, task.project_id)
-            if project is None:
-                raise ValueError("关联项目不存在")
-            is_superuser = (
-                await db.scalar(select(User.is_superuser).where(User.id == task.created_by))
-            ) is True
-            if project.owner_id != task.created_by and not is_superuser:
-                raise ValueError("无权审计此项目")
+            project, is_admin = await _authorized_worker_project(
+                db, task.project_id, task.created_by
+            )
             auto_retry_count = task.audit_plan["auto_retry_count"]
 
             task_meta = {
@@ -1532,17 +1543,21 @@ async def run_v2_task_worker(
             try:
                 if cancel_event.is_set():
                     raise asyncio.CancelledError
+                if automatic_resume:
+                    # The retry still uses the original creator's credentials.
+                    async with session_factory() as db:
+                        project, is_admin = await _authorized_worker_project(
+                            db, project.id, task_meta["created_by"]
+                        )
                 workspace = await loader(
                     project,
                     task_id,
                     branch_name=task_meta["branch_name"],
-                    github_token=repository_token("github", other_cfg, is_superuser=is_superuser),
-                    gitlab_token=repository_token("gitlab", other_cfg, is_superuser=is_superuser),
-                    gitea_token=repository_token("gitea", other_cfg, is_superuser=is_superuser),
-                    bitbucket_token=repository_token(
-                        "bitbucket", other_cfg, is_superuser=is_superuser
-                    ),
-                    gitblit_token=repository_token("gitblit", other_cfg, is_superuser=is_superuser),
+                    github_token=repository_token("github", other_cfg, is_superuser=is_admin),
+                    gitlab_token=repository_token("gitlab", other_cfg, is_superuser=is_admin),
+                    gitea_token=repository_token("gitea", other_cfg, is_superuser=is_admin),
+                    bitbucket_token=repository_token("bitbucket", other_cfg, is_superuser=is_admin),
+                    gitblit_token=repository_token("gitblit", other_cfg, is_superuser=is_admin),
                     ssh_private_key=ssh_private_key,
                     cancel_check=cancel_event.is_set,
                 )

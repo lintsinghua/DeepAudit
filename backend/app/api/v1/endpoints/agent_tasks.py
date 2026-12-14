@@ -9,7 +9,7 @@ from collections.abc import AsyncIterator, Callable, Sequence
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from functools import partial
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -21,6 +21,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
 from app.api import deps
+from app.core.permissions import (
+    ProjectPermission,
+    accessible_projects_filter,
+    require_project_permission,
+    require_task_mutation_permission,
+)
 from app.db.session import async_session_factory, get_db
 from app.models.agent_task import (
     AgentCheckpoint,
@@ -129,6 +135,7 @@ class AgentTaskResponse(BaseModel):
 
     id: str
     project_id: str
+    created_by: str | None = None
     name: str | None = None
     description: str | None = None
     task_type: str = "agent_audit"
@@ -467,14 +474,25 @@ async def _execute_agent_task(
 
 
 async def _get_authorized_task(
-    db: AsyncSession, task_id: str, current_user: User, *, for_update: bool = False
+    db: AsyncSession,
+    task_id: str,
+    current_user: User,
+    *,
+    permission: ProjectPermission = ProjectPermission.VIEW,
+    allow_creator_member: bool = False,
+    for_update: bool = False,
 ) -> tuple[AgentTask, Project]:
     task = await db.get(AgentTask, task_id, with_for_update=for_update)
     if task is None:
         raise HTTPException(status_code=404, detail="任务不存在")
-    project = await db.get(Project, task.project_id)
-    if project is None or project.owner_id != current_user.id:
-        raise HTTPException(status_code=403, detail="无权访问此任务")
+    if allow_creator_member:
+        project, _ = await require_task_mutation_permission(
+            db, task.project_id, task.created_by, current_user, detail="无权操作此任务"
+        )
+    else:
+        project, _ = await require_project_permission(
+            db, task.project_id, current_user, permission, detail="无权访问此任务"
+        )
     return task, project
 
 
@@ -622,11 +640,9 @@ async def create_agent_task(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
 ) -> Any:
-    project = await db.get(Project, request.project_id)
-    if project is None:
-        raise HTTPException(status_code=404, detail="项目不存在")
-    if project.owner_id != current_user.id:
-        raise HTTPException(status_code=403, detail="无权访问此项目")
+    project, _ = await require_project_permission(
+        db, request.project_id, current_user, ProjectPermission.SCAN
+    )
     if request.branch_name and not validate_branch_name(request.branch_name):
         raise HTTPException(status_code=400, detail="无效的分支名称")
 
@@ -687,11 +703,12 @@ async def list_agent_tasks(
     limit: int = Query(20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
+    scope: Annotated[Literal["mine", "all"], Query()] = "all",
 ) -> Any:
     stmt = (
         select(AgentTask)
         .join(Project, AgentTask.project_id == Project.id)
-        .where(Project.owner_id == current_user.id)
+        .where(accessible_projects_filter(current_user, scope=scope))
     )
     if project_id:
         stmt = stmt.where(AgentTask.project_id == project_id)
@@ -719,7 +736,9 @@ async def start_agent_task(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
 ) -> dict[str, str]:
-    task, _ = await _get_authorized_task(db, task_id, current_user)
+    task, _ = await _get_authorized_task(
+        db, task_id, current_user, permission=ProjectPermission.SCAN
+    )
     if (task.engine_version or "v1") != "v2":
         raise HTTPException(
             status_code=400, detail="历史 v1 审计任务为只读记录，请新建 v2 审计任务"
@@ -740,7 +759,9 @@ async def resume_agent_task(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
 ) -> dict[str, Any]:
-    task, _ = await _get_authorized_task(db, task_id, current_user, for_update=True)
+    task, _ = await _get_authorized_task(
+        db, task_id, current_user, permission=ProjectPermission.SCAN, for_update=True
+    )
     if task.engine_version != "v2":
         raise HTTPException(status_code=400, detail="历史 v1 审计任务为只读记录")
     if task.status == AgentTaskStatus.RUNNING:
@@ -835,7 +856,9 @@ async def cancel_agent_task(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
 ) -> dict[str, str]:
-    task, _ = await _get_authorized_task(db, task_id, current_user, for_update=True)
+    task, _ = await _get_authorized_task(
+        db, task_id, current_user, allow_creator_member=True, for_update=True
+    )
     local_cancel = _cancel_events.get(task_id)
     result = await db.execute(
         update(AgentTask)
@@ -857,7 +880,7 @@ async def delete_agent_task(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
 ) -> dict[str, str]:
-    task, _ = await _get_authorized_task(db, task_id, current_user)
+    task, _ = await _get_authorized_task(db, task_id, current_user, allow_creator_member=True)
     request_task_cancel(task_id)
     await db.delete(task)
     await db.commit()
@@ -930,7 +953,9 @@ async def update_agent_finding(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
 ) -> AgentFindingResponse:
-    task, _ = await _get_authorized_task(db, task_id, current_user)
+    task, _ = await _get_authorized_task(
+        db, task_id, current_user, permission=ProjectPermission.TRIAGE
+    )
     finding = await db.get(AgentFinding, finding_id)
     if finding is None or finding.task_id != task_id:
         raise HTTPException(status_code=404, detail="发现不存在")

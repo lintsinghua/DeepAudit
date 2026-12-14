@@ -9,16 +9,19 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
+# isort: split
 from app.api.v1.endpoints import agent_tasks, auth, config, scan
-from app.services.archive import extract_zip
 from app.models.audit import AuditTask, source_position
 from app.services import scanner
+from app.services.archive import extract_zip
 from app.services.llm.service import OutputLimitError
 from app.services.llm.types import LLMConfig, LLMProvider, trusted_model_endpoint
 
 
-@pytest.mark.parametrize("value,expected", [(None, None), ("c5fc", None), ("8", 8),
-                                           (0, None), (True, None), (2**32, None)])
+@pytest.mark.parametrize(
+    "value,expected",
+    [(None, None), ("c5fc", None), ("8", 8), (0, None), (True, None), (2**32, None)],
+)
 def test_optional_positions(value, expected):
     assert source_position(value) == expected
 
@@ -26,7 +29,9 @@ def test_optional_positions(value, expected):
 async def test_public_registration_disabled_before_database_lookup(monkeypatch):
     monkeypatch.setattr(auth.settings, "PUBLIC_REGISTRATION_ENABLED", False)
     db = AsyncMock()
-    request = auth.RegisterRequest(email="member@example.com", password="example", full_name="Member")
+    request = auth.RegisterRequest(
+        email="member@example.com", password="example", full_name="Member"
+    )
     with pytest.raises(HTTPException) as error:
         await auth.register(db=db, user_in=request)
     assert error.value.status_code == 403
@@ -35,6 +40,7 @@ async def test_public_registration_disabled_before_database_lookup(monkeypatch):
 
 def test_approved_model_endpoints_apply_to_new_and_saved_configs(monkeypatch):
     from app.services.llm import types
+
     allowed = "http://models.internal:8001/v1"
     other = "https://other.example/v1"
     monkeypatch.setattr(types.settings, "MODEL_ALLOWED_ENDPOINTS", allowed)
@@ -52,20 +58,29 @@ def test_approved_model_endpoints_apply_to_new_and_saved_configs(monkeypatch):
 
 async def test_gitlab_pagination_accepts_small_provider_pages(monkeypatch):
     monkeypatch.setattr(scanner.settings, "GITLAB_ORIGIN", "https://gitlab.com")
-    api = AsyncMock(side_effect=[[{"type": "tree", "path": "src"}],
-                                 [{"type": "blob", "path": "src/main.ts"}], []])
+    api = AsyncMock(
+        side_effect=[
+            [{"type": "tree", "path": "src"}],
+            [{"type": "blob", "path": "src/main.ts"}],
+            [],
+        ]
+    )
     monkeypatch.setattr(scanner, "gitlab_api", api)
-    files = await scanner.get_gitlab_files("https://gitlab.com/team/sub/app.git", "release", "token")
+    files = await scanner.get_gitlab_files(
+        "https://gitlab.com/team/sub/app.git", "release", "token"
+    )
     assert [f["path"] for f in files] == ["src/main.ts"]
     assert [c.args[1] for c in api.await_args_list] == ["token"] * 3
 
 
 async def test_github_truncated_tree_walks_each_directory(monkeypatch):
-    api = AsyncMock(side_effect=[
-        {"tree": [], "sha": "root", "truncated": True},
-        {"tree": [{"type": "tree", "path": "src", "sha": "sub"}]},
-        {"tree": [{"type": "blob", "path": "main #1.ts", "size": 10}]},
-    ])
+    api = AsyncMock(
+        side_effect=[
+            {"tree": [], "sha": "root", "truncated": True},
+            {"tree": [{"type": "tree", "path": "src", "sha": "sub"}]},
+            {"tree": [{"type": "blob", "path": "main #1.ts", "size": 10}]},
+        ]
+    )
     monkeypatch.setattr(scanner, "github_api", api)
     files = await scanner.get_github_files("https://github.com/team/app", "release")
     assert [f["path"] for f in files] == ["src/main #1.ts"]
@@ -75,10 +90,17 @@ async def test_github_truncated_tree_walks_each_directory(monkeypatch):
 
 async def test_gitea_tree_pages_are_complete(monkeypatch):
     monkeypatch.setattr(scanner.settings, "GITEA_ORIGIN", "https://git.example")
-    api = AsyncMock(side_effect=[
-        {"tree": [{"type": "blob", "path": "a.py"}], "sha": "root", "total_count": 2, "truncated": True},
-        {"tree": [{"type": "blob", "path": "b.py"}], "page": 2, "truncated": False},
-    ])
+    api = AsyncMock(
+        side_effect=[
+            {
+                "tree": [{"type": "blob", "path": "a.py"}],
+                "sha": "root",
+                "total_count": 2,
+                "truncated": True,
+            },
+            {"tree": [{"type": "blob", "path": "b.py"}], "page": 2, "truncated": False},
+        ]
+    )
     monkeypatch.setattr(scanner, "gitea_api", api)
     files = await scanner.get_gitea_files("https://git.example/team/app", "main")
     assert [f["path"] for f in files] == ["a.py", "b.py"]
@@ -88,18 +110,30 @@ async def test_gitea_tree_pages_are_complete(monkeypatch):
 async def test_truncated_static_analysis_retries_with_same_rules_and_line_offsets():
     service = AsyncMock()
     service.analyze_code_with_rules.side_effect = [
-        OutputLimitError(), {"issues": [{"line": 1}], "quality_score": 90},
+        OutputLimitError(),
+        {"issues": [{"line": 1}], "quality_score": 90},
         {"issues": [{"line": "2"}], "quality_score": 70},
     ]
     db = object()
-    result = await scanner.analyze_scan_file(service, "a\nb\nc\nd", "text",
-                                            {"rule_set_id": "rules", "prompt_template_id": "template"}, db)
+    result = await scanner.analyze_scan_file(
+        service,
+        "a\nb\nc\nd",
+        "text",
+        {"rule_set_id": "rules", "prompt_template_id": "template"},
+        db,
+    )
     assert result == {"issues": [{"line": 1}, {"line": 4}], "quality_score": 80}
     for call in service.analyze_code_with_rules.await_args_list:
-        assert call.kwargs == {"rule_set_id": "rules", "prompt_template_id": "template", "db_session": db}
+        assert call.kwargs == {
+            "rule_set_id": "rules",
+            "prompt_template_id": "template",
+            "db_session": db,
+        }
 
 
-@pytest.mark.parametrize("paths", [("a.py", "src/b.py"), ("src/a.py", "other/b.py"), ("pkg/src/a.py",)])
+@pytest.mark.parametrize(
+    "paths", [("a.py", "src/b.py"), ("src/a.py", "other/b.py"), ("pkg/src/a.py",)]
+)
 def test_archive_root_preserves_all_files(tmp_path, paths):
     data = BytesIO()
     with ZipFile(data, "w") as archive:
@@ -115,24 +149,42 @@ async def test_zip_failure_keeps_only_committed_counts(tmp_path, monkeypatch):
     with ZipFile(archive, "w") as z:
         for name in ["one.py", "two.py"]:
             z.writestr(name, "pass")
-    task = AuditTask(id="t", status="pending", scan_config="{}")
+    task = AuditTask(id="t", project_id="p", created_by="owner", status="pending", scan_config="{}")
     db = MagicMock(spec=AsyncSession)
-    db.get.return_value = task
+    creator = SimpleNamespace(id="owner", role="member", is_active=True)
+    db.get.side_effect = [task, SimpleNamespace(id="p", owner_id=creator.id), creator]
+    monkeypatch.setattr(scan, "load_project_zip", AsyncMock(return_value=str(archive)))
     db.commit.side_effect = [None, None, ValueError("write failed"), None, None]
+
     @asynccontextmanager
     async def session():
         yield db
+
     llm = AsyncMock()
     llm.analyze_code.return_value = {"issues": [{"line": "c5fc"}], "quality_score": 80}
     monkeypatch.setattr(scan, "LLMService", lambda **kwargs: llm)
-    monkeypatch.setattr(scan, "get_analysis_config", lambda _: {"max_analyze_files": 0, "llm_gap_ms": 0})
+    monkeypatch.setattr(
+        scan, "get_analysis_config", lambda _: {"max_analyze_files": 0, "llm_gap_ms": 0}
+    )
     await scan.process_zip_task("t", str(archive), session)
     db.rollback.assert_awaited_once()
-    assert (task.status, task.scanned_files, task.total_files, task.issues_count) == ("failed", 1, 2, 1)
+    assert (task.status, task.scanned_files, task.total_files, task.issues_count) == (
+        "failed",
+        1,
+        2,
+        1,
+    )
     assert "1 个文件分析失败" in task.scan_config
 
+
 async def test_supervisor_times_out_worker_and_waits_for_cleanup(monkeypatch):
-    task_row = SimpleNamespace(status="pending", timeout_seconds=0.02, created_by=None, error_message=None, completed_at=None)
+    task_row = SimpleNamespace(
+        status="pending",
+        timeout_seconds=0.02,
+        created_by=None,
+        error_message=None,
+        completed_at=None,
+    )
     db = MagicMock(spec=AsyncSession)
     db.get.return_value = task_row
     db.scalar.return_value = "running"
@@ -142,6 +194,7 @@ async def test_supervisor_times_out_worker_and_waits_for_cleanup(monkeypatch):
         yield db
 
     stopped = asyncio.Event()
+
     async def worker(_id, _timeout):
         try:
             await asyncio.Event().wait()
@@ -157,12 +210,25 @@ async def test_supervisor_times_out_worker_and_waits_for_cleanup(monkeypatch):
 
 
 async def test_explicit_branch_never_scans_default_after_an_error(monkeypatch, public_git_dns):
-    task = AuditTask(id="t", project_id="p", status="pending", branch_name="release",
-                     scan_config='{"branch_name":"release"}')
-    project = SimpleNamespace(source_type="repository", repository_type="github",
-                              repository_url="https://github.com/team/app", default_branch="main")
+    task = AuditTask(
+        id="t",
+        project_id="p",
+        created_by="owner",
+        status="pending",
+        branch_name="release",
+        scan_config='{"branch_name":"release"}',
+    )
+    project = SimpleNamespace(
+        source_type="repository",
+        repository_type="github",
+        repository_url="https://github.com/team/app",
+        default_branch="main",
+    )
     db = MagicMock(spec=AsyncSession)
-    db.get.side_effect = [task, project]
+    project.id = task.project_id
+    project.owner_id = task.created_by
+    creator = SimpleNamespace(id=task.created_by, role="member", is_active=True)
+    db.get.side_effect = [task, project, creator]
 
     @asynccontextmanager
     async def session():
@@ -174,22 +240,35 @@ async def test_explicit_branch_never_scans_default_after_an_error(monkeypatch, p
     assert task.status == "failed" and task.branch_name == "release"
     assert api.await_count == 1 and api.await_args.args[1] == "release"
 
-@pytest.mark.parametrize("provider,model", [
-    (LLMProvider.OPENAI, "gpt-4o-mini"), (LLMProvider.QWEN, "qwen-turbo"),
-    (LLMProvider.DEEPSEEK, "deepseek-chat"), (LLMProvider.CLAUDE, "claude-3-5-sonnet-20241022"),
-    (LLMProvider.GEMINI, "gemini-2.0-flash"), (LLMProvider.OLLAMA, "llama3"),
-])
+
+@pytest.mark.parametrize(
+    "provider,model",
+    [
+        (LLMProvider.OPENAI, "gpt-4o-mini"),
+        (LLMProvider.QWEN, "qwen-turbo"),
+        (LLMProvider.DEEPSEEK, "deepseek-chat"),
+        (LLMProvider.CLAUDE, "claude-3-5-sonnet-20241022"),
+        (LLMProvider.GEMINI, "gemini-2.0-flash"),
+        (LLMProvider.OLLAMA, "llama3"),
+    ],
+)
 @pytest.mark.parametrize("streaming", [False, True])
 async def test_model_requests_stop_on_redirect(monkeypatch, provider, model, streaming):
     import socket
+
     import httpx
+
+    # isort: split
     from app.services.llm.adapters.litellm_adapter import LiteLLMAdapter
-    from app.services.llm.types import LLMRequest, LLMMessage
+    from app.services.llm.types import LLMError, LLMMessage, LLMRequest
 
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "True")
-    monkeypatch.setattr(socket, "getaddrinfo", MagicMock(side_effect=AssertionError("unexpected network request")))
+    monkeypatch.setattr(
+        socket, "getaddrinfo", MagicMock(side_effect=AssertionError("unexpected network request"))
+    )
     import litellm
     from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
+
     paths = []
 
     def redirect(request):
@@ -202,8 +281,11 @@ async def test_model_requests_stop_on_redirect(monkeypatch, provider, model, str
         return redirect(request)
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
-    monkeypatch.setattr(AsyncHTTPHandler, "_create_async_transport", staticmethod(
-        lambda **kwargs: httpx.MockTransport(redirect)))
+    monkeypatch.setattr(
+        AsyncHTTPHandler,
+        "_create_async_transport",
+        staticmethod(lambda **kwargs: httpx.MockTransport(redirect)),
+    )
     shared = AsyncHTTPHandler()
     monkeypatch.setattr(litellm, "module_level_aclient", shared)
     adapter = LiteLLMAdapter(LLMConfig(provider, "local-test", model))
@@ -213,12 +295,13 @@ async def test_model_requests_stop_on_redirect(monkeypatch, provider, model, str
             events = [event async for event in adapter.stream_complete(request)]
             assert any(event["type"] == "error" for event in events)
         else:
-            with pytest.raises(Exception):
+            with pytest.raises((LLMError, litellm.exceptions.InternalServerError)):
                 await adapter._send_request(request)
         assert paths and "/moved" not in paths
     finally:
         await adapter.close()
         await shared.close()
+
 
 def test_quick_scan_respects_explicit_zero_settings(monkeypatch):
     monkeypatch.setattr(scanner.settings, "MAX_ANALYZE_FILES", 50)
@@ -228,6 +311,7 @@ def test_quick_scan_respects_explicit_zero_settings(monkeypatch):
 
 async def test_file_preparation_joins_worker_on_cancel():
     import time
+
     from app.utils.async_utils import prepare_in_thread
 
     started = asyncio.Event()
@@ -247,6 +331,7 @@ async def test_file_preparation_joins_worker_on_cancel():
         await asyncio.wait_for(operation, 1)
     assert ended == [True]
 
+
 async def test_connection_test_distinguishes_output_limit_from_connection_failure(monkeypatch):
     from app.services.llm.adapters import LiteLLMAdapter
     from app.services.llm.types import LLMResponse
@@ -254,10 +339,13 @@ async def test_connection_test_distinguishes_output_limit_from_connection_failur
     db = MagicMock(spec=AsyncSession)
     db.execute.return_value = MagicMock()
     db.execute.return_value.scalar_one_or_none.return_value = None
-    monkeypatch.setattr(LiteLLMAdapter, "complete", AsyncMock(return_value=LLMResponse("", finish_reason="length")))
+    monkeypatch.setattr(
+        LiteLLMAdapter, "complete", AsyncMock(return_value=LLMResponse("", finish_reason="length"))
+    )
     close = AsyncMock()
     monkeypatch.setattr(LiteLLMAdapter, "close", close)
-    result = await config.test_llm_connection(config.LLMTestRequest(provider="openai", apiKey="test"),
-                                              db, SimpleNamespace(id="member"))
+    result = await config.test_llm_connection(
+        config.LLMTestRequest(provider="openai", apiKey="test"), db, SimpleNamespace(id="member")
+    )
     assert result.success and result.debug["finish_reason"] == "length"
     close.assert_awaited_once()

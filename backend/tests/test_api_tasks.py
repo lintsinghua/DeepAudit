@@ -7,7 +7,7 @@ Covers:
 - cancel_task: successful cancel, 404, 403, 400 (wrong status)
 - read_task_issues: list issues, 404, 403
 - update_issue: resolve issue, 404
-- Markdown export: HTTP download, report contents, creator-only access
+- Markdown export: HTTP download, report contents, project access
 """
 
 import json
@@ -20,6 +20,10 @@ from urllib.parse import quote
 
 import httpx
 import pytest
+from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+# isort: split
 from app.api import deps
 from app.api.v1.endpoints.tasks import (
     IssueUpdateSchema,
@@ -33,10 +37,8 @@ from app.api.v1.endpoints.tasks import (
 from app.db.base import Base
 from app.db.session import get_db
 from app.models.audit import AuditIssue, AuditTask
-from app.models.project import Project
+from app.models.project import Project, ProjectMember
 from app.models.user import User
-from fastapi import HTTPException
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -54,6 +56,7 @@ def _make_user(user_id=USER_ID, is_active=True, is_superuser=False):
     user.id = user_id
     user.is_active = is_active
     user.is_superuser = is_superuser
+    user.role = "admin" if is_superuser else "member"
     return user
 
 
@@ -94,6 +97,7 @@ def _make_issue(issue_id="issue-001", task_id=TASK_ID, status="open"):
     issue = MagicMock()
     issue.id = issue_id
     issue.task_id = task_id
+    issue.task.project_id = PROJECT_ID
     issue.file_path = "src/main.py"
     issue.line_number = 42
     issue.column_number = None
@@ -112,26 +116,11 @@ def _make_issue(issue_id="issue-001", task_id=TASK_ID, status="open"):
     return issue
 
 
-def _db_with_project_ids(project_ids):
-    """Build db mock that returns project IDs from the first query."""
-    db = AsyncMock()
-    # First call: select(Project.id).where(owner_id == ...)
-    proj_result = MagicMock()
-    proj_result.fetchall.return_value = [(pid,) for pid in project_ids]
-    return db
-
-
-def _db_with_tasks(db, tasks):
-    """Configure db.execute to return the given tasks on the second call."""
-    task_result = MagicMock()
-    scalars_mock = MagicMock()
-    scalars_mock.all.return_value = tasks
-    task_result.scalars.return_value = scalars_mock
-    return task_result
-
-
 def _db_with_scalar_first(db, obj):
     """Configure db.execute to return a single object via scalars().first()."""
+    if obj is not None:
+        db.get.return_value = Project(id=obj.project_id, owner_id=obj.created_by)
+        db.scalar.return_value = None
     result = MagicMock()
     scalars = MagicMock()
     scalars.first.return_value = obj
@@ -148,58 +137,28 @@ class TestListTasks:
     @pytest.mark.asyncio
     async def test_list_tasks_returns_user_tasks(self):
         """Tasks belonging to the current user's projects are returned."""
-        db = _db_with_project_ids([PROJECT_ID])
-        task = _make_task()
-        task_result = _db_with_tasks(db, [task])
-
-        # First execute: project IDs; second: tasks
-        proj_result = MagicMock()
-        proj_result.fetchall.return_value = [(PROJECT_ID,)]
-        db.execute.side_effect = [proj_result, task_result]
-
-        user = _make_user()
-        result = await list_tasks(db=db, current_user=user)
-
+        db = AsyncMock()
+        db.execute.return_value = MagicMock()
+        db.execute.return_value.scalars.return_value.all.return_value = [_make_task()]
+        result = await list_tasks(db=db, current_user=_make_user())
         assert len(result) == 1
         assert result[0].id == TASK_ID
 
     @pytest.mark.asyncio
     async def test_list_tasks_with_project_filter(self):
-        """When project_id is provided, results are filtered."""
-        db = _db_with_project_ids([PROJECT_ID, "proj-002"])
-        task1 = _make_task(task_id="t1", project_id=PROJECT_ID)
-        task2 = _make_task(task_id="t2", project_id="proj-002")
-        task_result = _db_with_tasks(db, [task1])
-
-        proj_result = MagicMock()
-        proj_result.fetchall.return_value = [(task1.project_id, task2.project_id)]
-        db.execute.side_effect = [proj_result, task_result]
-
-        user = _make_user()
-        result = await list_tasks(project_id=PROJECT_ID, db=db, current_user=user)
-
-        # The function was called; we verify the filter was applied
-        assert len(result) == 1
+        db = AsyncMock()
+        db.execute.return_value = MagicMock()
+        db.execute.return_value.scalars.return_value.all.return_value = [_make_task(task_id="t1")]
+        result = await list_tasks(project_id=PROJECT_ID, db=db, current_user=_make_user())
+        assert [task.id for task in result] == ["t1"]
+        assert PROJECT_ID in db.execute.await_args.args[0].compile().params.values()
 
     @pytest.mark.asyncio
     async def test_list_tasks_no_projects_returns_empty(self):
-        """When user has no projects, return an empty list."""
         db = AsyncMock()
-        proj_result = MagicMock()
-        proj_result.fetchall.return_value = []  # no projects
-
-        # No project IDs means the query uses .where(False), returning nothing
-        task_result = MagicMock()
-        scalars_mock = MagicMock()
-        scalars_mock.all.return_value = []
-        task_result.scalars.return_value = scalars_mock
-
-        db.execute.side_effect = [proj_result, task_result]
-
-        user = _make_user()
-        result = await list_tasks(db=db, current_user=user)
-
-        assert result == []
+        db.execute.return_value = MagicMock()
+        db.execute.return_value.scalars.return_value.all.return_value = []
+        assert await list_tasks(db=db, current_user=_make_user()) == []
 
 
 # ===================================================================
@@ -217,6 +176,7 @@ async def test_issue_counts_group_only_readable_tasks():
                 tables=[
                     User.__table__,
                     Project.__table__,
+                    ProjectMember.__table__,
                     AuditTask.__table__,
                     AuditIssue.__table__,
                 ],
@@ -246,7 +206,7 @@ async def test_issue_counts_group_only_readable_tasks():
                 ("a", "bug"),
                 ("b", "bug"),
                 ("a", "custom"),
-                ("c", "private"),
+                ("c", "shared"),
                 ("d", "private"),
             ]:
                 db.add(
@@ -256,8 +216,12 @@ async def test_issue_counts_group_only_readable_tasks():
                 )
             await db.flush()
 
-            assert (await get_task_stats(db, owner)).issues_by_type == {"bug": 2, "custom": 1}
-            assert (await get_task_stats(db, other)).issues_by_type == {}
+            assert (await get_task_stats(db, owner)).issues_by_type == {
+                "bug": 2,
+                "custom": 1,
+                "shared": 1,
+            }
+            assert (await get_task_stats(db, other)).issues_by_type == {"private": 1}
     finally:
         await engine.dispose()
 
@@ -395,6 +359,7 @@ async def issues_client(monkeypatch):
                 tables=[
                     User.__table__,
                     Project.__table__,
+                    ProjectMember.__table__,
                     AuditTask.__table__,
                     AuditIssue.__table__,
                 ],
@@ -407,6 +372,7 @@ async def issues_client(monkeypatch):
                     owner,
                     other,
                     Project(id=PROJECT_ID, name="Project", owner_id=owner.id),
+                    Project(id="other-project", name="Other", owner_id=other.id),
                     AuditTask(
                         id=TASK_ID,
                         project_id=PROJECT_ID,
@@ -415,7 +381,7 @@ async def issues_client(monkeypatch):
                     ),
                     AuditTask(
                         id="other-task",
-                        project_id=PROJECT_ID,
+                        project_id="other-project",
                         created_by=other.id,
                         task_type="repository",
                     ),
@@ -500,11 +466,13 @@ class TestReadTaskIssues:
             assert response.status_code == 200
             assert [issue["id"] for issue in response.json()] == ["target"], term
 
-    async def test_filters_and_triage_respect_task_ownership(self, issues_client):
+    async def test_filters_and_triage_respect_project_and_task(self, issues_client):
         other_url = "/api/v1/tasks/other-task/issues"
         assert (await issues_client.get(other_url, params={"search": "bounds"})).status_code == 403
-        for url in (f"{other_url}/foreign", f"{ISSUES_URL}/foreign"):
-            assert (await issues_client.patch(url, json={"status": "confirmed"})).status_code == 404
+        for url, status in ((f"{other_url}/foreign", 403), (f"{ISSUES_URL}/foreign", 404)):
+            assert (
+                await issues_client.patch(url, json={"status": "confirmed"})
+            ).status_code == status
 
     @pytest.mark.asyncio
     async def test_read_issues_success(self):
@@ -589,6 +557,7 @@ class TestUpdateIssue:
         issue_scalars = MagicMock()
         issue_scalars.first.return_value = issue
         issue_result.scalars.return_value = issue_scalars
+        db.get.return_value = Project(id=PROJECT_ID, owner_id=USER_ID)
         db.execute.return_value = issue_result
 
         user = _make_user()
@@ -610,6 +579,7 @@ class TestUpdateIssue:
         issue_scalars = MagicMock()
         issue_scalars.first.return_value = None
         issue_result.scalars.return_value = issue_scalars
+        db.get.return_value = Project(id=PROJECT_ID, owner_id=USER_ID)
         db.execute.return_value = issue_result
 
         user = _make_user()
@@ -634,6 +604,7 @@ class TestUpdateIssue:
         issue_scalars = MagicMock()
         issue_scalars.first.return_value = issue
         issue_result.scalars.return_value = issue_scalars
+        db.get.return_value = Project(id=PROJECT_ID, owner_id=USER_ID)
         db.execute.return_value = issue_result
 
         user = _make_user()
@@ -662,6 +633,7 @@ async def task_report_client(monkeypatch):
                 tables=[
                     User.__table__,
                     Project.__table__,
+                    ProjectMember.__table__,
                     AuditTask.__table__,
                     AuditIssue.__table__,
                 ],
@@ -673,6 +645,7 @@ async def task_report_client(monkeypatch):
                     owner,
                     User(id=OTHER_USER_ID, email="other@example.org", hashed_password="unused"),
                     Project(id=PROJECT_ID, name="审计示例", owner_id=USER_ID),
+                    Project(id="private-project", name="Private", owner_id=OTHER_USER_ID),
                 ]
             )
             db.add_all(
@@ -698,7 +671,7 @@ async def task_report_client(monkeypatch):
                     ),
                     AuditTask(
                         id="private",
-                        project_id=PROJECT_ID,
+                        project_id="private-project",
                         created_by=OTHER_USER_ID,
                         task_type="repository",
                     ),

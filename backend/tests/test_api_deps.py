@@ -6,17 +6,16 @@ Covers:
 - get_current_active_superuser: non-superuser rejection
 """
 
-import asyncio
-from datetime import timedelta
+from datetime import UTC, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
 from jose import jwt
 
-from app.api.deps import get_current_user, get_current_active_superuser
-from app.core.security import ALGORITHM, create_access_token
-
+# isort: split
+from app.api.deps import get_current_active_superuser, get_current_user
+from app.core.security import ALGORITHM
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -25,14 +24,16 @@ from app.core.security import ALGORITHM, create_access_token
 SECRET_KEY = "test_secret_key_for_testing_1234567890"
 
 
-def _make_token(subject: str, secret_key: str = SECRET_KEY, expires_delta: timedelta | None = None) -> str:
+def _make_token(
+    subject: str, secret_key: str = SECRET_KEY, expires_delta: timedelta | None = None
+) -> str:
     """Encode a JWT directly so we control every field."""
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     if expires_delta:
-        expire = datetime.now(timezone.utc) + expires_delta
+        expire = datetime.now(UTC) + expires_delta
     else:
-        expire = datetime.now(timezone.utc) + timedelta(hours=1)
+        expire = datetime.now(UTC) + timedelta(hours=1)
     payload = {"exp": expire, "sub": subject}
     return jwt.encode(payload, secret_key, algorithm=ALGORITHM)
 
@@ -57,6 +58,7 @@ def _mock_user(
     u.id = user_id
     u.is_active = is_active
     u.is_superuser = is_superuser
+    u.role = "admin" if is_superuser else "member"
     return u
 
 
@@ -66,7 +68,6 @@ def _mock_user(
 
 
 class TestGetCurrentUser:
-
     @pytest.mark.asyncio
     async def test_valid_token_returns_user(self):
         token = _make_token("user-123")
@@ -124,7 +125,7 @@ class TestGetCurrentUser:
         assert exc_info.value.status_code == 404
 
     @pytest.mark.asyncio
-    async def test_inactive_user_raises_400(self):
+    async def test_inactive_user_raises_403(self):
         token = _make_token("inactive-user")
         user = _mock_user(user_id="inactive-user", is_active=False)
         db = _mock_db(user=user)
@@ -133,7 +134,7 @@ class TestGetCurrentUser:
             with pytest.raises(HTTPException) as exc_info:
                 await get_current_user(db=db, token=token)
 
-        assert exc_info.value.status_code == 400
+        assert exc_info.value.status_code == 403
 
     @pytest.mark.asyncio
     async def test_token_with_nonexistent_sub_raises_404(self):
@@ -154,7 +155,6 @@ class TestGetCurrentUser:
 
 
 class TestGetCurrentActiveSuperuser:
-
     @pytest.mark.asyncio
     async def test_superuser_passes(self):
         user = _mock_user(is_superuser=True)
@@ -162,8 +162,8 @@ class TestGetCurrentActiveSuperuser:
         assert result is user
 
     @pytest.mark.asyncio
-    async def test_non_superuser_raises_400(self):
+    async def test_non_superuser_raises_403(self):
         user = _mock_user(is_superuser=False)
         with pytest.raises(HTTPException) as exc_info:
             await get_current_active_superuser(current_user=user)
-        assert exc_info.value.status_code == 400
+        assert exc_info.value.status_code == 403

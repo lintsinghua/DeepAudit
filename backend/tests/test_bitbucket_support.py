@@ -7,13 +7,15 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
+
+# isort: split
 from app.api.v1.endpoints import agent_tasks, config
 from app.core.encryption import SENSITIVE_OTHER_FIELDS, decrypt_config, encrypt_config
 from app.models.audit import AuditTask
 from app.services import scanner
 from app.services.audit_engine import workspace_loader
 from app.utils import git_transport, repo_utils
-from sqlalchemy.ext.asyncio import AsyncSession
 
 REPO = "https://bitbucket.org/ws/repo"
 API = "https://api.bitbucket.org/2.0/repositories/ws/repo"
@@ -204,7 +206,9 @@ async def test_incomplete_bitbucket_listing_never_returns_partial_results(monkey
 async def test_scan_uses_same_auth_for_tree_and_raw_file(
     monkeypatch, public_git_dns, token, header
 ):
-    task = AuditTask(id="audit", project_id="p", status="pending", branch_name="main")
+    task = AuditTask(
+        id="audit", project_id="p", created_by="owner", status="pending", branch_name="main"
+    )
     project = SimpleNamespace(
         source_type="repository",
         repository_type="bitbucket",
@@ -212,8 +216,10 @@ async def test_scan_uses_same_auth_for_tree_and_raw_file(
         default_branch="main",
     )
     db = MagicMock(spec=AsyncSession)
-    db.get.side_effect = [task, project]
-    db.scalar.return_value = False
+    project.id = task.project_id
+    project.owner_id = task.created_by
+    creator = SimpleNamespace(id=task.created_by, role="member", is_active=True)
+    db.get.side_effect = [task, project, creator]
 
     @asynccontextmanager
     async def session():

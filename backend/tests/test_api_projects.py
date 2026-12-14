@@ -17,6 +17,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
+from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+# isort: split
 from app.api import deps
 from app.api.v1.endpoints.projects import (
     ProjectCreate,
@@ -31,12 +35,10 @@ from app.api.v1.endpoints.projects import (
 )
 from app.db.base import Base
 from app.db.session import get_db
-from app.models.project import Project
+from app.models.project import Project, ProjectMember
 from app.models.user import User
 from app.models.user_config import UserConfig
 from app.utils import git_transport
-from fastapi import HTTPException
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -51,6 +53,7 @@ def _make_user(user_id=USER_ID, is_superuser=False):
     user = MagicMock()
     user.id = user_id
     user.is_superuser = is_superuser
+    user.role = "admin" if is_superuser else "member"
     return user
 
 
@@ -61,7 +64,7 @@ def _make_project(
     source_type="repository",
     repo_url="https://github.com/test/repo",
 ):
-    proj = MagicMock()
+    proj = MagicMock(spec=Project)
     proj.id = project_id
     proj.name = "Test Project"
     proj.description = "A test project"
@@ -83,15 +86,6 @@ def _make_project(
     return proj
 
 
-def _scalar_result(obj):
-    """Build a mock SQLAlchemy result that returns obj via scalars().first()."""
-    result = MagicMock()
-    scalars = MagicMock()
-    scalars.first.return_value = obj
-    result.scalars.return_value = scalars
-    return result
-
-
 def _scalars_all_result(objects):
     """Build a mock SQLAlchemy result that returns a list via scalars().all()."""
     result = MagicMock()
@@ -107,8 +101,10 @@ def _mock_db_for_create():
     db.add = MagicMock()
     db.commit = AsyncMock()
 
-    async def fake_refresh(obj):
+    async def fake_refresh(obj, **kwargs):
         obj.id = "new-proj-001"
+        obj.created_at = datetime.now(UTC)
+        obj.is_active = True
 
     db.refresh = AsyncMock(side_effect=fake_refresh)
     return db
@@ -178,7 +174,12 @@ async def projects_client(monkeypatch):
         async with engine.begin() as conn:
             await conn.run_sync(
                 Base.metadata.create_all,
-                tables=[User.__table__, Project.__table__, UserConfig.__table__],
+                tables=[
+                    User.__table__,
+                    Project.__table__,
+                    ProjectMember.__table__,
+                    UserConfig.__table__,
+                ],
             )
         async with async_sessionmaker(engine, expire_on_commit=False)() as db:
             owner = User(id=USER_ID, email="owner@example.org", hashed_password="unused")
@@ -357,7 +358,8 @@ class TestReadProject:
         """Returns project when it exists and belongs to current user."""
         proj = _make_project()
         db = AsyncMock()
-        db.execute.return_value = _scalar_result(proj)
+        db.get.return_value = proj
+        db.scalar.return_value = None
 
         user = _make_user()
         result = await read_project(id="proj-001", db=db, current_user=user)
@@ -368,7 +370,7 @@ class TestReadProject:
     async def test_read_project_not_found(self):
         """Raises 404 when project does not exist."""
         db = AsyncMock()
-        db.execute.return_value = _scalar_result(None)
+        db.get.return_value = None
 
         user = _make_user()
         with pytest.raises(HTTPException) as exc_info:
@@ -381,7 +383,8 @@ class TestReadProject:
         """Raises 403 when project belongs to another user."""
         proj = _make_project(owner_id=OTHER_USER_ID)
         db = AsyncMock()
-        db.execute.return_value = _scalar_result(proj)
+        db.get.return_value = proj
+        db.scalar.return_value = None
 
         user = _make_user()
         with pytest.raises(HTTPException) as exc_info:
@@ -400,7 +403,8 @@ class TestUpdateProject:
         """Successfully update a project's name."""
         proj = _make_project()
         db = AsyncMock()
-        db.execute.return_value = _scalar_result(proj)
+        db.get.return_value = proj
+        db.scalar.return_value = None
 
         user = _make_user()
         update = ProjectUpdate(name="Updated Name")
@@ -413,7 +417,7 @@ class TestUpdateProject:
     async def test_update_project_not_found(self):
         """Raises 404 when project does not exist."""
         db = AsyncMock()
-        db.execute.return_value = _scalar_result(None)
+        db.get.return_value = None
 
         user = _make_user()
         update = ProjectUpdate(name="New Name")
@@ -426,7 +430,8 @@ class TestUpdateProject:
         """Raises 403 when updating another user's project."""
         proj = _make_project(owner_id=OTHER_USER_ID)
         db = AsyncMock()
-        db.execute.return_value = _scalar_result(proj)
+        db.get.return_value = proj
+        db.scalar.return_value = None
 
         user = _make_user()
         update = ProjectUpdate(name="Hacked")
@@ -439,7 +444,8 @@ class TestUpdateProject:
         """Programming languages list is serialized to JSON on update."""
         proj = _make_project()
         db = AsyncMock()
-        db.execute.return_value = _scalar_result(proj)
+        db.get.return_value = proj
+        db.scalar.return_value = None
 
         user = _make_user()
         update = ProjectUpdate(programming_languages=["python", "javascript"])
@@ -459,7 +465,8 @@ class TestDeleteProject:
         """Soft-deletes a project by setting is_active=False."""
         proj = _make_project(is_active=True)
         db = AsyncMock()
-        db.execute.return_value = _scalar_result(proj)
+        db.get.return_value = proj
+        db.scalar.return_value = None
 
         user = _make_user()
         result = await delete_project(id="proj-001", db=db, current_user=user)
@@ -472,7 +479,7 @@ class TestDeleteProject:
     async def test_soft_delete_not_found(self):
         """Raises 404 when project does not exist."""
         db = AsyncMock()
-        db.execute.return_value = _scalar_result(None)
+        db.get.return_value = None
 
         user = _make_user()
         with pytest.raises(HTTPException) as exc_info:
@@ -484,7 +491,8 @@ class TestDeleteProject:
         """Raises 403 when deleting another user's project."""
         proj = _make_project(owner_id=OTHER_USER_ID)
         db = AsyncMock()
-        db.execute.return_value = _scalar_result(proj)
+        db.get.return_value = proj
+        db.scalar.return_value = None
 
         user = _make_user()
         with pytest.raises(HTTPException) as exc_info:
@@ -503,7 +511,8 @@ class TestRestoreProject:
         """Restores a soft-deleted project."""
         proj = _make_project(is_active=False)
         db = AsyncMock()
-        db.execute.return_value = _scalar_result(proj)
+        db.get.return_value = proj
+        db.scalar.return_value = None
 
         user = _make_user()
         result = await restore_project(id="proj-001", db=db, current_user=user)
@@ -515,7 +524,7 @@ class TestRestoreProject:
     async def test_restore_not_found(self):
         """Raises 404 when project does not exist."""
         db = AsyncMock()
-        db.execute.return_value = _scalar_result(None)
+        db.get.return_value = None
 
         user = _make_user()
         with pytest.raises(HTTPException) as exc_info:
@@ -527,7 +536,8 @@ class TestRestoreProject:
         """Raises 403 when restoring another user's project."""
         proj = _make_project(owner_id=OTHER_USER_ID)
         db = AsyncMock()
-        db.execute.return_value = _scalar_result(proj)
+        db.get.return_value = proj
+        db.scalar.return_value = None
 
         user = _make_user()
         with pytest.raises(HTTPException) as exc_info:
@@ -546,7 +556,8 @@ class TestPermanentlyDeleteProject:
         """Permanently deletes a repository project."""
         proj = _make_project()
         db = AsyncMock()
-        db.execute.return_value = _scalar_result(proj)
+        db.get.return_value = proj
+        db.scalar.return_value = None
 
         user = _make_user()
         result = await permanently_delete_project(id="proj-001", db=db, current_user=user)
@@ -560,7 +571,8 @@ class TestPermanentlyDeleteProject:
         """ZIP projects have their zip files cleaned up on permanent delete."""
         proj = _make_project(source_type="zip")
         db = AsyncMock()
-        db.execute.return_value = _scalar_result(proj)
+        db.get.return_value = proj
+        db.scalar.return_value = None
 
         user = _make_user()
         with patch(
@@ -575,7 +587,7 @@ class TestPermanentlyDeleteProject:
     async def test_permanent_delete_not_found(self):
         """Raises 404 when project does not exist."""
         db = AsyncMock()
-        db.execute.return_value = _scalar_result(None)
+        db.get.return_value = None
 
         user = _make_user()
         with pytest.raises(HTTPException) as exc_info:
@@ -587,7 +599,8 @@ class TestPermanentlyDeleteProject:
         """Raises 403 when permanently deleting another user's project."""
         proj = _make_project(owner_id=OTHER_USER_ID)
         db = AsyncMock()
-        db.execute.return_value = _scalar_result(proj)
+        db.get.return_value = proj
+        db.scalar.return_value = None
 
         user = _make_user()
         with pytest.raises(HTTPException) as exc_info:

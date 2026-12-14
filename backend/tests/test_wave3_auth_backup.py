@@ -12,9 +12,15 @@ from threading import get_ident
 import httpx
 import pytest
 import sqlalchemy as sa
-from alembic import command
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
+from cryptography.fernet import Fernet, InvalidToken
+from fastapi import FastAPI
+from jose import jwt
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+# isort: split
+from alembic import command
 from app.api import deps
 from app.api.v1.endpoints import auth, database, users
 from app.core import encryption, security
@@ -32,10 +38,6 @@ from app.models import (
 )
 from app.schemas.user import UserUpdate
 from app.services import zip_storage
-from cryptography.fernet import Fernet, InvalidToken
-from fastapi import FastAPI
-from jose import jwt
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 
 @pytest.fixture(scope="module")
@@ -64,6 +66,7 @@ async def sessions(tmp_path, monkeypatch, password_hash):
                         email=f"{name}@example.org",
                         hashed_password=password_hash,
                         is_superuser=name == "admin",
+                        role="admin" if name == "admin" else "member",
                     )
                 )
             await db.commit()

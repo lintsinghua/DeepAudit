@@ -5,7 +5,7 @@ import shutil
 import uuid
 import zipfile
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import (
     APIRouter,
@@ -18,7 +18,7 @@ from fastapi import (
     UploadFile,
 )
 from pydantic import BaseModel
-from sqlalchemy import func, or_
+from sqlalchemy import func, or_, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
@@ -31,10 +31,18 @@ from app.core.encryption import (
     decrypt_config,
     decrypt_sensitive_data,
 )
+from app.core.permissions import (
+    ProjectPermission,
+    accessible_projects_filter,
+    compute_project_capabilities,
+    is_system_admin,
+    require_project_permission,
+    resolve_project_role,
+)
 from app.db.session import AsyncSessionLocal, get_db
 from app.models.agent_task import AgentFinding, AgentTask, AgentTaskStatus
 from app.models.audit import AuditIssue, AuditTask
-from app.models.project import Project
+from app.models.project import Project, ProjectMember
 from app.models.user import User
 from app.models.user_config import UserConfig
 from app.services.archive import MAX_ARCHIVE_BYTES
@@ -119,9 +127,18 @@ class ProjectResponse(BaseModel):
     created_at: datetime
     updated_at: datetime | None = None
     owner: OwnerSchema | None = None
+    current_user_role: str | None = None
+    capabilities: dict[str, bool] | None = None
 
     class Config:
         from_attributes = True
+
+
+def _serialize_project(project: Project, effective_role: str | None) -> ProjectResponse:
+    response = ProjectResponse.model_validate(project)
+    response.current_user_role = effective_role
+    response.capabilities = compute_project_capabilities(effective_role)
+    return response
 
 
 class StatsResponse(BaseModel):
@@ -165,8 +182,10 @@ async def create_project(
     )
     db.add(project)
     await db.commit()
-    await db.refresh(project)
-    return project
+    await db.refresh(
+        project, attribute_names=["id", "created_at", "updated_at", "is_active", "owner"]
+    )
+    return _serialize_project(project, "owner")
 
 
 @router.get("/", response_model=list[ProjectResponse])
@@ -179,13 +198,17 @@ async def read_projects(
     search: Annotated[str | None, Query()] = None,
     source_type: Annotated[str | None, Query()] = None,
     response: Response = None,
+    scope: Annotated[Literal["mine", "all"], Query()] = "all",
 ) -> Any:
     """
     Retrieve projects for current user.
     """
-    filters = [Project.owner_id == current_user.id]
+    filters = [accessible_projects_filter(current_user, scope=scope)]
     if not include_deleted:
         filters.append(Project.is_active.is_(True))
+    elif not is_system_admin(current_user):
+        # include_deleted must not expose another owner's recycle bin.
+        filters.append(or_(Project.is_active.is_(True), Project.owner_id == current_user.id))
     if source_type in ("repository", "zip"):
         filters.append(Project.source_type == source_type)
     term = (search or "").strip()
@@ -213,7 +236,20 @@ async def read_projects(
         .limit(limit)
     )
     result = await db.execute(query)
-    return result.scalars().all()
+    projects = result.scalars().all()
+    member_roles = {}
+    shared_ids = [p.id for p in projects if p.owner_id != current_user.id]
+    if shared_ids and not is_system_admin(current_user):
+        memberships = await db.execute(
+            select(ProjectMember.project_id, ProjectMember.role).where(
+                ProjectMember.project_id.in_(shared_ids), ProjectMember.user_id == current_user.id
+            )
+        )
+        member_roles = dict(iter(memberships))
+    return [
+        _serialize_project(p, resolve_project_role(p, current_user, member_roles.get(p.id)))
+        for p in projects
+    ]
 
 
 @router.get("/deleted", response_model=list[ProjectResponse])
@@ -224,93 +260,71 @@ async def read_deleted_projects(
     """
     Retrieve deleted (soft-deleted) projects for current user.
     """
-    result = await db.execute(
-        select(Project)
-        .options(selectinload(Project.owner))
-        .where(Project.owner_id == current_user.id)
-        .where(Project.is_active.is_(False))
-        .order_by(Project.updated_at.desc())
-    )
-    return result.scalars().all()
+    query = select(Project).options(selectinload(Project.owner)).where(Project.is_active.is_(False))
+    if not is_system_admin(current_user):
+        query = query.where(Project.owner_id == current_user.id)
+    projects = await db.scalars(query.order_by(Project.updated_at.desc()))
+    return [_serialize_project(p, resolve_project_role(p, current_user)) for p in projects]
 
 
 @router.get("/stats", response_model=StatsResponse)
 async def get_stats(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
+    scope: Annotated[Literal["mine", "all"], Query()] = "all",
 ) -> Any:
-    """
-    Get statistics for current user.
-    """
-    # 只统计当前用户的项目
-    projects_result = await db.execute(select(Project).where(Project.owner_id == current_user.id))
-    projects = projects_result.scalars().all()
-    project_ids = [p.id for p in projects]
+    """Get statistics for accessible projects."""
+    # System admins can have instance-wide scope. Aggregate in SQL without materializing
+    # every issue, finding or task ID in the API process.
+    visible = accessible_projects_filter(current_user, scope=scope)
+    project_ids = select(Project.id).where(visible)
+    total_projects, active_projects = (
+        await db.execute(
+            select(func.count(Project.id), func.count().filter(Project.is_active.is_(True))).where(
+                visible
+            )
+        )
+    ).one()
 
-    # 统计旧的 AuditTask
-    tasks_result = await db.execute(
-        select(AuditTask).where(AuditTask.project_id.in_(project_ids))
-        if project_ids
-        else select(AuditTask).where(False)
-    )
-    tasks = tasks_result.scalars().all()
-    task_ids = [t.id for t in tasks]
+    audit_scope = AuditTask.project_id.in_(project_ids)
+    agent_scope = AgentTask.project_id.in_(project_ids)
+    tasks = union_all(
+        select(AuditTask.status, AuditTask.quality_score).where(audit_scope),
+        select(AgentTask.status, AgentTask.quality_score).where(agent_scope),
+    ).subquery()
+    completed = tasks.c.status == AgentTaskStatus.COMPLETED
+    total_tasks, completed_tasks, avg_quality_score = (
+        await db.execute(
+            select(
+                func.count(),
+                func.count().filter(completed),
+                func.avg(tasks.c.quality_score).filter(completed, tasks.c.quality_score > 0),
+            ).select_from(tasks)
+        )
+    ).one()
 
-    # 统计旧的 AuditIssue
-    issues_result = await db.execute(
-        select(AuditIssue).where(AuditIssue.task_id.in_(task_ids))
-        if task_ids
-        else select(AuditIssue).where(False)
-    )
-    issues = issues_result.scalars().all()
-
-    # 🔥 同时统计新的 AgentTask
-    agent_tasks_result = await db.execute(
-        select(AgentTask).where(AgentTask.project_id.in_(project_ids))
-        if project_ids
-        else select(AgentTask).where(False)
-    )
-    agent_tasks = agent_tasks_result.scalars().all()
-    agent_task_ids = [t.id for t in agent_tasks]
-
-    # 🔥 统计 AgentFinding
-    agent_findings_result = await db.execute(
-        select(AgentFinding).where(AgentFinding.task_id.in_(agent_task_ids))
-        if agent_task_ids
-        else select(AgentFinding).where(False)
-    )
-    agent_findings = agent_findings_result.scalars().all()
-
-    # 合并统计（旧任务 + 新 Agent 任务）
-    total_tasks = len(tasks) + len(agent_tasks)
-    completed_tasks = len([t for t in tasks if t.status == "completed"]) + len(
-        [t for t in agent_tasks if t.status == AgentTaskStatus.COMPLETED]
-    )
-    total_issues = len(issues) + len(agent_findings)
-    resolved_issues = len([i for i in issues if i.status == "resolved"]) + len(
-        [f for f in agent_findings if f.status in ("fixed", "wont_fix", "false_positive")]
-    )
-
-    # 计算平均质量分（只统计已完成且有质量分的任务）
-    quality_scores = [
-        t.quality_score
-        for t in tasks
-        if t.status == "completed" and t.quality_score and t.quality_score > 0
-    ] + [
-        t.quality_score
-        for t in agent_tasks
-        if t.status == AgentTaskStatus.COMPLETED and t.quality_score and t.quality_score > 0
-    ]
-    avg_quality_score = sum(quality_scores) / len(quality_scores) if quality_scores else 0.0
+    issues = union_all(
+        select((AuditIssue.status == "resolved").label("resolved"))
+        .join(AuditTask, AuditIssue.task_id == AuditTask.id)
+        .where(audit_scope),
+        select(AgentFinding.status.in_(("fixed", "wont_fix", "false_positive")))
+        .join(AgentTask, AgentFinding.task_id == AgentTask.id)
+        .where(agent_scope),
+    ).subquery()
+    total_issues, resolved_issues = (
+        await db.execute(
+            select(func.count(), func.count().filter(issues.c.resolved)).select_from(issues)
+        )
+    ).one()
 
     return {
-        "total_projects": len(projects),
-        "active_projects": len([p for p in projects if p.is_active]),
+        "total_projects": total_projects,
+        "active_projects": active_projects,
         "total_tasks": total_tasks,
         "completed_tasks": completed_tasks,
         "total_issues": total_issues,
         "resolved_issues": resolved_issues,
-        "avg_quality_score": avg_quality_score,
+        "avg_quality_score": avg_quality_score or 0.0,
     }
 
 
@@ -323,18 +337,11 @@ async def read_project(
     """
     Get project by ID.
     """
-    result = await db.execute(
-        select(Project).options(selectinload(Project.owner)).where(Project.id == id)
+    project, role = await require_project_permission(
+        db, id, current_user, ProjectPermission.VIEW, load_owner=True, detail="无权查看此项目"
     )
-    project = result.scalars().first()
-    if not project:
-        raise HTTPException(status_code=404, detail="项目不存在")
 
-    # 检查权限：只有项目所有者可以查看
-    if project.owner_id != current_user.id:
-        raise HTTPException(status_code=403, detail="无权查看此项目")
-
-    return project
+    return _serialize_project(project, role)
 
 
 @router.put("/{id}", response_model=ProjectResponse)
@@ -350,14 +357,14 @@ async def update_project(
     """
     import json
 
-    result = await db.execute(select(Project).where(Project.id == id))
-    project = result.scalars().first()
-    if not project:
-        raise HTTPException(status_code=404, detail="项目不存在")
-
-    # 检查权限：只有项目所有者可以更新
-    if project.owner_id != current_user.id:
-        raise HTTPException(status_code=403, detail="无权更新此项目")
+    project, role = await require_project_permission(
+        db,
+        id,
+        current_user,
+        ProjectPermission.EDIT_PROJECT,
+        load_owner=True,
+        detail="无权更新此项目",
+    )
 
     update_data = project_in.model_dump(exclude_unset=True)
     if {"source_type", "repository_type", "repository_url"} & update_data.keys():
@@ -376,7 +383,7 @@ async def update_project(
     project.updated_at = datetime.now(UTC)
     await db.commit()
     await db.refresh(project)
-    return project
+    return _serialize_project(project, role)
 
 
 @router.delete("/{id}")
@@ -388,14 +395,9 @@ async def delete_project(
     """
     Soft delete project.
     """
-    result = await db.execute(select(Project).where(Project.id == id))
-    project = result.scalars().first()
-    if not project:
-        raise HTTPException(status_code=404, detail="项目不存在")
-
-    # 检查权限：只有项目所有者可以删除
-    if project.owner_id != current_user.id:
-        raise HTTPException(status_code=403, detail="无权删除此项目")
+    project, _ = await require_project_permission(
+        db, id, current_user, ProjectPermission.DELETE_PROJECT, detail="无权删除此项目"
+    )
 
     project.is_active = False
     project.updated_at = datetime.now(UTC)
@@ -412,14 +414,9 @@ async def restore_project(
     """
     Restore soft-deleted project.
     """
-    result = await db.execute(select(Project).where(Project.id == id))
-    project = result.scalars().first()
-    if not project:
-        raise HTTPException(status_code=404, detail="项目不存在")
-
-    # 检查权限：只有项目所有者可以恢复
-    if project.owner_id != current_user.id:
-        raise HTTPException(status_code=403, detail="无权恢复此项目")
+    project, _ = await require_project_permission(
+        db, id, current_user, ProjectPermission.DELETE_PROJECT, detail="无权恢复此项目"
+    )
 
     project.is_active = True
     project.updated_at = datetime.now(UTC)
@@ -436,14 +433,9 @@ async def permanently_delete_project(
     """
     Permanently delete project.
     """
-    result = await db.execute(select(Project).where(Project.id == id))
-    project = result.scalars().first()
-    if not project:
-        raise HTTPException(status_code=404, detail="项目不存在")
-
-    # 检查权限：只有项目所有者可以永久删除
-    if project.owner_id != current_user.id:
-        raise HTTPException(status_code=403, detail="无权永久删除此项目")
+    project, _ = await require_project_permission(
+        db, id, current_user, ProjectPermission.DELETE_PROJECT, detail="无权永久删除此项目"
+    )
 
     # 如果是ZIP类型项目，删除关联的ZIP文件和元数据
     if project.source_type == "zip":
@@ -472,13 +464,9 @@ async def get_project_files(
     - branch: 指定仓库分支（仅对仓库类型项目有效）
     - exclude_patterns: JSON 格式的排除模式数组，如 ["node_modules/**", "*.log"]
     """
-    project = await db.get(Project, id)
-    if not project:
-        raise HTTPException(status_code=404, detail="项目不存在")
-
-    # Check permissions
-    if project.owner_id != current_user.id:
-        raise HTTPException(status_code=403, detail="无权查看此项目")
+    project, _ = await require_project_permission(
+        db, id, current_user, ProjectPermission.VIEW, detail="无权查看此项目"
+    )
 
     # 解析排除模式
     parsed_exclude_patterns = []
@@ -562,7 +550,7 @@ async def get_project_files(
             else:
                 # 使用API方式获取文件列表
                 token = repository_token(
-                    repo_type, other_config, is_superuser=current_user.is_superuser
+                    repo_type, other_config, is_superuser=is_system_admin(current_user)
                 )
 
                 if repo_type == "github":
@@ -622,12 +610,10 @@ async def scan_project(
     """
     Start a scan task.
     """
-    project = await db.get(Project, id)
-    if not project:
-        raise HTTPException(status_code=404, detail="项目不存在")
+    project, _ = await require_project_permission(
+        db, id, current_user, ProjectPermission.SCAN, detail="无权扫描此项目"
+    )
 
-    if project.owner_id != current_user.id:
-        raise HTTPException(status_code=403, detail="无权扫描此项目")
     if project.source_type == "repository":
         await _require_git_url(project.repository_url, project.repository_type)
 
@@ -697,12 +683,9 @@ async def get_project_zip_info(
     """
     获取项目ZIP文件信息
     """
-    project = await db.get(Project, id)
-    if not project:
-        raise HTTPException(status_code=404, detail="项目不存在")
-
-    if project.owner_id != current_user.id and not current_user.is_superuser:
-        raise HTTPException(status_code=403, detail="无权查看此项目")
+    project, _ = await require_project_permission(
+        db, id, current_user, ProjectPermission.VIEW, detail="无权查看此项目"
+    )
 
     # 获取元数据
     meta = await get_project_zip_meta(id, owner_id=project.owner_id)
@@ -729,13 +712,14 @@ async def upload_project_zip(
     """
     if not is_valid_project_id(id):
         raise HTTPException(status_code=400, detail="无效的项目 ID")
-    project = await db.get(Project, id, with_for_update=True)
-    if not project:
-        raise HTTPException(status_code=404, detail="项目不存在")
-
-    # 检查权限
-    if project.owner_id != current_user.id:
-        raise HTTPException(status_code=403, detail="无权操作此项目")
+    project, _ = await require_project_permission(
+        db,
+        id,
+        current_user,
+        ProjectPermission.MANAGE_SOURCE,
+        for_update=True,
+        detail="无权操作此项目",
+    )
 
     # 检查项目类型
     if project.source_type != "zip":
@@ -782,13 +766,9 @@ async def delete_project_zip_file(
     """
     删除项目ZIP文件
     """
-    project = await db.get(Project, id)
-    if not project:
-        raise HTTPException(status_code=404, detail="项目不存在")
-
-    # 检查权限
-    if project.owner_id != current_user.id:
-        raise HTTPException(status_code=403, detail="无权操作此项目")
+    project, _ = await require_project_permission(
+        db, id, current_user, ProjectPermission.MANAGE_SOURCE, detail="无权操作此项目"
+    )
 
     deleted = await delete_project_zip(id)
 
@@ -810,11 +790,9 @@ async def get_project_branches(
     """
     获取项目仓库的分支列表
     """
-    project = await db.get(Project, id)
-    if not project:
-        raise HTTPException(status_code=404, detail="项目不存在")
-    if project.owner_id != current_user.id and not current_user.is_superuser:
-        raise HTTPException(status_code=403, detail="无权查看此项目")
+    project, _ = await require_project_permission(
+        db, id, current_user, ProjectPermission.VIEW, detail="无权查看此项目"
+    )
 
     # 检查是否为仓库类型项目
     if project.source_type != "repository":
@@ -833,7 +811,7 @@ async def get_project_branches(
         other_config = decrypt_config(json.loads(config.other_config), SENSITIVE_OTHER_FIELDS)
 
     repo_type = project.repository_type or "other"
-    token = repository_token(repo_type, other_config, is_superuser=current_user.is_superuser)
+    token = repository_token(repo_type, other_config, is_superuser=is_system_admin(current_user))
 
     # 详细日志
     print(f"[Branch] 项目: {project.name}, 类型: {repo_type}")

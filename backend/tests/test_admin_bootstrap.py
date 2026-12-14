@@ -5,6 +5,7 @@ import pytest
 from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession
 
+# isort: split
 from app.core.security import get_password_hash, verify_password
 from app.db import init_db as bootstrap
 from app.main import app
@@ -27,10 +28,12 @@ def configure(monkeypatch):
 
 
 async def test_bootstrap_then_restart_preserves_the_admin(db, configure):
+    db.get_bind.return_value.dialect.name = "postgresql"
     password = "operator-chosen-test-password"
     configure("owner@example.com", password)
     db.scalar.side_effect = [None, None]
     await bootstrap.ensure_admin(db)
+    assert str(db.execute.await_args.args[0]) == "LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE"
     user = db.add.call_args.args[0]
     assert user.email == "owner@example.com"
     assert user.is_superuser and user.is_active and user.role == "admin"
@@ -42,13 +45,16 @@ async def test_bootstrap_then_restart_preserves_the_admin(db, configure):
     db.add.assert_called_once()
 
 
-@pytest.mark.parametrize(("email", "password"), [
-    (None, None),
-    ("owner@example.com", None),
-    (None, "long-enough-for-this-test"),
-    ("owner@example.com", "short"),
-    ("owner@example.com", "密" * 25),
-])
+@pytest.mark.parametrize(
+    ("email", "password"),
+    [
+        (None, None),
+        ("owner@example.com", None),
+        (None, "long-enough-for-this-test"),
+        ("owner@example.com", "short"),
+        ("owner@example.com", "密" * 25),
+    ],
+)
 async def test_invalid_bootstrap_stops_without_creating_user(db, configure, email, password):
     configure(email, password)
     db.scalar.return_value = None
@@ -68,9 +74,15 @@ async def test_existing_email_cannot_be_promoted(db, configure):
 async def test_upgrade_retires_weak_credential_even_if_bootstrap_is_missing(db, configure):
     configure()
     weak_hash = get_password_hash(bootstrap.LEGACY_DEMO_PASSWORD)
-    user = User(id="original-owner", email=bootstrap.LEGACY_DEMO_EMAIL,
-                hashed_password=weak_hash, is_active=True, is_superuser=True)
-    db.scalars.return_value = [user]
+    user = User(
+        id="original-owner",
+        email=bootstrap.LEGACY_DEMO_EMAIL,
+        hashed_password=weak_hash,
+        is_active=True,
+        is_superuser=True,
+        role="admin",
+    )
+    db.scalars.side_effect = [[user], []]
     db.scalar.return_value = None
     with pytest.raises(RuntimeError, match="BOOTSTRAP_ADMIN_EMAIL"):
         await bootstrap.init_db(db)
@@ -84,11 +96,19 @@ async def test_upgrade_retires_weak_credential_even_if_bootstrap_is_missing(db, 
 async def test_upgrade_keeps_rotated_credentials_and_seeds_system_templates(db, configure):
     configure()
     rotated_hash = get_password_hash("a-rotated-private-password")
-    user = User(id="owner", email=bootstrap.LEGACY_DEMO_EMAIL, hashed_password=rotated_hash,
-                is_active=True, is_superuser=True)
-    db.scalars.return_value = [user]
+    user = User(
+        id="owner",
+        email=bootstrap.LEGACY_DEMO_EMAIL,
+        hashed_password=rotated_hash,
+        is_active=True,
+        is_superuser=True,
+        role="admin",
+    )
+    db.scalars.side_effect = [[user], []]
     db.scalar.return_value = user.id
-    with patch("app.services.init_templates.init_templates_and_rules", new_callable=AsyncMock) as seed:
+    with patch(
+        "app.services.init_templates.init_templates_and_rules", new_callable=AsyncMock
+    ) as seed:
         await bootstrap.init_db(db)
     seed.assert_awaited_once_with(db)
     assert user.is_active and user.hashed_password == rotated_hash
@@ -108,7 +128,9 @@ async def test_public_index_and_startup_logs_contain_no_credentials(db, configur
     ):
         sessions.return_value.__aenter__.return_value = db
         async with app.router.lifespan_context(app):
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as client:
                 response = await client.get("/")
     assert response.status_code == 200
     assert response.json() == {"message": "Welcome to DeepAudit API", "docs": "/docs"}
