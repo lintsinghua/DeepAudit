@@ -44,7 +44,9 @@ import {
 } from "lucide-react";
 import { api } from "@/shared/config/database";
 import { validateZipFile } from "@/features/projects/services";
-import type { Project, CreateProjectForm } from "@/shared/types";
+import { useAuth } from "@/shared/context/AuthContext";
+import { getProjectCapabilities, getProjectRole, projectRoleLabels } from "@/shared/utils/permissions";
+import type { Project, ProjectScope, CreateProjectForm } from "@/shared/types";
 import { uploadZipFile, getZipFileInfo, type ZipFileMeta } from "@/shared/utils/zipStorage";
 import { defaultRepositoryPlatform, isRepositoryProject, isZipProject, getSourceTypeBadge, repositoryUrlPlaceholder, withRepositoryUrl } from "@/shared/utils/projectUtils";
 import { Link } from "react-router-dom";
@@ -62,6 +64,8 @@ export default function Projects() {
     if (platform === "other") return translate("projects:forSshKeyAuthenticationUseAnSshUrlStarting");
     return translate("projects:forTokenAuthenticationUseAnHttpsUrl");
   };
+  const { user, isAdmin } = useAuth();
+  const [scope, setScope] = useState<ProjectScope>("all");
   const [projects, setProjects] = useState<Project[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -88,6 +92,7 @@ export default function Projects() {
   const [projectToDelete, setProjectToDelete] = useState<Project | null>(null);
   const [showEditDialog, setShowEditDialog] = useState(false);
   const [projectToEdit, setProjectToEdit] = useState<Project | null>(null);
+  const editCaps = getProjectCapabilities(projectToEdit, user);
   const [editForm, setEditForm] = useState<CreateProjectForm>({
     name: "",
     description: "",
@@ -144,6 +149,7 @@ export default function Projects() {
     api.getProjectsPage({
       skip: (page - 1) * PAGE_SIZE,
       limit: PAGE_SIZE,
+      ...(isAdmin && { scope }),
       search: search || undefined,
       source_type: sourceType === "all" ? undefined : sourceType,
     }).then(({ items, total }) => {
@@ -162,7 +168,7 @@ export default function Projects() {
       setListStatus("error");
     });
     return () => { ignore = true; };
-  }, [page, trimmedSearch, search, sourceType, listVersion]);
+  }, [page, trimmedSearch, search, sourceType, listVersion, isAdmin, scope]);
 
   const refreshProjects = () => setListVersion(version => version + 1);
 
@@ -360,7 +366,7 @@ export default function Projects() {
   };
 
   const handleSaveEdit = async () => {
-    if (!projectToEdit) return;
+    if (!projectToEdit || !editCaps.can_edit) return;
 
     if (!editForm.name.trim()) {
       toast.error(translate("projects:enterAProjectName"));
@@ -370,7 +376,7 @@ export default function Projects() {
     try {
       await api.updateProject(projectToEdit.id, editForm);
 
-      if (editZipFile && editForm.source_type === 'zip') {
+      if (editCaps.can_manage_source && editZipFile && editForm.source_type === 'zip') {
         const result = await uploadZipFile(projectToEdit.id, editZipFile);
         if (result.success) {
           toast.success(translate("projects:zipUpdated", { original_filename: result.original_filename }));
@@ -442,7 +448,7 @@ export default function Projects() {
   };
 
   return (
-    <div className="space-y-6 p-6 bg-background min-h-screen font-mono relative">
+    <div className="space-y-6 p-6 cyber-bg-elevated min-h-screen font-mono relative">
       {/* Grid background */}
       <div className="absolute inset-0 cyber-grid-subtle pointer-events-none" />
 
@@ -812,8 +818,19 @@ export default function Projects() {
       </div>
 
       {/* Search and Filter */}
-      <div className="cyber-card p-4 flex flex-col gap-3 sm:flex-row sm:items-center relative z-10">
-        <div className="flex-1 relative">
+      <div className="cyber-card p-4 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center relative z-10">
+        {isAdmin && (
+          <div className="flex gap-1 rounded-lg border border-border bg-muted p-1">
+            {(["all", "mine"] as const).map(value => (
+              <Button key={value} size="sm" variant="ghost" aria-pressed={scope === value}
+                className="h-8 flex-1 rounded px-3 text-xs motion-reduce:transition-none aria-pressed:bg-primary aria-pressed:text-primary-foreground"
+                onClick={() => { setScope(value); setPage(1); }}>
+                {translate(value === "all" ? "projects:allProjects" : "projects:myProjects")}
+              </Button>
+            ))}
+          </div>
+        )}
+        <div className="min-w-48 flex-1 relative">
           <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground w-4 h-4 z-10" />
           <Input
             aria-label={translate("common:searchProjects")}
@@ -858,8 +875,10 @@ export default function Projects() {
             <Button variant="outline" className="cyber-btn-outline" onClick={refreshProjects}>{translate("common:retry")}</Button>
           </div>
         ) : projects.length > 0 ? (
-          projects.map((project) => (
-            <div key={project.id} className="cyber-card flex flex-col h-full group">
+          projects.map((project) => {
+            const caps = getProjectCapabilities(project, user);
+            const role = getProjectRole(project, user);
+            return <div key={project.id} className="cyber-card flex flex-col h-full group">
               {/* Card Header */}
               <div className="p-4 border-b border-border bg-muted/50 flex justify-between items-start">
                 <div className="flex items-center space-x-3">
@@ -872,13 +891,14 @@ export default function Projects() {
                         {project.name}
                       </Link>
                     </h3>
-                    <div className="flex items-center mt-1 space-x-2">
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
                       <Badge className={`cyber-badge ${project.is_active ? 'cyber-badge-success' : 'cyber-badge-muted'}`}>
                         {project.is_active ? translate("common:activeStatus") : translate("common:pausedStatus")}
                       </Badge>
                       <Badge className={`cyber-badge ${isRepositoryProject(project) ? 'cyber-badge-info' : 'cyber-badge-warning'}`}>
                         {getSourceTypeBadge(project.source_type)}
                       </Badge>
+                      {role && <Badge className="cyber-badge-primary px-2 py-1 text-xs">{translate(projectRoleLabels[role])}</Badge>}
                     </div>
                   </div>
                 </div>
@@ -909,7 +929,12 @@ export default function Projects() {
 
                   <div className="flex justify-between items-center text-xs font-mono text-muted-foreground">
                     <span className="flex items-center"><Calendar className="w-3 h-3 mr-1" /> {formatDate(project.created_at)}</span>
-                    <span className="flex items-center"><Users className="w-3 h-3 mr-1" /> {project.owner?.full_name || translate("common:unknown")}</span>
+                    {project.owner_id !== user?.id && (
+                      <span className="ml-3 flex min-w-0 items-center gap-1" title={translate("projects:owner")}>
+                        <Users className="size-3 shrink-0" />
+                        <span className="truncate">{project.owner?.full_name || project.owner?.email || project.owner_id}</span>
+                      </span>
+                    )}
                   </div>
                 </div>
 
@@ -930,29 +955,33 @@ export default function Projects() {
               </div>
 
               {/* Card Footer */}
-              <div className="p-4 border-t border-border bg-muted/50 grid grid-cols-2 gap-2">
-                <Link to={`/projects/${project.id}`} className="col-span-2">
-                  <Button variant="outline" className="w-full cyber-btn-outline h-8 text-xs">
+              <div className="flex flex-wrap gap-2 border-t border-border bg-muted/50 p-4">
+                <Button asChild variant="outline" className="w-full cyber-btn-outline h-8 text-xs">
+                  <Link to={`/projects/${project.id}`}>
                     <Code className="w-3 h-3 mr-2" />
                     {translate("common:viewDetails")}
                     <ArrowUpRight className="w-3 h-3 ml-auto" />
-                  </Button>
-                </Link>
-                <Button size="sm" className="cyber-btn-primary h-8 text-xs" onClick={() => handleCreateTask(project.id)}>
-                  <Shield className="w-3 h-3 mr-2" />
-                  {translate("projects:audit")}
+                  </Link>
                 </Button>
-                <div className="grid grid-cols-2 gap-2">
-                  <Button size="sm" variant="outline" aria-label={translate("projects:editProjectSettings")} className="cyber-btn-ghost h-8 px-0" onClick={() => handleEditClick(project)}>
+                {caps.can_scan && (
+                  <Button size="sm" className="cyber-btn-primary h-8 flex-1 text-xs" onClick={() => handleCreateTask(project.id)}>
+                    <Shield className="w-3 h-3 mr-2" />
+                    {translate("projects:audit")}
+                  </Button>
+                )}
+                {caps.can_edit && (
+                  <Button size="sm" variant="outline" aria-label={translate("projects:editProjectSettings")} className="cyber-btn-ghost h-8 w-12 px-0" onClick={() => handleEditClick(project)}>
                     <Edit className="w-3 h-3" />
                   </Button>
-                  <Button size="sm" variant="outline" aria-label={translate("projects:moveProjectToRecycleBin", { name: project.name })} className="cyber-btn-ghost h-8 px-0 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-500/30" onClick={() => handleDeleteClick(project)}>
+                )}
+                {caps.can_delete && (
+                  <Button size="sm" variant="outline" aria-label={translate("projects:moveProjectToRecycleBin", { name: project.name })} className="cyber-btn-ghost h-8 w-12 px-0 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-500/30" onClick={() => handleDeleteClick(project)}>
                     <Trash2 className="w-3 h-3" />
                   </Button>
-                </div>
+                )}
               </div>
-            </div>
-          ))
+            </div>;
+          })
         ) : (
           <div className="col-span-full">
             <div className="cyber-card p-16 text-center border-dashed">
@@ -1114,7 +1143,7 @@ export default function Projects() {
             )}
 
             {/* ZIP项目文件管理 */}
-            {editForm.source_type === 'zip' && (
+            {editForm.source_type === 'zip' && editCaps.can_manage_source && (
               <div className="space-y-4">
                 <h3 className="font-mono font-bold uppercase text-sm text-muted-foreground border-b border-border pb-2 flex items-center gap-2">
                   <Upload className="w-4 h-4" />

@@ -64,6 +64,8 @@ import {
   validateZipFile,
 } from "@/features/projects/services/repoZipScan";
 import { isRepositoryProject, isZipProject } from "@/shared/utils/projectUtils";
+import { useAuth } from "@/shared/context/AuthContext";
+import { getProjectCapabilities } from "@/shared/utils/permissions";
 import type { Project } from "@/shared/types";
 
 interface CreateTaskDialogProps {
@@ -117,8 +119,11 @@ export default function CreateTaskDialog({
   const [selectedRuleSetId, setSelectedRuleSetId] = useState<string>("");
   const [selectedPromptTemplateId, setSelectedPromptTemplateId] = useState<string>("");
 
-  const { projects, loading, loadProjects } = useProjects();
-  const selectedProject = projects.find((p) => p.id === selectedProjectId);
+  const { user } = useAuth();
+  const { projects: available, loading, loadProjects } = useProjects();
+  const projects = useMemo(() => available.filter(p => getProjectCapabilities(p, user).can_scan), [available, user]);
+  const selectedProject = !loading ? projects.find(p => p.id === selectedProjectId) : undefined;
+  const canManageSource = getProjectCapabilities(selectedProject, user).can_manage_source;
   const zipState = useZipFile(open ? selectedProject : undefined, branch);
   const repoId = open && selectedProject && isRepositoryProject(selectedProject) ? selectedProject.id : undefined;
   const defaultBranch = selectedProject?.default_branch || "main";
@@ -232,7 +237,7 @@ export default function CreateTaskDialog({
       let taskId: string;
 
       if (auditMode === "agent") {
-        if (isZipProject(selectedProject) && !zipState.useStoredZip && zipState.zipFile) {
+        if (canManageSource && isZipProject(selectedProject) && !zipState.useStoredZip && zipState.zipFile) {
           await zipState.uploadSelectedFile();
         }
         const vulnerabilities = [
@@ -276,17 +281,17 @@ export default function CreateTaskDialog({
           taskId = await scanStoredZipFile({
             projectId: selectedProject.id,
             excludePatterns,
-            createdBy: "local-user",
+            createdBy: user?.id,
             filePaths: selectedFiles,
             ruleSetId: selectedRuleSetId || undefined,
             promptTemplateId: selectedPromptTemplateId || undefined,
           });
-        } else if (zipState.zipFile) {
+        } else if (canManageSource && zipState.zipFile) {
           taskId = await scanZipFile({
             projectId: selectedProject.id,
             zipFile: zipState.zipFile,
             excludePatterns,
-            createdBy: "local-user",
+            createdBy: user?.id,
             ruleSetId: selectedRuleSetId || undefined,
             promptTemplateId: selectedPromptTemplateId || undefined,
           });
@@ -304,7 +309,7 @@ export default function CreateTaskDialog({
           repoUrl: selectedProject.repository_url,
           branch,
           exclude: excludePatterns,
-          createdBy: "local-user",
+          createdBy: user?.id,
           filePaths: selectedFiles,
           ruleSetId: selectedRuleSetId || undefined,
           promptTemplateId: selectedPromptTemplateId || undefined,
@@ -334,11 +339,11 @@ export default function CreateTaskDialog({
     if (isZipProject(selectedProject)) {
       return (
         (zipState.useStoredZip && zipState.storedZipInfo?.has_file) ||
-        !!zipState.zipFile
+        (canManageSource && !!zipState.zipFile)
       );
     }
     return !!selectedProject.repository_url && !!branch.trim();
-  }, [selectedProject, zipState, branch, loadingBranches]);
+  }, [selectedProject, zipState, branch, loadingBranches, canManageSource]);
 
   return (
     <>
@@ -392,7 +397,7 @@ export default function CreateTaskDialog({
                   <div className="flex flex-col items-center justify-center h-full text-muted-foreground font-mono">
                     <Package className="w-8 h-8 mb-2 opacity-50" />
                     <span className="text-sm">
-                      {searchTerm ? translate("audit:noMatches") : translate("common:noProjectsYet")}
+                      {searchTerm ? translate("audit:noMatches") : translate(available.length ? "projects:noScannableProjects" : "common:noProjectsYet")}
                     </span>
                   </div>
                 ) : (
@@ -451,8 +456,9 @@ export default function CreateTaskDialog({
                   <ZipUploadCard
                     key={selectedProjectId}
                     zipState={zipState}
+                    canManageSource={canManageSource}
                     onUpload={async () => {
-                      if (!zipState.zipFile || !selectedProject) return;
+                      if (!canManageSource || !zipState.zipFile || !selectedProject) return;
                       setUploading(true);
                       try {
                         await zipState.uploadSelectedFile();
@@ -775,10 +781,12 @@ function ProjectCard({
 
 function ZipUploadCard({
   zipState,
+  canManageSource,
   onUpload,
   uploading,
 }: {
   zipState: ReturnType<typeof useZipFile>;
+  canManageSource: boolean;
   onUpload: () => void;
   uploading: boolean;
 }) {
@@ -792,6 +800,14 @@ function ZipUploadCard({
         </span>
       </div>
     );
+  }
+
+  if (!canManageSource) {
+    const info = zipState.storedZipInfo;
+    return <div className="space-y-1 rounded border border-border bg-muted/40 p-3 text-sm">
+      {info?.has_file && <p className="break-all font-semibold">{info.original_filename}</p>}
+      <p className="text-muted-foreground">{translate(info?.has_file ? "projects:zipReadOnly" : "projects:zipUnavailable")}</p>
+    </div>;
   }
 
   if (zipState.storedZipInfo?.has_file) {

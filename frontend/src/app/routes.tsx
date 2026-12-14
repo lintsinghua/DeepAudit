@@ -6,6 +6,7 @@ export interface RouteConfig {
   path: string;
   element: ReactNode;
   visible?: boolean;
+  adminOnly?: boolean;
 }
 
 const pages = {
@@ -18,6 +19,7 @@ const pages = {
   TaskDetail: lazy(() => import("@/pages/TaskDetail")),
   AgentAudit: lazy(() => import("@/pages/AgentAudit")),
   AdminDashboard: lazy(() => import("@/pages/AdminDashboard")),
+  Settings: lazy(() => import("@/pages/Settings")),
   Account: lazy(() => import("@/pages/Account")),
   AuditRules: lazy(() => import("@/pages/AuditRules")),
   PromptManager: lazy(() => import("@/pages/PromptManager")),

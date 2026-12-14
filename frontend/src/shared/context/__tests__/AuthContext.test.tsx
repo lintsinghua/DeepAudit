@@ -14,6 +14,38 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("uses the current role even when the legacy flag disagrees and refreshes the profile", async () => {
+  sessionStorage.setItem("access_token", "session");
+  const get = vi.spyOn(apiClient, "get")
+    .mockResolvedValueOnce({ data: { id: "me", role: "member", is_superuser: true } })
+    .mockResolvedValueOnce({ data: { id: "me", role: "admin", is_superuser: false, full_name: "New name", is_active: true } });
+  const { result } = renderHook(useAuth, { wrapper: AuthProvider });
+  await waitFor(() => expect(result.current.isAuthenticated).toBe(true));
+  expect(result.current.isAdmin).toBe(false);
+  await act(() => result.current.refreshUser());
+  expect(get).toHaveBeenLastCalledWith("/users/me");
+  expect(result.current.isAdmin).toBe(true);
+  expect(result.current.user).toMatchObject({ full_name: "New name", is_active: true });
+  act(() => result.current.logout());
+  expect(result.current.isAdmin).toBe(false);
+});
+
+it("does not restore an admin session when a refresh finishes after logout", async () => {
+  sessionStorage.setItem("access_token", "session");
+  let finish!: () => void;
+  vi.spyOn(apiClient, "get").mockResolvedValueOnce({ data: { id: "me", role: "admin" } })
+    .mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ data: { id: "me", role: "admin" } });
+    }));
+  const { result } = renderHook(useAuth, { wrapper: AuthProvider });
+  await waitFor(() => expect(result.current.isAdmin).toBe(true));
+  const refresh = result.current.refreshUser();
+  act(() => result.current.logout());
+  await act(async () => { finish(); await refresh; });
+  expect(result.current.user).toBeNull();
+  expect(result.current.isAdmin).toBe(false);
+});
+
 it.each([401, 403, 503, undefined])("handles profile validation status %s on startup", async status => {
   sessionStorage.setItem("access_token", "previous");
   vi.spyOn(apiClient, "get").mockRejectedValue({ isAxiosError: true, response: status && { status } });

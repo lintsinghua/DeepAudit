@@ -8,8 +8,14 @@ import type { Project } from "@/shared/types";
 import Projects from "../Projects";
 
 vi.mock("@/components/audit/CreateTaskDialog", () => ({ default: () => null }));
+const auth = { user: { id: "owner", role: "member" }, isAdmin: false };
+vi.mock("@/shared/context/AuthContext", () => ({ useAuth: () => auth }));
 
-beforeEach(async () => { await i18n.changeLanguage("en"); });
+beforeEach(async () => {
+  auth.isAdmin = false;
+  auth.user.role = "member";
+  await i18n.changeLanguage("en");
+});
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 function project(name: string, source_type: Project["source_type"] = "repository"): Project {
@@ -23,6 +29,37 @@ function renderProjects() {
   render(<MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}><Projects /></MemoryRouter>);
   return userEvent.setup();
 }
+
+it.each([
+  ["owner", "Owner", true, true, true],
+  ["admin", "Admin", true, true, false],
+  ["member", "Member", true, false, false],
+  ["viewer", "Viewer", false, false, false],
+] as const)("shows only allowed actions for a project %s", async (role, badge, scan, edit, remove) => {
+  const item = { ...project("Code"), owner_id: role === "owner" ? "owner" : "other",
+    owner: { id: "other", full_name: "Project creator" }, current_user_role: role };
+  vi.spyOn(api, "getProjectsPage").mockResolvedValue({ items: [item], total: 1 });
+  renderProjects();
+  expect(await screen.findByText(badge)).toBeVisible();
+  expect(!!screen.queryByText("Project creator")).toBe(role !== "owner");
+  expect(!!screen.queryByRole("button", { name: "Audit" })).toBe(scan);
+  expect(!!screen.queryByRole("button", { name: "Edit project settings" })).toBe(edit);
+  expect(!!screen.queryByRole("button", { name: /Move .*recycle bin/ })).toBe(remove);
+  expect(screen.queryByRole("button", { name: "All projects" })).toBeNull();
+});
+
+it("resets pagination when switching the system administrator scope", async () => {
+  auth.user.role = "admin";
+  auth.isAdmin = true;
+  const get = vi.spyOn(api, "getProjectsPage").mockResolvedValue({ items: [{ ...project("Shared"), owner_id: "other" }], total: 30 });
+  const user = renderProjects();
+  expect(await screen.findByText("SysAdmin")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Next" }));
+  expect(get).toHaveBeenLastCalledWith(expect.objectContaining({ scope: "all", skip: 24 }));
+  await user.click(screen.getByRole("button", { name: "My projects" }));
+  expect(get).toHaveBeenLastCalledWith(expect.objectContaining({ scope: "mine", skip: 0 }));
+  expect(screen.getByRole("button", { name: "My projects" })).toHaveAttribute("aria-pressed", "true");
+});
 
 it.each([
   ["https://bitbucket.org/workspace/repo.git", true],

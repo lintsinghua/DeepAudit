@@ -46,6 +46,9 @@ import {
   PROJECT_DETAIL_ISSUES_MAX_TASKS as ISSUES_MAX_TASKS,
   PROJECT_DETAIL_REQUEST_TIMEOUT_MS as REQUEST_TIMEOUT_MS
 } from "@/shared/constants";
+import { useAuth } from "@/shared/context/AuthContext";
+import { getProjectCapabilities } from "@/shared/utils/permissions";
+import { ProjectMembersTab } from "@/pages/project-detail/components/ProjectMembersTab";
 import { ProjectIssuesTab } from "@/pages/project-detail/components/ProjectIssuesTab";
 import { ProjectTasksTab } from "@/pages/project-detail/components/ProjectTasksTab";
 import { ProjectStatsCards, type ProjectCombinedStats } from "@/pages/project-detail/components/ProjectStatsCards";
@@ -54,6 +57,8 @@ export default function ProjectDetail() {
   const { t: translate } = useTranslation();
   const { id } = useParams<{ id: string }>();
   const [project, setProject] = useState<Project | null>(null);
+  const { user } = useAuth();
+  const caps = getProjectCapabilities(project, user);
   const [auditTasks, setAuditTasks] = useState<AuditTask[]>([]);
   const [agentTasks, setAgentTasks] = useState<AgentTask[]>([]);
   const [loading, setLoading] = useState(true);
@@ -71,6 +76,9 @@ export default function ProjectDetail() {
     programming_languages: []
   });
   const [activeTab, setActiveTab] = useState("overview");
+  useEffect(() => {
+    if (activeTab === "settings" && !caps.can_edit) setActiveTab("overview");
+  }, [activeTab, caps.can_edit]);
   const [latestIssues, setLatestIssues] = useState<AggregatedAuditIssue[]>([]);
   const [latestFindings, setLatestFindings] = useState<AggregatedAgentFinding[]>([]);
   const [loadingIssues, setLoadingIssues] = useState(false);
@@ -465,7 +473,7 @@ export default function ProjectDetail() {
   };
 
   const handleSaveSettings = async () => {
-    if (!id) return;
+    if (!id || !caps.can_edit) return;
 
     if (!editForm.name.trim()) {
       toast.error(translate("projects:enterAProjectName"));
@@ -578,7 +586,7 @@ export default function ProjectDetail() {
       <div className="absolute inset-0 cyber-grid-subtle pointer-events-none" />
 
       {/* 顶部操作栏 */}
-      <div className="relative z-10 flex items-center justify-between">
+      <div className="relative z-10 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center space-x-4">
           <Link to="/projects">
             <Button variant="outline" size="sm" className="cyber-btn-ghost h-10 w-10 p-0 flex items-center justify-center">
@@ -594,14 +602,18 @@ export default function ProjectDetail() {
         </div>
 
         <div className="flex items-center space-x-3">
-          <Button onClick={handleRunAudit} className="cyber-btn-primary">
-            <Shield className="w-4 h-4 mr-2" />
-            {translate("projects:startAudit")}
-          </Button>
-          <Button variant="outline" onClick={handleOpenSettings} className="cyber-btn-outline">
-            <Edit className="w-4 h-4 mr-2" />
-            {translate("common:edit")}
-          </Button>
+          {caps.can_scan && (
+            <Button onClick={handleRunAudit} className="cyber-btn-primary">
+              <Shield className="w-4 h-4 mr-2" />
+              {translate("projects:startAudit")}
+            </Button>
+          )}
+          {caps.can_edit && (
+            <Button variant="outline" onClick={handleOpenSettings} className="cyber-btn-outline">
+              <Edit className="w-4 h-4 mr-2" />
+              {translate("common:edit")}
+            </Button>
+          )}
         </div>
       </div>
 
@@ -609,15 +621,24 @@ export default function ProjectDetail() {
       <ProjectStatsCards stats={combinedStats} />
 
       {/* 主要内容 */}
-      <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full relative z-10">
-        <TabsList className="grid w-full grid-cols-4 bg-muted border border-border p-1 h-auto gap-1 rounded">
-          <TabsTrigger value="overview" className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm">{translate("common:projectOverview")}</TabsTrigger>
-          <TabsTrigger value="tasks" className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm">{translate("common:auditTasks")}</TabsTrigger>
-          <TabsTrigger value="issues" className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm">{translate("projects:issueManagement")}</TabsTrigger>
-          <TabsTrigger value="settings" className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground font-mono font-bold uppercase py-2 text-muted-foreground transition-all rounded-sm">{translate("projects:projectSettings")}</TabsTrigger>
-        </TabsList>
+      <Tabs value={activeTab} onValueChange={tab => tab === "settings" ? handleOpenSettings() : setActiveTab(tab)} className="w-full relative z-10">
+        <div className="overflow-x-auto">
+          <TabsList className={`grid w-full min-w-max ${caps.can_edit ? "grid-cols-5" : "grid-cols-4"} bg-muted border border-border p-1 h-auto gap-1 rounded-lg`}>
+            {[
+              ["overview", "common:projectOverview"],
+              ["tasks", "common:auditTasks"],
+              ["issues", "projects:issueManagement"],
+              ["members", "projects:members"],
+              ...(caps.can_edit ? [["settings", "projects:projectSettings"]] : []),
+            ].map(([value, label]) => (
+              <TabsTrigger key={value} value={value} className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground font-mono font-bold uppercase py-2 text-muted-foreground motion-reduce:transition-none rounded text-sm">
+                {translate(label)}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </div>
 
-        <TabsContent value="overview" className="flex flex-col gap-6 mt-6">
+        <TabsContent value="overview" className="data-[state=active]:flex flex-col gap-6 mt-6">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* 项目信息 */}
             <div className="cyber-card p-4">
@@ -672,7 +693,7 @@ export default function ProjectDetail() {
 
                   <div className="flex items-center justify-between">
                     <span className="text-sm text-muted-foreground uppercase">{translate("projects:owner")}</span>
-                    <span className="text-sm text-foreground">{project.owner?.full_name || project.owner?.phone || translate("common:unknown")}</span>
+                    <span className="text-sm text-foreground">{project.owner?.full_name || project.owner?.email || translate("common:unknown")}</span>
                   </div>
                 </div>
 
@@ -745,9 +766,10 @@ export default function ProjectDetail() {
           </div>
         </TabsContent>
 
-        <TabsContent value="tasks" className="flex flex-col gap-6 mt-6">
+        <TabsContent value="tasks" className="data-[state=active]:flex flex-col gap-6 mt-6">
           <ProjectTasksTab
             unifiedTasks={unifiedTasks}
+            canCreateTask={caps.can_scan}
             onCreateTask={handleCreateTask}
             formatDate={formatDate}
             renderStatusBadge={getStatusBadge}
@@ -755,18 +777,22 @@ export default function ProjectDetail() {
           />
         </TabsContent>
 
-        <TabsContent value="issues" className="flex flex-col gap-6 mt-6">
+        <TabsContent value="issues" className="data-[state=active]:flex flex-col gap-6 mt-6">
           <ProjectIssuesTab
             hasAnyTasks={auditTasks.length > 0 || agentTasks.length > 0}
             issuesSummary={issuesSummary}
             loading={loadingIssues}
             latestProblems={latestProblems}
             formatDate={formatDate}
-            onStatusChange={handleStatusChange}
+            onStatusChange={caps.can_triage ? handleStatusChange : undefined}
           />
         </TabsContent>
 
-        <TabsContent value="settings" className="flex flex-col gap-6 mt-6">
+        <TabsContent value="members" className="mt-6">
+          <ProjectMembersTab key={project.id} project={project} />
+        </TabsContent>
+
+        {caps.can_edit && <TabsContent value="settings" className="data-[state=active]:flex flex-col gap-6 mt-6">
           <div className="cyber-card p-6">
             <div className="section-header">
               <Edit className="w-5 h-5 text-primary" />
@@ -907,17 +933,17 @@ export default function ProjectDetail() {
               </div>
             </div>
           </div>
-        </TabsContent>
+        </TabsContent>}
       </Tabs>
 
       {/* 创建任务对话框 */}
-      <CreateTaskDialog
+      {caps.can_scan && <CreateTaskDialog
         open={showCreateTaskDialog}
         onOpenChange={setShowCreateTaskDialog}
         onTaskCreated={handleTaskCreated}
         onFastScanStarted={handleFastScanStarted}
         preselectedProjectId={id}
-      />
+      />}
 
       {/* 终端进度对话框 */}
       <TerminalProgressDialog

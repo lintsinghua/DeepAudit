@@ -65,12 +65,12 @@ export function CriticReviewCard({ finding }: { finding: AgentFinding }) {
   </section>;
 }
 
-function VerificationCard({ finding, legacy, refresh }: { finding: AgentFinding; legacy: boolean; refresh: () => void }) {
+function VerificationCard({ finding, legacy, canTriage, refresh }: { finding: AgentFinding; legacy: boolean; canTriage: boolean; refresh: () => void }) {
   const { t: translate } = useTranslation();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   async function triage(status: string) {
-    if (saving || legacy) return;
+    if (saving || legacy || !canTriage) return;
     setSaving(true);
     setError("");
     try {
@@ -101,7 +101,7 @@ function VerificationCard({ finding, legacy, refresh }: { finding: AgentFinding;
     {finding.fix_code && <details><summary className="cursor-pointer rounded text-sm">{translate("agent:fixDiff")}</summary><EvidenceCode code={finding.fix_code} diff /></details>}
     <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
       <span className="mr-auto text-xs text-muted-foreground">{translate("agent:manualTriage")} <strong className="font-medium text-foreground">{statusLabels[finding.status] ?? finding.status}</strong></span>
-      {!legacy && triageActions.map(({ status, label }) =>
+      {!legacy && canTriage && triageActions.map(({ status, label }) =>
         <Button key={status} size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={saving || finding.status === status} onClick={() => void triage(status)}>
           {finding.status === status && <Check size={12} />}{translate(label)}
         </Button>)}
@@ -110,8 +110,8 @@ function VerificationCard({ finding, legacy, refresh }: { finding: AgentFinding;
   </section>;
 }
 
-export function FindingsPanel({ findings, legacy, focusId, refresh }: {
-  findings: AgentFinding[]; legacy: boolean; focusId: string | null; refresh: () => void;
+export function FindingsPanel({ findings, legacy, canTriage, focusId, refresh }: {
+  findings: AgentFinding[]; legacy: boolean; canTriage: boolean; focusId: string | null; refresh: () => void;
 }) {
   const { t: translate } = useTranslation();
   const focused = focusId ? findings.find(item => item.id === focusId || item.candidate_id === focusId) : undefined;
@@ -204,7 +204,7 @@ export function FindingsPanel({ findings, legacy, focusId, refresh }: {
             {item.evidence_chain?.length ? <EvidenceChainViewer steps={item.evidence_chain} />
               : item.code_snippet && <EvidenceCode code={item.code_snippet} start={item.line_start ?? 1} />}
             {!legacy && <CriticReviewCard finding={item} />}
-            <VerificationCard finding={item} legacy={legacy} refresh={refresh} />
+            <VerificationCard finding={item} legacy={legacy} canTriage={canTriage} refresh={refresh} />
           </div>}
         </article>;
       })}

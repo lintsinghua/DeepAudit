@@ -9,6 +9,8 @@ import type { Project } from "@/shared/types";
 import * as zip from "@/shared/utils/zipStorage";
 import CreateTaskDialog from "../CreateTaskDialog";
 
+vi.mock("@/shared/context/AuthContext", () => ({ useAuth: () => ({ user: { id: "user", role: "member" } }) }));
+
 function project(id: string, source_type: Project["source_type"]): Project {
   return { id, name: id, source_type, default_branch: "main", owner_id: "user", is_active: true,
     programming_languages: "[]", created_at: "", updated_at: "", repository_url: "https://example.org/repo" };
@@ -20,13 +22,38 @@ beforeEach(async () => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-function openDialog(projects: Project[]) {
+function openDialog(projects: Project[], preselectedProjectId?: string) {
   vi.spyOn(api, "getAllProjects").mockResolvedValue(projects);
   render(<MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-    <CreateTaskDialog open onOpenChange={vi.fn()} onTaskCreated={vi.fn()} />
+    <CreateTaskDialog open onOpenChange={vi.fn()} onTaskCreated={vi.fn()} preselectedProjectId={preselectedProjectId} />
   </MemoryRouter>);
   return userEvent.setup();
 }
+
+it.each([true, false])("blocks viewer preselection and restricts ZIP replacement for members (stored=%s)", async has_file => {
+  const lookup = vi.spyOn(zip, "getZipFileInfo").mockResolvedValue({ has_file, original_filename: "source.zip" });
+  const upload = vi.spyOn(api, "uploadProjectZip");
+  const user = openDialog([
+    { ...project("Read only", "zip"), current_user_role: "viewer" },
+    { ...project("Shared", "zip"), current_user_role: "member" },
+  ], "Read only");
+  await screen.findByText("Shared");
+  expect(screen.queryByText("Read only")).toBeNull();
+  expect(lookup).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Start Agent Audit" })).toBeDisabled();
+  await user.click(screen.getByText("Shared"));
+  expect(await screen.findByText(i18n.t(has_file ? "projects:zipReadOnly" : "projects:zipUnavailable"))).toBeVisible();
+  expect(document.querySelector('input[type="file"]')).toBeNull();
+  expect(screen.queryByText("Upload new file")).toBeNull();
+  expect((screen.getByRole("button", { name: "Start Agent Audit" }) as HTMLButtonElement).disabled).toBe(!has_file);
+  if (has_file) {
+    const post = vi.spyOn(apiClient, "post").mockResolvedValue({ data: { task_id: "task" } });
+    await user.click(screen.getByText(i18n.t("agent:quickAudit")));
+    await user.click(screen.getByRole("button", { name: i18n.t("audit:startQuickScan") }));
+    expect(post).toHaveBeenCalledWith("/scan/scan-stored-zip", expect.any(Object), { params: { project_id: "Shared" } });
+  }
+  expect(upload).not.toHaveBeenCalled();
+});
 
 it("ignores an older branch response and clears confirmed files when the branch changes", async () => {
   let finishFirst!: () => void;

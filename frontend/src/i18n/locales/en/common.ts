@@ -1,4 +1,6 @@
 export default {
+  "personalSettings": "Personal Settings",
+  "userManagement": "User Management",
   "account": "Account",
   "active": "Active:",
   "activeProjects": "Active projects",

@@ -4,11 +4,38 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { api } from "@/shared/config/database";
 import CreateAgentTaskDialog from "@/components/agent/CreateAgentTaskDialog";
+import * as zip from "@/shared/utils/zipStorage";
 
+vi.mock("@/shared/context/AuthContext", () => ({ useAuth: () => ({ user: { id: "owner", role: "member" } }) }));
 vi.mock("@/shared/config/database", () => ({ api: { getProjects: vi.fn(), getProjectBranches: vi.fn() } }));
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe("v2 task configuration", () => {
+  it("excludes viewer projects and lets a member use only the stored archive", async () => {
+    const item = {
+      id: "zip", name: "Stored", source_type: "zip" as const, default_branch: "main", owner_id: "other",
+      programming_languages: "[]", is_active: true, created_at: "", updated_at: "",
+    };
+    vi.mocked(api.getProjects).mockResolvedValue([
+      { ...item, current_user_role: "member" },
+      { ...item, id: "read-only", name: "Read only", current_user_role: "viewer" },
+    ]);
+    vi.spyOn(zip, "getZipFileInfo").mockResolvedValue({ has_file: true, original_filename: "ready.zip" });
+    const save = vi.fn().mockResolvedValue({ id: "task" });
+    render(<MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <CreateAgentTaskDialog open onOpenChange={vi.fn()} createStaticTask={save} />
+    </MemoryRouter>);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("combobox", { name: "项目" }));
+    const option = await screen.findByRole("option", { name: "Stored" });
+    expect(screen.queryByRole("option", { name: "Read only" })).toBeNull();
+    await user.click(option);
+    expect(await screen.findByText("ready.zip")).toBeVisible();
+    expect(document.querySelector('input[type="file"]')).toBeNull();
+    await user.click(screen.getByRole("button", { name: "创建并启动审计" }));
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ project_id: "zip" }));
+  });
+
   it("defaults to an unlimited deep scan and preserves the selected branch, engine and scope", async () => {
     vi.mocked(api.getProjects).mockResolvedValue([{
       id: "project", name: "Example", source_type: "repository", default_branch: "main", owner_id: "owner",

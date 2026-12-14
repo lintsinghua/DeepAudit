@@ -3,9 +3,17 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { api } from "@/shared/config/database";
-import type { AuditIssue, AuditTask } from "@/shared/types";
+import type { AuditIssue, AuditTask, Project } from "@/shared/types";
+import { getProjectCapabilities } from "@/shared/utils/permissions";
 import { ProjectIssuesTab } from "../project-detail/components/ProjectIssuesTab";
 import TaskDetail from "../TaskDetail";
+
+vi.mock("@/shared/context/AuthContext", () => ({ useAuth: () => ({ user: { id: "me", role: "member" } }) }));
+
+const project: Project = {
+  id: "project", name: "Code", source_type: "repository", is_active: true, owner_id: "owner",
+  default_branch: "main", programming_languages: "[]", created_at: "", updated_at: "", current_user_role: "member",
+};
 
 const task: AuditTask = {
   id: "task", project_id: "project", task_type: "repository", status: "completed",
@@ -31,14 +39,30 @@ const issues = [
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
-function renderTask(rows = issues) {
-  vi.spyOn(api, "getAuditTaskById").mockResolvedValue(task);
+function renderTask(rows = issues, data = task) {
+  vi.spyOn(api, "getAuditTaskById").mockResolvedValue(data);
+  vi.spyOn(api, "getProjectById").mockResolvedValue(project);
   const getIssues = vi.spyOn(api, "getAuditIssues").mockResolvedValue(rows);
   render(<MemoryRouter initialEntries={["/tasks/task"]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
     <Routes><Route path="/tasks/:id" element={<TaskDetail />} /></Routes>
   </MemoryRouter>);
   return getIssues;
 }
+
+it.each([
+  ["viewer", "me", false, false],
+  ["member", "me", true, true],
+  ["member", "other", false, true],
+  ["admin", "other", true, true],
+] as const)("applies embedded permissions to %s, creator=%s", async (role, created_by, cancel, triage) => {
+  const capabilities = getProjectCapabilities({ ...project, current_user_role: role }, null);
+  renderTask([issues[0]], { ...task, status: "running", created_by, project: { ...project, capabilities } });
+  expect(await screen.findByRole("heading", { name: "Bounds check" })).toBeVisible();
+  expect(api.getProjectById).not.toHaveBeenCalled();
+  expect(!!screen.queryByRole("button", { name: "取消任务" })).toBe(cancel);
+  expect(!!screen.queryByRole("button", { name: "待处理" })).toBe(triage);
+  expect(screen.getByRole("combobox", { name: "处置状态" })).toBeVisible();
+});
 
 function tabLabels() {
   return screen.getAllByRole("tab").map(tab => tab.textContent);
@@ -103,6 +127,7 @@ it("persists confirmed and suspicious and reapplies the active status filter aft
   });
 
   await user.click(await screen.findByRole("button", { name: "待处理" }));
+  expect(api.getProjectById).toHaveBeenCalledWith(task.project_id);
   await user.click(screen.getByRole("menuitem", { name: "已确认" }));
   expect(update).toHaveBeenCalledWith(task.id, original.id, { status: "confirmed" });
   expect(await screen.findByRole("button", { name: "已确认" })).toBeVisible();

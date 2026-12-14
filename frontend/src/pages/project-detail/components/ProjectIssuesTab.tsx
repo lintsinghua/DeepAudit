@@ -2,7 +2,7 @@ import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { AlertTriangle, CheckCircle, FileText } from "lucide-react";
 
-import { IssueStatusMenu } from "@/components/audit/IssueStatusMenu";
+import { IssueStatusMenu, issueStatusLabel } from "@/components/audit/IssueStatusMenu";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { AUDIT_ISSUE_STATUSES } from "@/shared/constants";
@@ -88,11 +88,11 @@ export function ProjectIssuesTab(props: {
                       {translate("projects:viewTask")}
                     </Button>
                   </Link>
-                  {onStatusChange && (
+                  {onStatusChange ? (
                     <IssueStatusMenu status={issue.status}
                       options={issue.kind === "audit" ? AUDIT_ISSUE_STATUSES : agentStatusOptions}
                       onChange={status => onStatusChange(issue, status)} />
-                  )}
+                  ) : <Badge className="cyber-badge-muted">{issueStatusLabel(issue.status)}</Badge>}
                   <Badge
                     className={`
                       ${issue.severity === "critical"

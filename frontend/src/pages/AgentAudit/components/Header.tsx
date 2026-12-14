@@ -9,7 +9,7 @@ import { StatusBadge } from "./StatusBadge";
 
 const control = "h-8 gap-1.5 rounded-md px-2 text-[11px] shadow-none sm:px-2.5 sm:text-xs [&_svg]:size-3.5";
 
-export function Header({ task, isRunning, isCancelling, onCancel, canResume, isResuming, onResume, onExport, onNewAudit }: HeaderProps) {
+export function Header({ task, isRunning, canCancel, isCancelling, onCancel, canResume, isResuming, onResume, onExport, onNewAudit }: HeaderProps) {
   const { t: translate } = useTranslation();
   if (!task) return null;
   const v2 = isV2Task(task);
@@ -45,7 +45,7 @@ export function Header({ task, isRunning, isCancelling, onCancel, canResume, isR
         className={`${control} border-emerald-500/35 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300`}>
         {isResuming ? <Loader2 className="motion-safe:animate-spin" /> : <RotateCcw />}{translate("agent:resumeFromCheckpoint")}
       </Button>}
-      {v2 && isRunning && <Button size="sm" variant="outline" disabled={isCancelling} onClick={onCancel}
+      {v2 && canCancel && isRunning && <Button size="sm" variant="outline" disabled={isCancelling} onClick={onCancel}
         className={`${control} border-rose-500/35 bg-rose-500/10 text-rose-700 hover:bg-rose-500/20 dark:text-rose-300`}>
         {isCancelling ? <Loader2 className="motion-safe:animate-spin" /> : <Square />}{translate("agent:stopTask")}
       </Button>}

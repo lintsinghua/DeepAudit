@@ -1,4 +1,6 @@
 export default {
+  "setDefault": "设为默认",
+  "toggleTemplate": "启用模板「{{name}}」",
   "aCustomPromptToGuideLlmDetection": "用于增强LLM检测的自定义提示词",
   "addRule": "添加规则",
   "added": "添加成功",

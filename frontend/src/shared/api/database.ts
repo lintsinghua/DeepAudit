@@ -4,6 +4,7 @@ import i18n from "@/i18n";
 import { apiClient } from "./serverClient";
 import type {
   Project,
+  ProjectScope,
   AuditTask,
   AuditIssue,
   InstantAnalysis,
@@ -14,6 +15,7 @@ import type {
 interface ProjectFilters {
   search?: string;
   source_type?: string;
+  scope?: ProjectScope;
 }
 
 interface ProjectListParams extends ProjectFilters {
@@ -219,7 +221,7 @@ export const api = {
     return res.data;
   },
 
-  async getProjectStats(): Promise<{
+  async getProjectStats(scope?: ProjectScope): Promise<{
     total_projects: number;
     active_projects: number;
     total_tasks: number;
@@ -229,7 +231,9 @@ export const api = {
     avg_quality_score: number;
   }> {
     try {
-      const res = await apiClient.get('/projects/stats');
+      const res = scope
+        ? await apiClient.get('/projects/stats', { params: { scope } })
+        : await apiClient.get('/projects/stats');
       return res.data;
     } catch (e) {
       return {

@@ -76,6 +76,7 @@ export interface StatsPanelProps {
 export interface HeaderProps {
   task: AgentTask | null;
   isRunning: boolean;
+  canCancel: boolean;
   isCancelling: boolean;
   canResume: boolean;
   isResuming: boolean;

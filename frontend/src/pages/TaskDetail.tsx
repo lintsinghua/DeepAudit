@@ -37,6 +37,8 @@ import {
   ChevronRight
 } from "lucide-react";
 import { AUDIT_ISSUE_STATUSES, ISSUE_TYPES } from "@/shared/constants";
+import { useAuth } from "@/shared/context/AuthContext";
+import { useTaskPermissions } from "@/shared/utils/permissions";
 import { api } from "@/shared/config/database";
 import type { AuditTask, AuditIssue } from "@/shared/types";
 import { toast } from "sonner";
@@ -74,7 +76,7 @@ const severityTabs = [
 
 function IssuesList({ issues, onStatusChange }: {
   issues: AuditIssue[];
-  onStatusChange: (issue: AuditIssue, newStatus: AuditIssue["status"]) => void;
+  onStatusChange?: (issue: AuditIssue, newStatus: AuditIssue["status"]) => void;
 }) {
   const { t: translate } = useTranslation();
   const [search, setSearch] = useState("");
@@ -148,7 +150,9 @@ function IssuesList({ issues, onStatusChange }: {
           </div>
         </div>
         <div className="flex items-center gap-2">
-          <IssueStatusMenu status={issue.status} options={AUDIT_ISSUE_STATUSES} onChange={value => onStatusChange(issue, value)} />
+          {onStatusChange ? (
+            <IssueStatusMenu status={issue.status} options={AUDIT_ISSUE_STATUSES} onChange={value => onStatusChange(issue, value)} />
+          ) : <Badge className="cyber-badge-muted">{issueStatusLabel(issue.status)}</Badge>}
           <Badge className={`${getSeverityClasses(issue.severity)} font-bold uppercase px-2 py-1 rounded text-xs`}>
             {issue.severity === 'critical' ? translate("common:critical") :
               issue.severity === 'high' ? translate("common:high") :
@@ -344,6 +348,8 @@ export default function TaskDetail() {
   const { t: translate } = useTranslation();
   const { id } = useParams<{ id: string }>();
   const [task, setTask] = useState<AuditTask | null>(null);
+  const { user } = useAuth();
+  const { canCancel, canTriage } = useTaskPermissions(task?.id === id ? task : null, user);
   const [issues, setIssues] = useState<AuditIssue[]>([]);
   const [loading, setLoading] = useState(true);
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
@@ -385,7 +391,7 @@ export default function TaskDetail() {
             setLastProgress(currentProgress);
             setLastProgressTime(Date.now());
           } else if (taskData.status === 'running' && Date.now() - lastProgressTime > ZOMBIE_TIMEOUT) {
-            toast.warning(translate("audit:taskMayHaveStoppedRespondingCancelItAndTry"), {
+            toast.warning(canCancel ? translate("audit:taskMayHaveStoppedRespondingCancelItAndTry") : translate("audit:taskMayHaveStoppedResponding", { value1: id }), {
               id: 'zombie-warning',
               duration: 10000,
             });
@@ -414,10 +420,10 @@ export default function TaskDetail() {
 
       return () => clearInterval(intervalId);
     }
-  }, [task?.status, task?.scanned_files, id, lastProgress, lastProgressTime]);
+  }, [task?.status, task?.scanned_files, id, lastProgress, lastProgressTime, canCancel]);
 
   const handleCancelTask = async () => {
-    if (!id || cancelling) return;
+    if (!id || !canCancel || cancelling) return;
 
     try {
       setCancelling(true);
@@ -456,7 +462,7 @@ export default function TaskDetail() {
   };
 
   const handleIssueStatusChange = async (issue: AuditIssue, newStatus: AuditIssue["status"]) => {
-    if (!id) return;
+    if (!id || !canTriage) return;
     try {
       await api.updateAuditIssue(id, issue.id, { status: newStatus });
       toast.success(translate("common:statusUpdated"));
@@ -551,7 +557,7 @@ export default function TaskDetail() {
         <div className="flex items-center space-x-3">
           {getStatusBadge(task.status)}
 
-          {(task.status === 'running' || task.status === 'pending') && (
+          {canCancel && (task.status === 'running' || task.status === 'pending') && (
             <Button
               size="sm"
               className="cyber-btn bg-rose-500/90 border-rose-500/50 text-foreground hover:bg-rose-500 h-10"
@@ -769,7 +775,7 @@ export default function TaskDetail() {
             <h3 className="text-lg font-bold uppercase tracking-wider text-foreground">{translate("audit:issuesHeading")}{issues.length})</h3>
           </div>
           <div className="p-6">
-            <IssuesList issues={issues} onStatusChange={handleIssueStatusChange} />
+            <IssuesList issues={issues} onStatusChange={canTriage ? handleIssueStatusChange : undefined} />
           </div>
         </div>
       )}

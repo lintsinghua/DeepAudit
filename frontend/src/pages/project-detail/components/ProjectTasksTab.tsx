@@ -10,6 +10,7 @@ import type { UnifiedTask } from "@/shared/types";
 
 export function ProjectTasksTab(props: {
   unifiedTasks: UnifiedTask[];
+  canCreateTask: boolean;
   onCreateTask: () => void;
   formatDate: (dateString: string) => string;
   renderStatusBadge: (status: string) => React.ReactNode;
@@ -25,10 +26,12 @@ export function ProjectTasksTab(props: {
           <FileText className="w-5 h-5 text-primary" />
           <h3 className="section-title">{translate("projects:auditTasks")}</h3>
         </div>
-        <Button onClick={onCreateTask} className="cyber-btn-primary">
-          <Play className="w-4 h-4 mr-2" />
-          {translate("common:newTask")}
-        </Button>
+        {props.canCreateTask && (
+          <Button onClick={onCreateTask} className="cyber-btn-primary">
+            <Play className="w-4 h-4 mr-2" />
+            {translate("common:newTask")}
+          </Button>
+        )}
       </div>
 
       {unifiedTasks.length > 0 ? (
@@ -120,11 +123,13 @@ export function ProjectTasksTab(props: {
         <div className="cyber-card p-12 text-center">
           <Activity className="w-16 h-16 text-muted-foreground mx-auto mb-4" />
           <h3 className="text-lg font-bold text-foreground mb-2 uppercase">{translate("common:noAuditTasksYet")}</h3>
-          <p className="text-sm text-muted-foreground mb-6 font-mono">{translate("common:createATaskToStartAnalyzingCodeQuality")}</p>
-          <Button onClick={onCreateTask} className="cyber-btn-primary">
-            <Play className="w-4 h-4 mr-2" />
-            {translate("common:createTask")}
-          </Button>
+          {props.canCreateTask && (<>
+            <p className="text-sm text-muted-foreground mb-6 font-mono">{translate("common:createATaskToStartAnalyzingCodeQuality")}</p>
+            <Button onClick={onCreateTask} className="cyber-btn-primary">
+              <Play className="w-4 h-4 mr-2" />
+              {translate("common:createTask")}
+            </Button>
+          </>)}
         </div>
       )}
     </>

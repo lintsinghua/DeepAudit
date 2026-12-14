@@ -22,6 +22,35 @@ export interface Profile {
   updated_at: string;
 }
 
+export interface UserRecord extends Profile {
+  email: string;
+  full_name: string;
+  is_superuser: boolean;
+  is_active: boolean;
+}
+
+export interface MemberCandidate {
+  id: string;
+  email?: string | null;
+  full_name?: string | null;
+  avatar_url?: string | null;
+}
+
+export type MemberRole = 'admin' | 'member' | 'viewer';
+export type ProjectRole = 'owner' | 'system_admin' | MemberRole;
+export type ProjectScope = 'all' | 'mine';
+
+export interface ProjectCapabilities {
+  can_view: boolean;
+  can_scan: boolean;
+  can_triage: boolean;
+  can_manage_source: boolean;
+  can_manage_tasks: boolean;
+  can_edit: boolean;
+  can_manage_members: boolean;
+  can_delete: boolean;
+}
+
 // 项目来源类型
 export type ProjectSourceType = 'repository' | 'zip';
 
@@ -42,18 +71,20 @@ export interface Project {
   is_active: boolean;
   created_at: string;
   updated_at: string;
-  owner?: Profile;
+  owner?: (MemberCandidate & { role?: Profile['role'] | null }) | null;
+  current_user_role?: ProjectRole | null;
+  capabilities?: ProjectCapabilities | null;
 }
 
 export interface ProjectMember {
   id: string;
   project_id: string;
   user_id: string;
-  role: 'owner' | 'admin' | 'member' | 'viewer';
-  permissions: string;
+  role: MemberRole;
+  permissions?: string | null;
   joined_at: string;
   created_at: string;
-  user?: Profile;
+  user?: Project['owner'];
   project?: Project;
 }
 

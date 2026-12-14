@@ -17,6 +17,7 @@ import {
     Zap,
     ListTodo,
     Settings,
+    Users,
     Trash2,
     ChevronLeft,
     ChevronRight,
@@ -27,9 +28,8 @@ import {
     Bot,
 } from "lucide-react";
 import { routeMetadata } from "@/app/navigation";
+import { useAuth } from "@/shared/context/AuthContext";
 import { version } from "../../../package.json";
-
-const visibleRoutes = routeMetadata.filter(route => route.visible);
 
 // Icon mapping for routes with consistent sizing
 const routeIcons: Record<string, React.ReactNode> = {
@@ -40,7 +40,8 @@ const routeIcons: Record<string, React.ReactNode> = {
     "/audit-tasks": <ListTodo className="w-[18px] h-[18px]" />,
     "/audit-rules": <Shield className="w-[18px] h-[18px]" />,
     "/prompts": <MessageSquare className="w-[18px] h-[18px]" />,
-    "/admin": <Settings className="w-[18px] h-[18px]" />,
+    "/settings": <Settings className="w-[18px] h-[18px]" />,
+    "/admin": <Users className="w-[18px] h-[18px]" />,
     "/recycle-bin": <Trash2 className="w-[18px] h-[18px]" />,
 };
 
@@ -50,7 +51,9 @@ interface SidebarProps {
 }
 
 export default function Sidebar({ collapsed, setCollapsed }: SidebarProps) {
-  const { t: translate } = useTranslation();
+    const { t: translate } = useTranslation();
+    const { isAdmin } = useAuth();
+    const visibleRoutes = routeMetadata.filter(route => route.visible && (!route.adminOnly || isAdmin));
     const location = useLocation();
     const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -185,8 +188,9 @@ export default function Sidebar({ collapsed, setCollapsed }: SidebarProps) {
                                     <Link
                                         key={route.path}
                                         to={route.path}
+                                        aria-current={isActive ? "page" : undefined}
                                         className={`
-                                            flex items-center gap-3 px-3 py-2 transition-all duration-300 group relative rounded-lg
+                                            focus-ring flex items-center gap-3 px-3 py-2 motion-safe:transition-all duration-300 group relative rounded-lg
                                             ${isActive
                                                 ? 'bg-primary/15 border border-primary/40 shadow-[0_0_15px_rgba(255,107,44,0.1)]'
                                                 : 'border border-transparent hover:bg-card/60 hover:border-border/50'

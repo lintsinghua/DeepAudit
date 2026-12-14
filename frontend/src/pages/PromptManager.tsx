@@ -5,6 +5,7 @@
 
 import { useTranslation } from "react-i18next";
 import i18n from "@/i18n";
+import { useAuth } from "@/shared/context/AuthContext";
 import { useState, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -39,6 +40,7 @@ import {
   getPromptTemplates,
   createPromptTemplate,
   updatePromptTemplate,
+  setDefaultPromptTemplate,
   deletePromptTemplate,
   testPromptTemplate,
   type PromptTemplate,
@@ -63,6 +65,8 @@ const getTemplateIcon = (type: string) => {
 
 export default function PromptManager() {
   const { t: translate } = useTranslation();
+  const { isAdmin } = useAuth();
+  const [updating, setUpdating] = useState(false);
   const [templates, setTemplates] = useState<PromptTemplate[]>([]);
   const [loading, setLoading] = useState(true);
   const [showCreateDialog, setShowCreateDialog] = useState(false);
@@ -110,6 +114,21 @@ export default function PromptManager() {
       setShowEditDialog(false);
       loadTemplates();
     } catch (error) { toast.error(translate("common:updateFailed")); }
+  };
+
+  const changeSystemSetting = async (template: PromptTemplate, action: "default" | "toggle") => {
+    if (!isAdmin || updating) return;
+    setUpdating(true);
+    try {
+      if (action === "default") await setDefaultPromptTemplate(template.id);
+      else await updatePromptTemplate(template.id, { is_active: !template.is_active });
+      toast.success(translate("rulesPrompts:updated"));
+      await loadTemplates();
+    } catch {
+      toast.error(translate("common:updateFailed"));
+    } finally {
+      setUpdating(false);
+    }
   };
 
   const handleDelete = async (id: string) => {
@@ -298,6 +317,11 @@ export default function PromptManager() {
                     {template.is_system && <Badge className="cyber-badge-info">{translate("common:system")}</Badge>}
                     {template.is_default && <Badge className="cyber-badge-success">{translate("rulesPrompts:default")}</Badge>}
                     <Badge className="cyber-badge-muted">{TEMPLATE_TYPES.find(t => t.value === template.template_type)?.label}</Badge>
+                    {isAdmin && template.is_system && (
+                      <Switch className="ml-auto" checked={template.is_active} disabled={updating}
+                        aria-label={translate("rulesPrompts:toggleTemplate", { name: template.name })}
+                        onCheckedChange={() => changeSystemSetting(template, "toggle")} />
+                    )}
                   </div>
                 </div>
 
@@ -312,7 +336,7 @@ export default function PromptManager() {
                       {template.content_zh || template.content_en || translate("rulesPrompts:noContent")}
                     </p>
                   </div>
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-1">
                     <div className="flex gap-1">
                       <Button variant="ghost" size="sm" onClick={() => openViewDialog(template)} className="cyber-btn-ghost h-8 px-2">
                         <FileText className="w-4 h-4 mr-1" />
@@ -328,6 +352,12 @@ export default function PromptManager() {
                       </Button>
                     </div>
                     <div className="flex gap-1">
+                      {isAdmin && !template.is_default && (
+                        <Button variant="ghost" size="sm" disabled={updating || !template.is_active}
+                          className="cyber-btn-ghost h-8 px-2" onClick={() => changeSystemSetting(template, "default")}>
+                          {translate("rulesPrompts:setDefault")}
+                        </Button>
+                      )}
                       {!template.is_system && (
                         <>
                           <Button variant="ghost" size="icon" onClick={() => openEditDialog(template)} className="cyber-btn-ghost h-8 w-8">
@@ -359,9 +389,6 @@ export default function PromptManager() {
                 <span className="text-base font-bold uppercase tracking-wider">
                   {showEditDialog ? translate("rulesPrompts:editTemplate") : translate("rulesPrompts:newTemplate")}
                 </span>
-                <p className="text-xs text-muted-foreground font-normal mt-0.5">
-                  {showEditDialog ? 'Edit Template' : 'Create Template'}
-                </p>
               </div>
             </DialogTitle>
           </DialogHeader>

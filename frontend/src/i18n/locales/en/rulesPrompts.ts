@@ -1,4 +1,6 @@
 export default {
+  "setDefault": "Set as default",
+  "toggleTemplate": "Enable template “{{name}}”",
   "aCustomPromptToGuideLlmDetection": "A custom prompt to guide LLM detection",
   "addRule": "Add rule",
   "added": "Added",

@@ -4,6 +4,14 @@ import { apiClient } from "../serverClient";
 
 afterEach(() => vi.restoreAllMocks());
 
+it("passes admin scope to both project lists and stats", async () => {
+  const get = vi.spyOn(apiClient, "get").mockResolvedValue({ data: [] });
+  await api.getProjects({ scope: "mine" });
+  expect(get).toHaveBeenLastCalledWith("/projects/", { params: { scope: "mine" } });
+  await api.getProjectStats("all");
+  expect(get).toHaveBeenLastCalledWith("/projects/stats", { params: { scope: "all" } });
+});
+
 it("keeps the array API and uses the page length when a response has no count header", async () => {
   const items = [{ id: "late-project" }];
   const get = vi.spyOn(apiClient, "get").mockResolvedValue({ data: items });

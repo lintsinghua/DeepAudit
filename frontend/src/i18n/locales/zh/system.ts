@@ -1,4 +1,6 @@
 export default {
+  "modelAndRepository": "模型与仓库配置",
+  "personalData": "个人数据管理",
   "accessGitRepositoriesOverSsh": "使用 SSH 密钥访问 Git 仓库",
   "account": "账户",
   "addThisPublicKeyToYour": "请将此公钥添加到",
