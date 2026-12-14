@@ -12,22 +12,22 @@ Covers:
 """
 
 import json
-import pytest
-from datetime import datetime, timezone
-from unittest.mock import AsyncMock, MagicMock, patch
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from fastapi import HTTPException
 
+# isort: split
 from app.api.v1.endpoints.rules import (
-    get_rule_set,
-    create_rule_set,
-    update_rule_set,
-    delete_rule_set,
     add_rule_to_set,
+    create_rule_set,
+    delete_rule_set,
+    get_rule_set,
     toggle_rule,
+    update_rule_set,
 )
-from app.schemas.audit_rule import AuditRuleSetCreate, AuditRuleCreate, AuditRuleSetUpdate
-
+from app.schemas.audit_rule import AuditRuleCreate, AuditRuleSetCreate, AuditRuleSetUpdate
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -43,6 +43,7 @@ def _make_user(user_id=USER_ID, is_superuser=False):
     user = MagicMock()
     user.id = user_id
     user.is_superuser = is_superuser
+    user.role = "admin" if is_superuser else "member"
     return user
 
 
@@ -64,7 +65,7 @@ def _make_rule(
     rule.reference_url = "https://owasp.org/www-community/attacks/SQL_Injection"
     rule.enabled = enabled
     rule.sort_order = 0
-    rule.created_at = datetime.now(timezone.utc)
+    rule.created_at = datetime.now(UTC)
     rule.updated_at = None
     return rule
 
@@ -89,7 +90,7 @@ def _make_rule_set(
     rs.is_active = is_active
     rs.sort_order = 0
     rs.created_by = created_by
-    rs.created_at = datetime.now(timezone.utc)
+    rs.created_at = datetime.now(UTC)
     rs.updated_at = None
     rs.rules = rules if rules is not None else []
     return rs
@@ -117,8 +118,8 @@ def _scalars_all(objects):
 # with explicit integer arguments.
 # ===================================================================
 
-class TestListRuleSets:
 
+class TestListRuleSets:
     @pytest.mark.asyncio
     async def test_list_rule_sets_returns_items(self):
         """Returns system + user-owned rule sets."""
@@ -182,8 +183,8 @@ class TestListRuleSets:
 # get_rule_set
 # ===================================================================
 
-class TestGetRuleSet:
 
+class TestGetRuleSet:
     @pytest.mark.asyncio
     async def test_get_rule_set_success(self):
         """Returns a user-owned rule set."""
@@ -240,8 +241,8 @@ class TestGetRuleSet:
 # create_rule_set
 # ===================================================================
 
-class TestCreateRuleSet:
 
+class TestCreateRuleSet:
     @pytest.mark.asyncio
     async def test_create_rule_set_with_rules(self):
         """Creates a rule set with embedded rules."""
@@ -258,10 +259,10 @@ class TestCreateRuleSet:
         db.flush = AsyncMock(side_effect=fake_flush)
 
         async def fake_refresh(obj):
-            if not hasattr(obj, '_refreshed'):
+            if not hasattr(obj, "_refreshed"):
                 obj._refreshed = True
-                obj.id = getattr(obj, 'id', None) or "new-rs-001"
-                obj.created_at = datetime.now(timezone.utc)
+                obj.id = getattr(obj, "id", None) or "new-rs-001"
+                obj.created_at = datetime.now(UTC)
                 obj.updated_at = None
 
         db.refresh = AsyncMock(side_effect=fake_refresh)
@@ -271,9 +272,9 @@ class TestCreateRuleSet:
 
         def fake_add(obj):
             add_count[0] += 1
-            if not getattr(obj, 'id', None):
+            if not getattr(obj, "id", None):
                 obj.id = f"rule-auto-{add_count[0]}"
-            if not getattr(obj, 'rule_set_id', None):
+            if not getattr(obj, "rule_set_id", None):
                 obj.rule_set_id = "new-rs-001"
 
         db.add.side_effect = fake_add
@@ -310,7 +311,7 @@ class TestCreateRuleSet:
 
         async def fake_refresh(obj):
             obj.id = "rs-new-001"
-            obj.created_at = datetime.now(timezone.utc)
+            obj.created_at = datetime.now(UTC)
             obj.updated_at = None
 
         db.refresh = AsyncMock(side_effect=fake_refresh)
@@ -332,8 +333,8 @@ class TestCreateRuleSet:
 # update_rule_set
 # ===================================================================
 
-class TestUpdateRuleSet:
 
+class TestUpdateRuleSet:
     @pytest.mark.asyncio
     async def test_update_user_rule_set(self):
         """Update name of a user-owned rule set."""
@@ -349,7 +350,7 @@ class TestUpdateRuleSet:
             rule_set_id=RULE_SET_ID, rule_set_in=update, db=db, current_user=user
         )
 
-        assert rs.name == "Updated Name"
+        assert result.name == rs.name == "Updated Name"
         db.commit.assert_called_once()
 
     @pytest.mark.asyncio
@@ -367,7 +368,7 @@ class TestUpdateRuleSet:
             rule_set_id=RULE_SET_ID, rule_set_in=update, db=db, current_user=user
         )
 
-        assert rs.is_active is False
+        assert result.is_active is rs.is_active is False
         db.commit.assert_called_once()
 
     @pytest.mark.asyncio
@@ -422,8 +423,8 @@ class TestUpdateRuleSet:
 # delete_rule_set
 # ===================================================================
 
-class TestDeleteRuleSet:
 
+class TestDeleteRuleSet:
     @pytest.mark.asyncio
     async def test_delete_user_rule_set(self):
         """Deletes a user-owned rule set."""
@@ -432,9 +433,7 @@ class TestDeleteRuleSet:
         db.execute.return_value = _scalar_one_or_none(rs)
 
         user = _make_user()
-        result = await delete_rule_set(
-            rule_set_id=RULE_SET_ID, db=db, current_user=user
-        )
+        result = await delete_rule_set(rule_set_id=RULE_SET_ID, db=db, current_user=user)
 
         assert result["message"] == "规则集已删除"
         db.delete.assert_called_once_with(rs)
@@ -448,9 +447,7 @@ class TestDeleteRuleSet:
 
         user = _make_user()
         with pytest.raises(HTTPException) as exc_info:
-            await delete_rule_set(
-                rule_set_id=RULE_SET_ID, db=db, current_user=user
-            )
+            await delete_rule_set(rule_set_id=RULE_SET_ID, db=db, current_user=user)
         assert exc_info.value.status_code == 403
         assert "系统规则集不允许删除" in exc_info.value.detail
 
@@ -462,9 +459,7 @@ class TestDeleteRuleSet:
 
         user = _make_user()
         with pytest.raises(HTTPException) as exc_info:
-            await delete_rule_set(
-                rule_set_id="nonexistent", db=db, current_user=user
-            )
+            await delete_rule_set(rule_set_id="nonexistent", db=db, current_user=user)
         assert exc_info.value.status_code == 404
 
     @pytest.mark.asyncio
@@ -476,9 +471,7 @@ class TestDeleteRuleSet:
 
         user = _make_user()
         with pytest.raises(HTTPException) as exc_info:
-            await delete_rule_set(
-                rule_set_id=RULE_SET_ID, db=db, current_user=user
-            )
+            await delete_rule_set(rule_set_id=RULE_SET_ID, db=db, current_user=user)
         assert exc_info.value.status_code == 403
 
 
@@ -486,8 +479,8 @@ class TestDeleteRuleSet:
 # add_rule_to_set
 # ===================================================================
 
-class TestAddRuleToSet:
 
+class TestAddRuleToSet:
     @pytest.mark.asyncio
     async def test_add_rule_success(self):
         """Adds a rule to a user-owned rule set."""
@@ -544,8 +537,8 @@ class TestAddRuleToSet:
 # toggle_rule
 # ===================================================================
 
-class TestToggleRule:
 
+class TestToggleRule:
     @pytest.mark.asyncio
     async def test_toggle_rule_enabled_to_disabled(self):
         """Toggle a rule from enabled to disabled."""

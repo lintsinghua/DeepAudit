@@ -1,4 +1,4 @@
-export const routeMetadata = [
+const entries = [
   {
     titleKey: "common:agentAudit",
     path: "/",
@@ -60,10 +60,17 @@ export const routeMetadata = [
     visible: true,
   },
   {
-    titleKey: "common:systemSettings",
+    titleKey: "common:personalSettings",
+    path: "/settings",
+    page: "Settings",
+    visible: true,
+  },
+  {
+    titleKey: "common:userManagement",
     path: "/admin",
     page: "AdminDashboard",
     visible: true,
+    adminOnly: true,
   },
   {
     titleKey: "common:recycleBin",
@@ -78,3 +85,5 @@ export const routeMetadata = [
     visible: false, // 不在主导航显示，在侧边栏底部单独显示
   },
 ] as const;
+
+export const routeMetadata: ReadonlyArray<typeof entries[number] & { adminOnly?: boolean }> = entries;

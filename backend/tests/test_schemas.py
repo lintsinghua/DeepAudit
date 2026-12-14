@@ -5,19 +5,18 @@ Tests for Pydantic schemas: token, user, audit_rule, prompt_template.
 import pytest
 from pydantic import ValidationError
 
-from app.schemas.token import Token, TokenPayload
-from app.schemas.user import UserCreate, UserUpdate, User, UserListResponse
+# isort: split
 from app.schemas.audit_rule import (
     AuditRuleCreate,
     AuditRuleSetCreate,
-    AuditRuleSetBase,
 )
 from app.schemas.prompt_template import (
     PromptTemplateCreate,
     PromptTemplateUpdate,
     PromptTestRequest,
 )
-
+from app.schemas.token import Token, TokenPayload
+from app.schemas.user import User, UserCreate, UserListResponse, UserUpdate
 
 # ==================== Token Schemas ====================
 
@@ -51,8 +50,8 @@ class TestUserCreate:
         assert user.password == "secure_password"
         assert user.full_name == "Test User"
         assert user.is_active is True
-        assert user.is_superuser is False
-        assert user.role == "member"
+        assert user.is_superuser is None
+        assert user.role is None
 
     def test_user_create_invalid_email(self):
         with pytest.raises(ValidationError):

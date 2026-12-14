@@ -12,6 +12,10 @@ from uuid import uuid4
 import httpx
 import pytest
 import yaml
+from fastapi import BackgroundTasks, HTTPException, UploadFile
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+# isort: split
 from app.api.v1.endpoints import database, projects, scan, ssh_keys
 from app.db.base import Base
 from app.models.agent_task import AgentTask
@@ -22,8 +26,6 @@ from app.models.user_config import UserConfig
 from app.services import git_ssh_service, scanner, zip_storage
 from app.services.audit_engine import persistence, workspace_loader
 from app.utils import git_transport, repo_utils
-from fastapi import BackgroundTasks, HTTPException, UploadFile
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 
 @pytest.fixture
@@ -41,6 +43,7 @@ async def sessions(tmp_path, monkeypatch):
                     email=f"{name}@example.org",
                     hashed_password="unused",
                     is_superuser=name == "admin",
+                    role="admin" if name == "admin" else "member",
                 )
             )
         await db.commit()

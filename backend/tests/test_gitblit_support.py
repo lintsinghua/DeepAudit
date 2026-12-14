@@ -8,6 +8,10 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 
 import httpx
 import pytest
+from fastapi import FastAPI
+from sqlalchemy.ext.asyncio import AsyncSession
+
+# isort: split
 from app.api import deps
 from app.api.v1.endpoints import agent_tasks, config, projects
 from app.core.encryption import SENSITIVE_OTHER_FIELDS, decrypt_config, encrypt_config
@@ -16,8 +20,6 @@ from app.models.audit import AuditTask
 from app.services import scanner
 from app.services.audit_engine import workspace_loader
 from app.utils import git_transport, repo_utils
-from fastapi import FastAPI
-from sqlalchemy.ext.asyncio import AsyncSession
 
 ORIGIN = "https://gitblit.example:8443"
 SUMMARY = f"{ORIGIN}/summary/team!app.git"
@@ -256,6 +258,7 @@ async def test_agent_workspace_uses_the_same_canonical_remote_and_secret_handlin
 async def test_project_branches_and_files_routes(monkeypatch, public_git_dns):
     db = MagicMock(spec=AsyncSession)
     project = SimpleNamespace(
+        id="p",
         owner_id="owner",
         name="Test",
         source_type="repository",
@@ -308,8 +311,10 @@ async def test_quick_scan_analyzes_the_selected_checkout_without_downloading_aga
         default_branch="main",
     )
     db = MagicMock(spec=AsyncSession)
-    db.get.side_effect = [task, project]
-    db.scalar.return_value = False
+    project.id = task.project_id
+    project.owner_id = task.created_by
+    creator = SimpleNamespace(id=task.created_by, role="member", is_active=True)
+    db.get.side_effect = [task, project, creator]
 
     @asynccontextmanager
     async def session():

@@ -8,6 +8,7 @@ import Sidebar from "@/components/layout/Sidebar";
 import routes from "./routes";
 import { AuthProvider } from "@/shared/context/AuthContext";
 import { ProtectedRoute } from "./ProtectedRoute";
+import { AdminRoute } from "./AdminRoute";
 import Login from "@/pages/Login";
 import Register from "@/pages/Register";
 import NotFound from "@/pages/NotFound";
@@ -68,7 +69,9 @@ function App() {
                 <Route
                   key={route.path}
                   path={route.path}
-                  element={<><PageMeta titleKey={route.titleKey} />{route.element}</>}
+                  element={route.adminOnly
+                    ? <AdminRoute><PageMeta titleKey={route.titleKey} />{route.element}</AdminRoute>
+                    : <><PageMeta titleKey={route.titleKey} />{route.element}</>}
                 />
               ))}
             </Route>

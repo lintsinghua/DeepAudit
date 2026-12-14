@@ -28,13 +28,11 @@ import {
 import { apiClient } from "@/shared/api/serverClient";
 import { useAuth } from "@/shared/context/AuthContext";
 import { toast } from "sonner";
-import type { Profile } from "@/shared/types";
 
 export default function Account() {
   const { t: translate } = useTranslation();
   const navigate = useNavigate();
-  const { logout } = useAuth();
-  const [profile, setProfile] = useState<Profile | null>(null);
+  const { logout, user: profile, isAdmin, refreshUser } = useAuth();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [showLogoutDialog, setShowLogoutDialog] = useState(false);
@@ -52,33 +50,25 @@ export default function Account() {
   const [changingPassword, setChangingPassword] = useState(false);
 
   useEffect(() => {
-    loadProfile();
-  }, []);
+    void refreshUser()
+      .catch(() => toast.error(translate("auth:couldNotLoadAccount")))
+      .finally(() => setLoading(false));
+  }, [refreshUser]);
 
-  const loadProfile = async () => {
-    try {
-      setLoading(true);
-      const res = await apiClient.get('/users/me');
-      setProfile(res.data);
-      setForm({
-        full_name: res.data.full_name || "",
-        phone: res.data.phone || "",
-        github_username: res.data.github_username || "",
-        gitlab_username: res.data.gitlab_username || "",
-      });
-    } catch (error) {
-      console.error('Failed to load profile:', error);
-      toast.error(translate("auth:couldNotLoadAccount"));
-    } finally {
-      setLoading(false);
-    }
-  };
+  useEffect(() => {
+    if (profile) setForm({
+      full_name: profile.full_name || "",
+      phone: profile.phone || "",
+      github_username: profile.github_username || "",
+      gitlab_username: profile.gitlab_username || "",
+    });
+  }, [profile]);
 
   const handleSave = async () => {
     try {
       setSaving(true);
-      const res = await apiClient.put('/users/me', form);
-      setProfile(res.data);
+      await apiClient.put('/users/me', form);
+      await refreshUser().catch(() => toast.error(translate("auth:couldNotLoadAccount")));
       toast.success(translate("auth:accountUpdated"));
     } catch (error) {
       console.error('Failed to update profile:', error);
@@ -106,7 +96,8 @@ export default function Account() {
       setChangingPassword(true);
       await apiClient.put('/users/me', { password: passwordForm.new_password });
       toast.success(translate("auth:passwordUpdated"));
-      setPasswordForm({ current_password: "", new_password: "", confirm_password: "" });
+      logout();
+      navigate("/login", { replace: true });
     } catch (error) {
       console.error('Failed to change password:', error);
       toast.error(translate("auth:couldNotUpdatePassword"));
@@ -186,7 +177,7 @@ export default function Account() {
                 <Shield className="w-4 h-4 text-violet-700 dark:text-violet-400" />
                 <span className="text-muted-foreground">{translate("auth:role")}</span>
                 <span className="text-violet-700 dark:text-violet-400 font-bold uppercase">
-                  {profile?.role === 'admin' ? translate("auth:administrator") : translate("auth:member")}
+                  {isAdmin ? translate("auth:administrator") : translate("auth:member")}
                 </span>
               </div>
               <div className="flex items-center gap-3 text-sm">

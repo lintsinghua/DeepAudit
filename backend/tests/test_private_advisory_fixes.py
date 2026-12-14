@@ -10,6 +10,7 @@ from fastapi import BackgroundTasks, HTTPException, UploadFile
 from sqlalchemy import create_engine, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+# isort: split
 from app.api.v1.endpoints import config, database, members, projects, prompts, rules, users
 from app.core.encryption import (
     decrypt_sensitive_data,
@@ -29,10 +30,10 @@ def db():
 
 
 async def test_project_access_and_profile_visibility(db):
-    owner = SimpleNamespace(id="owner", is_superuser=False)
-    member = SimpleNamespace(id="member", is_superuser=False)
-    admin = SimpleNamespace(id="admin", is_superuser=True)
-    project = SimpleNamespace(owner_id=owner.id)
+    owner = SimpleNamespace(id="owner", role="member", is_superuser=False)
+    member = SimpleNamespace(id="member", role="member", is_superuser=False)
+    admin = SimpleNamespace(id="admin", role="admin", is_superuser=True)
+    project = SimpleNamespace(id="project", owner_id=owner.id)
     db.get.return_value = project
     db.scalar.return_value = None
     with pytest.raises(HTTPException) as denied:
@@ -44,7 +45,7 @@ async def test_project_access_and_profile_visibility(db):
     db.add.assert_not_called()
 
     db.execute.return_value.scalars.return_value.all.return_value = ["membership"]
-    db.scalar.return_value = "membership"
+    db.scalar.return_value = "member"
     for viewer in (owner, member, admin):
         assert await members.get_project_members("project", db, viewer) == ["membership"]
 
@@ -65,7 +66,11 @@ async def test_import_checks_parent_ownership_before_commit(db, records):
         db.get.side_effect = [None, other_project]
     else:
         incoming = {"id": "issue", "task_id": "task"}
-        db.get.side_effect = [None, SimpleNamespace(project_id="project", created_by="owner"), other_project]
+        db.get.side_effect = [
+            None,
+            SimpleNamespace(project_id="project", created_by="owner"),
+            other_project,
+        ]
     payload = {"data": {"user": {"id": owner.id}, records: [incoming]}}
     backup = UploadFile(io.BytesIO(json.dumps(payload).encode()))
     with pytest.raises(HTTPException) as denied:
@@ -76,13 +81,16 @@ async def test_import_checks_parent_ownership_before_commit(db, records):
 
 
 async def test_only_admin_can_change_shared_audit_settings(db):
-    user = SimpleNamespace(id="member", is_superuser=False)
+    user = SimpleNamespace(id="member", role="member", is_superuser=False)
     shared = SimpleNamespace(is_system=True, is_active=True)
     db.execute.return_value.scalar_one_or_none.return_value = shared
     for handler, args in (
         (rules.update_rule_set, ("set", rules.AuditRuleSetUpdate(is_active=False))),
         (rules.toggle_rule, ("set", "rule")),
-        (prompts.update_prompt_template, ("template", prompts.PromptTemplateUpdate(is_active=False))),
+        (
+            prompts.update_prompt_template,
+            ("template", prompts.PromptTemplateUpdate(is_active=False)),
+        ),
     ):
         with pytest.raises(HTTPException) as denied:
             await handler(*args, db=db, current_user=user)
@@ -107,10 +115,14 @@ async def test_agent_reads_only_resolved_project_files(tmp_path):
 
 async def test_saved_legacy_embedding_key_is_encrypted_and_never_returned(db):
     user = SimpleNamespace(id="member")
-    protected = protect_embedding_key({"embedding_config": {"provider": "openai", "api_key": "sample"}})
+    protected = protect_embedding_key(
+        {"embedding_config": {"provider": "openai", "api_key": "sample"}}
+    )
     cipher = protected["embedding_config"]["api_key"]
     assert encryption_service.is_encrypted(cipher) and decrypt_sensitive_data(cipher) == "sample"
-    row = UserConfig(id="settings", user_id="member", llm_config="{}", other_config=json.dumps(protected))
+    row = UserConfig(
+        id="settings", user_id="member", llm_config="{}", other_config=json.dumps(protected)
+    )
     db.execute.return_value.scalar_one_or_none.return_value = row
     assert "api_key" not in (await config.get_my_config(db, user)).otherConfig["embedding_config"]
     assert "api_key" not in without_embedding_key(protected)["embedding_config"]
@@ -129,7 +141,7 @@ def test_embedding_data_migration_preserves_unrelated_settings(monkeypatch):
         query = text("select other_config from user_configs")
         migration.upgrade()
         encrypted = connection.scalar(query)
-        assert 'sample' not in encrypted
+        assert "sample" not in encrypted
         assert json.loads(encrypted)["theme"] == "dark"
         migration.upgrade()
         assert connection.scalar(query) == encrypted

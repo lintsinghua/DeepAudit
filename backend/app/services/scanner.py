@@ -14,10 +14,13 @@ from typing import Any
 from urllib.parse import quote, urljoin, urlparse
 
 import httpx
+from sqlalchemy.ext.asyncio import AsyncSession
+
+# isort: split
 from app.core.config import settings
+from app.core.permissions import ProjectPermission, user_has_project_permission_by_id
 from app.models.audit import AuditIssue, AuditTask, source_position
 from app.models.project import Project
-from app.models.user import User
 from app.services.git_ssh_service import (
     CheckoutFile,
     GitSSHOperations,
@@ -45,8 +48,6 @@ from app.utils.repo_utils import (
     repository_token,
     trusted_repository_origin,
 )
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 
 def get_analysis_config(user_config: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -910,13 +911,18 @@ async def scan_repo_task(task_id: str, db_session_factory, user_config: dict = N
             task.started_at = datetime.now(UTC)
             await db.commit()
 
-            # 创建使用用户配置的LLM服务实例
-            llm_service = LLMService(user_config=user_config or {})
-
-            # 2. 获取项目信息
+            # 2. 获取项目信息并重新验证任务创建者的权限
             project = await db.get(Project, task.project_id)
             if not project:
                 raise Exception("项目不存在")
+
+            allowed, is_admin = await user_has_project_permission_by_id(
+                db, project, task.created_by, ProjectPermission.SCAN
+            )
+            if not allowed:
+                raise ScanInputError("无权扫描此项目")
+
+            llm_service = LLMService(user_config=user_config or {})
 
             # 检查项目类型 - 仅支持仓库类型项目
             source_type = getattr(project, "source_type", "repository")
@@ -950,12 +956,7 @@ async def scan_repo_task(task_id: str, db_session_factory, user_config: dict = N
 
             # 3. 获取文件列表
             user_other_config = (user_config or {}).get("otherConfig", {})
-            is_superuser = await db.scalar(
-                select(User.is_superuser).where(User.id == task.created_by)
-            )
-            token = repository_token(
-                repo_type, user_other_config, is_superuser=is_superuser is True
-            )
+            token = repository_token(repo_type, user_other_config, is_superuser=is_admin)
 
             # 获取SSH私钥（如果配置了）
             ssh_private_key = None

@@ -17,12 +17,16 @@ import { SurfacePanel } from "./components/SurfacePanel";
 import { SignalsPanel } from "./components/SignalsPanel";
 import { ResourceView } from "./components/WorkbenchUI";
 import ReportExportDialog from "./components/LazyReportExportDialog";
+import { useAuth } from "@/shared/context/AuthContext";
+import { useTaskPermissions } from "@/shared/utils/permissions";
 import { useAgentAuditState } from "./hooks/useAgentAuditState";
 import "./workbench.css";
 
 function Workbench({ taskId, onNew }: { taskId: string; onNew: () => void }) {
   const { t: translate } = useTranslation();
   const audit = useAgentAuditState(taskId);
+  const { user } = useAuth();
+  const { canCancel, canScan, canTriage } = useTaskPermissions(audit.task.data, user);
   const [tab, setTab] = useState("trace");
   const [sideTab, setSideTab] = useState("tree");
   const [signalId, setSignalId] = useState<string | null>(null);
@@ -53,7 +57,7 @@ function Workbench({ taskId, onNew }: { taskId: string; onNew: () => void }) {
     setTab("findings");
   }, [findingsById, refreshFindings]);
   async function cancel() {
-    if (!audit.v2 || cancelling) return;
+    if (!canCancel || !audit.v2 || cancelling) return;
     setCancelling(true);
     try {
       await cancelAgentTask(taskId);
@@ -63,7 +67,7 @@ function Workbench({ taskId, onNew }: { taskId: string; onNew: () => void }) {
     finally { setCancelling(false); }
   }
   async function resume() {
-    if (!audit.v2 || audit.running || resuming) return;
+    if (!canScan || !audit.v2 || audit.running || resuming) return;
     setResuming(true);
     try {
       await resumeAgentTask(taskId);
@@ -75,7 +79,7 @@ function Workbench({ taskId, onNew }: { taskId: string; onNew: () => void }) {
   const content = "custom-scrollbar min-h-0 min-w-0 overflow-y-auto p-4 lg:p-5";
   return <div className="audit-workbench flex min-h-screen min-w-0 flex-col bg-background text-foreground lg:h-dvh lg:min-h-0 lg:overflow-hidden">
     <ResourceView resource={audit.task} label={translate("common:auditTasks")}>{task => {
-      const canResume = audit.v2 && !audit.running && (
+      const canResume = canScan && audit.v2 && !audit.running && (
         ["failed", "cancelled", "paused"].includes(task.status) || Boolean(task.error_message) ||
         (audit.slices.data?.some(s => s.status === "failed") ?? false) ||
         (task.slices_total > 0 && task.slices_completed === 0)
@@ -87,7 +91,7 @@ function Workbench({ taskId, onNew }: { taskId: string; onNew: () => void }) {
           { key: "signals", label: translate("agent:sastSignalPool"), icon: ListFilter, count: audit.signals.data?.length ?? task.signals_total }] : []),
       ];
       return <>
-        <Header task={task} isRunning={audit.running} isCancelling={cancelling} onCancel={cancel}
+        <Header task={task} isRunning={audit.running} canCancel={canCancel} isCancelling={cancelling} onCancel={cancel}
           canResume={canResume} isResuming={resuming} onResume={resume} onExport={() => setExportOpen(true)} onNewAudit={onNew} />
         {task.error_message && <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-destructive/30 bg-destructive/5 px-4 py-1.5 text-xs text-destructive">
           <AlertTriangle className="size-3.5 shrink-0" /><span className="max-h-20 overflow-auto break-words">{task.error_message}</span>
@@ -108,7 +112,7 @@ function Workbench({ taskId, onNew }: { taskId: string; onNew: () => void }) {
               </div>
             </TraceSection>
             <TabsContent value="findings" className={content}>
-              <ResourceView resource={audit.findings} label={translate("agent:vulnerabilityFindings")}>{findings => <FindingsPanel key={focusId} findings={findings} legacy={!audit.v2} focusId={focusId} refresh={audit.findings.refresh} />}</ResourceView>
+              <ResourceView resource={audit.findings} label={translate("agent:vulnerabilityFindings")}>{findings => <FindingsPanel key={focusId} findings={findings} legacy={!audit.v2} canTriage={canTriage} focusId={focusId} refresh={audit.findings.refresh} />}</ResourceView>
             </TabsContent>
             {audit.v2 && <>
               <TabsContent value="surface" className={content}>

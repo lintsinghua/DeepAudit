@@ -16,6 +16,11 @@ from sqlalchemy.future import select
 from app.api import deps
 from app.core.config import settings
 from app.core.encryption import SENSITIVE_LLM_FIELDS, SENSITIVE_OTHER_FIELDS, decrypt_config
+from app.core.permissions import (
+    ProjectPermission,
+    require_project_permission,
+    user_has_project_permission_by_id,
+)
 from app.db.session import AsyncSessionLocal, get_db
 from app.models.analysis import InstantAnalysis
 from app.models.audit import AuditTask
@@ -80,18 +85,20 @@ async def process_zip_task(
             task.started_at = datetime.now(UTC)
             await db.commit()
 
-            # 创建使用用户配置的LLM服务实例
-            llm_service = LLMService(user_config=user_config or {})
+            # A queued task may outlive its creator's access or the original attachment.
+            project = await db.get(Project, task.project_id, with_for_update={"read": True})
+            if project is None:
+                raise ScanInputError("无权读取此项目的 ZIP 文件")
+            allowed, _ = await user_has_project_permission_by_id(
+                db, project, task.created_by, ProjectPermission.SCAN
+            )
+            if not allowed:
+                raise ScanInputError("无权读取此项目的 ZIP 文件")
+            file_path = await load_project_zip(project.id, owner_id=project.owner_id)
+            if not file_path:
+                raise ScanInputError("项目没有已存储的 ZIP 文件")
 
-            # Extract ZIP
-            if task.project_id:
-                # A queued task may outlive the attachment it was authorized to read.
-                project = await db.get(Project, task.project_id, with_for_update={"read": True})
-                if not project or project.owner_id != task.created_by:
-                    raise ScanInputError("无权读取此项目的 ZIP 文件")
-                file_path = await load_project_zip(project.id, owner_id=project.owner_id)
-                if not file_path:
-                    raise ScanInputError("项目没有已存储的 ZIP 文件")
+            llm_service = LLMService(user_config=user_config or {})
             extract_dir = Path(tempfile.mkdtemp(prefix="deepaudit-zip-"))
 
             with zipfile.ZipFile(file_path, "r") as zip_ref:
@@ -206,14 +213,14 @@ async def scan_zip(
     """
     if not is_valid_project_id(project_id):
         raise HTTPException(status_code=400, detail="无效的项目 ID")
-    # Verify project exists
-    project = await db.get(Project, project_id, with_for_update=True)
-    if not project:
-        raise HTTPException(status_code=404, detail="项目不存在")
-
-    # 检查权限：只有项目所有者可以上传
-    if project.owner_id != current_user.id:
-        raise HTTPException(status_code=403, detail="无权操作此项目")
+    project, _ = await require_project_permission(
+        db,
+        project_id,
+        current_user,
+        ProjectPermission.MANAGE_SOURCE,
+        for_update=True,
+        detail="无权操作此项目",
+    )
 
     # Validate file
     if not file.filename.lower().endswith(".zip"):
@@ -295,14 +302,9 @@ async def scan_stored_zip(
     """
     使用已存储的ZIP文件启动扫描（无需重新上传）
     """
-    # Verify project exists
-    project = await db.get(Project, project_id)
-    if not project:
-        raise HTTPException(status_code=404, detail="项目不存在")
-
-    # 检查权限：只有项目所有者可以扫描
-    if project.owner_id != current_user.id:
-        raise HTTPException(status_code=403, detail="无权操作此项目")
+    project, _ = await require_project_permission(
+        db, project_id, current_user, ProjectPermission.SCAN, detail="无权操作此项目"
+    )
 
     # 检查是否有存储的ZIP文件
     stored_zip_path = await load_project_zip(project_id, owner_id=project.owner_id)

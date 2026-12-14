@@ -3,27 +3,29 @@
 """
 
 import json
-from typing import Any, List, Optional
+from typing import Any
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
+from sqlalchemy import func as sql_func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from sqlalchemy import func as sql_func
 from sqlalchemy.orm import selectinload
 
 from app.api import deps
+from app.core.permissions import is_system_admin
 from app.db.session import get_db
-from app.models.audit_rule import AuditRuleSet, AuditRule
+from app.models.audit_rule import AuditRule, AuditRuleSet
 from app.models.user import User
 from app.schemas.audit_rule import (
     AuditRuleCreate,
-    AuditRuleUpdate,
     AuditRuleResponse,
     AuditRuleSetCreate,
-    AuditRuleSetUpdate,
-    AuditRuleSetResponse,
-    AuditRuleSetListResponse,
     AuditRuleSetImport,
+    AuditRuleSetListResponse,
+    AuditRuleSetResponse,
+    AuditRuleSetUpdate,
+    AuditRuleUpdate,
 )
 
 router = APIRouter()
@@ -31,63 +33,62 @@ router = APIRouter()
 
 # ==================== 规则集 API ====================
 
+
 @router.get("", response_model=AuditRuleSetListResponse)
 async def list_rule_sets(
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=100),
-    language: Optional[str] = Query(None, description="语言过滤"),
-    rule_type: Optional[str] = Query(None, description="类型过滤"),
-    is_active: Optional[bool] = Query(None, description="是否启用"),
+    language: str | None = Query(None, description="语言过滤"),
+    rule_type: str | None = Query(None, description="类型过滤"),
+    is_active: bool | None = Query(None, description="是否启用"),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
 ) -> Any:
     """获取审计规则集列表"""
     query = select(AuditRuleSet).options(selectinload(AuditRuleSet.rules))
-    
+
     # 过滤条件：系统规则集 + 当前用户创建的规则集
     query = query.where(
-        (AuditRuleSet.is_system == True) | 
-        (AuditRuleSet.created_by == current_user.id)
+        (AuditRuleSet.is_system.is_(True)) | (AuditRuleSet.created_by == current_user.id)
     )
-    
+
     if language:
         query = query.where(AuditRuleSet.language == language)
     if rule_type:
         query = query.where(AuditRuleSet.rule_type == rule_type)
     if is_active is not None:
         query = query.where(AuditRuleSet.is_active == is_active)
-    
+
     # 排序
     query = query.order_by(
         AuditRuleSet.is_system.desc(),
         AuditRuleSet.is_default.desc(),
         AuditRuleSet.sort_order.asc(),
-        AuditRuleSet.created_at.desc()
+        AuditRuleSet.created_at.desc(),
     )
-    
+
     # 计数
     count_query = select(sql_func.count()).select_from(
-        select(AuditRuleSet).where(
-            (AuditRuleSet.is_system == True) | 
-            (AuditRuleSet.created_by == current_user.id)
-        ).subquery()
+        select(AuditRuleSet)
+        .where((AuditRuleSet.is_system.is_(True)) | (AuditRuleSet.created_by == current_user.id))
+        .subquery()
     )
     total = (await db.execute(count_query)).scalar()
-    
+
     # 分页
     query = query.offset(skip).limit(limit)
     result = await db.execute(query)
     rule_sets = result.scalars().unique().all()
-    
+
     items = []
     for rs in rule_sets:
         severity_weights = {"critical": 10, "high": 5, "medium": 2, "low": 1}
         if rs.severity_weights:
             try:
                 severity_weights = json.loads(rs.severity_weights)
-            except:
+            except (TypeError, ValueError):
                 pass
-        
+
         rules = [
             AuditRuleResponse(
                 id=r.id,
@@ -107,26 +108,28 @@ async def list_rule_sets(
             )
             for r in rs.rules
         ]
-        
-        items.append(AuditRuleSetResponse(
-            id=rs.id,
-            name=rs.name,
-            description=rs.description,
-            language=rs.language,
-            rule_type=rs.rule_type,
-            severity_weights=severity_weights,
-            is_default=rs.is_default,
-            is_system=rs.is_system,
-            is_active=rs.is_active,
-            sort_order=rs.sort_order,
-            created_by=rs.created_by,
-            created_at=rs.created_at,
-            updated_at=rs.updated_at,
-            rules=rules,
-            rules_count=len(rules),
-            enabled_rules_count=len([r for r in rules if r.enabled]),
-        ))
-    
+
+        items.append(
+            AuditRuleSetResponse(
+                id=rs.id,
+                name=rs.name,
+                description=rs.description,
+                language=rs.language,
+                rule_type=rs.rule_type,
+                severity_weights=severity_weights,
+                is_default=rs.is_default,
+                is_system=rs.is_system,
+                is_active=rs.is_active,
+                sort_order=rs.sort_order,
+                created_by=rs.created_by,
+                created_at=rs.created_at,
+                updated_at=rs.updated_at,
+                rules=rules,
+                rules_count=len(rules),
+                enabled_rules_count=len([r for r in rules if r.enabled]),
+            )
+        )
+
     return AuditRuleSetListResponse(items=items, total=total)
 
 
@@ -143,20 +146,20 @@ async def get_rule_set(
         .where(AuditRuleSet.id == rule_set_id)
     )
     rule_set = result.scalar_one_or_none()
-    
+
     if not rule_set:
         raise HTTPException(status_code=404, detail="规则集不存在")
-    
+
     if not rule_set.is_system and rule_set.created_by != current_user.id:
         raise HTTPException(status_code=403, detail="无权访问此规则集")
-    
+
     severity_weights = {"critical": 10, "high": 5, "medium": 2, "low": 1}
     if rule_set.severity_weights:
         try:
             severity_weights = json.loads(rule_set.severity_weights)
-        except:
+        except (TypeError, ValueError):
             pass
-    
+
     rules = [
         AuditRuleResponse(
             id=r.id,
@@ -176,7 +179,7 @@ async def get_rule_set(
         )
         for r in rule_set.rules
     ]
-    
+
     return AuditRuleSetResponse(
         id=rule_set.id,
         name=rule_set.name,
@@ -216,13 +219,13 @@ async def create_rule_set(
         is_default=False,
         created_by=current_user.id,
     )
-    
+
     db.add(rule_set)
     await db.flush()
-    
+
     # 创建规则
     rules = []
-    for rule_in in (rule_set_in.rules or []):
+    for rule_in in rule_set_in.rules or []:
         rule = AuditRule(
             rule_set_id=rule_set.id,
             rule_code=rule_in.rule_code,
@@ -238,10 +241,10 @@ async def create_rule_set(
         )
         db.add(rule)
         rules.append(rule)
-    
+
     await db.commit()
     await db.refresh(rule_set)
-    
+
     return AuditRuleSetResponse(
         id=rule_set.id,
         name=rule_set.name,
@@ -294,12 +297,12 @@ async def update_rule_set(
         .where(AuditRuleSet.id == rule_set_id)
     )
     rule_set = result.scalar_one_or_none()
-    
+
     if not rule_set:
         raise HTTPException(status_code=404, detail="规则集不存在")
-    
+
     if rule_set.is_system:
-        if not current_user.is_superuser:
+        if not is_system_admin(current_user):
             raise HTTPException(status_code=403, detail="仅管理员可修改系统规则集")
         # 系统规则集只能修改启用状态
         if rule_set_in.is_active is not None:
@@ -309,24 +312,24 @@ async def update_rule_set(
     else:
         if rule_set.created_by != current_user.id:
             raise HTTPException(status_code=403, detail="无权修改此规则集")
-        
+
         update_data = rule_set_in.dict(exclude_unset=True)
         for field, value in update_data.items():
             if field == "severity_weights" and value is not None:
                 setattr(rule_set, field, json.dumps(value))
             elif field != "is_default":
                 setattr(rule_set, field, value)
-    
+
     await db.commit()
     await db.refresh(rule_set)
-    
+
     severity_weights = {"critical": 10, "high": 5, "medium": 2, "low": 1}
     if rule_set.severity_weights:
         try:
             severity_weights = json.loads(rule_set.severity_weights)
-        except:
+        except (TypeError, ValueError):
             pass
-    
+
     rules = [
         AuditRuleResponse(
             id=r.id,
@@ -346,7 +349,7 @@ async def update_rule_set(
         )
         for r in rule_set.rules
     ]
-    
+
     return AuditRuleSetResponse(
         id=rule_set.id,
         name=rule_set.name,
@@ -374,23 +377,21 @@ async def delete_rule_set(
     current_user: User = Depends(deps.get_current_user),
 ) -> Any:
     """删除审计规则集"""
-    result = await db.execute(
-        select(AuditRuleSet).where(AuditRuleSet.id == rule_set_id)
-    )
+    result = await db.execute(select(AuditRuleSet).where(AuditRuleSet.id == rule_set_id))
     rule_set = result.scalar_one_or_none()
-    
+
     if not rule_set:
         raise HTTPException(status_code=404, detail="规则集不存在")
-    
+
     if rule_set.is_system:
         raise HTTPException(status_code=403, detail="系统规则集不允许删除")
-    
+
     if rule_set.created_by != current_user.id:
         raise HTTPException(status_code=403, detail="无权删除此规则集")
-    
+
     await db.delete(rule_set)
     await db.commit()
-    
+
     return {"message": "规则集已删除"}
 
 
@@ -407,20 +408,20 @@ async def export_rule_set(
         .where(AuditRuleSet.id == rule_set_id)
     )
     rule_set = result.scalar_one_or_none()
-    
+
     if not rule_set:
         raise HTTPException(status_code=404, detail="规则集不存在")
-    
+
     if not rule_set.is_system and rule_set.created_by != current_user.id:
         raise HTTPException(status_code=403, detail="无权导出此规则集")
-    
+
     severity_weights = {"critical": 10, "high": 5, "medium": 2, "low": 1}
     if rule_set.severity_weights:
         try:
             severity_weights = json.loads(rule_set.severity_weights)
-        except:
+        except (TypeError, ValueError):
             pass
-    
+
     export_data = {
         "name": rule_set.name,
         "description": rule_set.description,
@@ -444,16 +445,15 @@ async def export_rule_set(
         ],
         "export_version": "1.0",
     }
-    
+
     # 使用 URL 编码处理中文文件名
     from urllib.parse import quote
+
     encoded_filename = quote(f"{rule_set.name}.json")
-    
+
     return JSONResponse(
         content=export_data,
-        headers={
-            "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"
-        }
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"},
     )
 
 
@@ -475,10 +475,10 @@ async def import_rule_set(
         is_default=False,
         created_by=current_user.id,
     )
-    
+
     db.add(rule_set)
     await db.flush()
-    
+
     rules = []
     for rule_in in import_data.rules:
         rule = AuditRule(
@@ -496,10 +496,10 @@ async def import_rule_set(
         )
         db.add(rule)
         rules.append(rule)
-    
+
     await db.commit()
     await db.refresh(rule_set)
-    
+
     return AuditRuleSetResponse(
         id=rule_set.id,
         name=rule_set.name,
@@ -540,6 +540,7 @@ async def import_rule_set(
 
 # ==================== 单个规则 API ====================
 
+
 @router.post("/{rule_set_id}/rules", response_model=AuditRuleResponse)
 async def add_rule_to_set(
     rule_set_id: str,
@@ -548,20 +549,18 @@ async def add_rule_to_set(
     current_user: User = Depends(deps.get_current_user),
 ) -> Any:
     """向规则集添加规则"""
-    result = await db.execute(
-        select(AuditRuleSet).where(AuditRuleSet.id == rule_set_id)
-    )
+    result = await db.execute(select(AuditRuleSet).where(AuditRuleSet.id == rule_set_id))
     rule_set = result.scalar_one_or_none()
-    
+
     if not rule_set:
         raise HTTPException(status_code=404, detail="规则集不存在")
-    
+
     if rule_set.is_system:
         raise HTTPException(status_code=403, detail="系统规则集不允许添加规则")
-    
+
     if rule_set.created_by != current_user.id:
         raise HTTPException(status_code=403, detail="无权修改此规则集")
-    
+
     rule = AuditRule(
         rule_set_id=rule_set_id,
         rule_code=rule_in.rule_code,
@@ -575,11 +574,11 @@ async def add_rule_to_set(
         enabled=rule_in.enabled,
         sort_order=rule_in.sort_order,
     )
-    
+
     db.add(rule)
     await db.commit()
     await db.refresh(rule)
-    
+
     return AuditRuleResponse(
         id=rule.id,
         rule_set_id=rule.rule_set_id,
@@ -607,38 +606,33 @@ async def update_rule(
     current_user: User = Depends(deps.get_current_user),
 ) -> Any:
     """更新规则"""
-    result = await db.execute(
-        select(AuditRuleSet).where(AuditRuleSet.id == rule_set_id)
-    )
+    result = await db.execute(select(AuditRuleSet).where(AuditRuleSet.id == rule_set_id))
     rule_set = result.scalar_one_or_none()
-    
+
     if not rule_set:
         raise HTTPException(status_code=404, detail="规则集不存在")
-    
+
     if rule_set.is_system:
         raise HTTPException(status_code=403, detail="系统规则集不允许修改规则")
-    
+
     if rule_set.created_by != current_user.id:
         raise HTTPException(status_code=403, detail="无权修改此规则集")
-    
+
     result = await db.execute(
-        select(AuditRule).where(
-            AuditRule.id == rule_id,
-            AuditRule.rule_set_id == rule_set_id
-        )
+        select(AuditRule).where(AuditRule.id == rule_id, AuditRule.rule_set_id == rule_set_id)
     )
     rule = result.scalar_one_or_none()
-    
+
     if not rule:
         raise HTTPException(status_code=404, detail="规则不存在")
-    
+
     update_data = rule_in.dict(exclude_unset=True)
     for field, value in update_data.items():
         setattr(rule, field, value)
-    
+
     await db.commit()
     await db.refresh(rule)
-    
+
     return AuditRuleResponse(
         id=rule.id,
         rule_set_id=rule.rule_set_id,
@@ -665,34 +659,29 @@ async def delete_rule(
     current_user: User = Depends(deps.get_current_user),
 ) -> Any:
     """删除规则"""
-    result = await db.execute(
-        select(AuditRuleSet).where(AuditRuleSet.id == rule_set_id)
-    )
+    result = await db.execute(select(AuditRuleSet).where(AuditRuleSet.id == rule_set_id))
     rule_set = result.scalar_one_or_none()
-    
+
     if not rule_set:
         raise HTTPException(status_code=404, detail="规则集不存在")
-    
+
     if rule_set.is_system:
         raise HTTPException(status_code=403, detail="系统规则集不允许删除规则")
-    
+
     if rule_set.created_by != current_user.id:
         raise HTTPException(status_code=403, detail="无权修改此规则集")
-    
+
     result = await db.execute(
-        select(AuditRule).where(
-            AuditRule.id == rule_id,
-            AuditRule.rule_set_id == rule_set_id
-        )
+        select(AuditRule).where(AuditRule.id == rule_id, AuditRule.rule_set_id == rule_set_id)
     )
     rule = result.scalar_one_or_none()
-    
+
     if not rule:
         raise HTTPException(status_code=404, detail="规则不存在")
-    
+
     await db.delete(rule)
     await db.commit()
-    
+
     return {"message": "规则已删除"}
 
 
@@ -704,31 +693,26 @@ async def toggle_rule(
     current_user: User = Depends(deps.get_current_user),
 ) -> Any:
     """切换规则启用状态"""
-    result = await db.execute(
-        select(AuditRuleSet).where(AuditRuleSet.id == rule_set_id)
-    )
+    result = await db.execute(select(AuditRuleSet).where(AuditRuleSet.id == rule_set_id))
     rule_set = result.scalar_one_or_none()
-    
+
     if not rule_set:
         raise HTTPException(status_code=404, detail="规则集不存在")
-    
-    if rule_set.is_system and not current_user.is_superuser:
+
+    if rule_set.is_system and not is_system_admin(current_user):
         raise HTTPException(status_code=403, detail="仅管理员可修改系统规则集")
     if not rule_set.is_system and rule_set.created_by != current_user.id:
         raise HTTPException(status_code=403, detail="无权修改此规则集")
-    
+
     result = await db.execute(
-        select(AuditRule).where(
-            AuditRule.id == rule_id,
-            AuditRule.rule_set_id == rule_set_id
-        )
+        select(AuditRule).where(AuditRule.id == rule_id, AuditRule.rule_set_id == rule_set_id)
     )
     rule = result.scalar_one_or_none()
-    
+
     if not rule:
         raise HTTPException(status_code=404, detail="规则不存在")
-    
+
     rule.enabled = not rule.enabled
     await db.commit()
-    
+
     return {"enabled": rule.enabled, "message": f"规则已{'启用' if rule.enabled else '禁用'}"}

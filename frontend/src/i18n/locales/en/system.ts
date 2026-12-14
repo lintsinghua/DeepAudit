@@ -1,4 +1,6 @@
 export default {
+  "modelAndRepository": "LLM and repositories",
+  "personalData": "Personal data",
   "accessGitRepositoriesOverSsh": "Access Git repositories over SSH",
   "account": "account",
   "addThisPublicKeyToYour": "Add this public key to your",

@@ -18,6 +18,8 @@ import { validateZipFile } from "@/features/projects/services/repoZipScan";
 import { getZipFileInfo, type ZipFileMeta } from "@/shared/utils/zipStorage";
 import { createAgentTask, type CreateAgentTaskRequest, type EngineMode } from "@/shared/api/agentTasks";
 import { isRepositoryProject } from "@/shared/utils/projectUtils";
+import { useAuth } from "@/shared/context/AuthContext";
+import { getProjectCapabilities } from "@/shared/utils/permissions";
 import type { Project } from "@/shared/types";
 
 const excludes = ["node_modules/**", ".git/**", "dist/**", "build/**", "*.log"];
@@ -29,11 +31,13 @@ interface DialogProps {
   createStaticTask?: (request: CreateAgentTaskRequest) => Promise<{ id: string }>;
 }
 
-function Configuration({ projects, loading, close, createStaticTask }: {
+function Configuration({ projects: available, loading, close, createStaticTask }: {
   projects: Project[]; loading: boolean; close: () => void; createStaticTask: DialogProps["createStaticTask"];
 }) {
   const { t: translate } = useTranslation();
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const projects = available.filter(p => getProjectCapabilities(p, user).can_scan);
   const [projectId, setProjectId] = useState("");
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -51,7 +55,8 @@ function Configuration({ projects, loading, close, createStaticTask }: {
   const [files, setFiles] = useState("");
   const [filePicker, setFilePicker] = useState(false);
   const [saving, setSaving] = useState(false);
-  const project = projects.find(item => item.id === projectId);
+  const project = !loading ? projects.find(item => item.id === projectId) : undefined;
+  const canManageSource = getProjectCapabilities(project, user).can_manage_source;
   const repo = !!project && isRepositoryProject(project);
 
   useEffect(() => {
@@ -79,13 +84,13 @@ function Configuration({ projects, loading, close, createStaticTask }: {
     return () => { active = false; };
   }, [project, repo]);
 
-  const sourceReady = repo ? !!project?.repository_url && !!branch.trim() && !loadingBranches : !!archive?.has_file || !!replacement;
+  const sourceReady = repo ? !!project?.repository_url && !!branch.trim() && !loadingBranches : !!archive?.has_file || (canManageSource && !!replacement);
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!createStaticTask || !project || !sourceReady || saving) return;
     setSaving(true);
     try {
-      if (!repo && replacement) {
+      if (!repo && canManageSource && replacement) {
         const uploaded = await api.uploadProjectZip(project.id, replacement);
         setArchive({ has_file: true, ...uploaded });
         setReplacement(null);
@@ -121,9 +126,9 @@ function Configuration({ projects, loading, close, createStaticTask }: {
           <Label htmlFor="agent-project-select" className="block font-mono text-xs font-bold uppercase text-muted-foreground">
             {translate("common:project")}
           </Label>
-          <Select value={projectId} onValueChange={setProjectId} disabled={loading || saving}>
+          <Select value={projectId} onValueChange={setProjectId} disabled={loading || saving || !projects.length}>
             <SelectTrigger id="agent-project-select" aria-label={translate("common:project")} className="h-10 cyber-input font-mono text-sm">
-              <SelectValue placeholder={loading ? translate("agent:loadingProjects") : translate("common:selectProject")} />
+              <SelectValue placeholder={translate(loading ? "agent:loadingProjects" : projects.length ? "common:selectProject" : "projects:noScannableProjects")} />
             </SelectTrigger>
             <SelectContent className="cyber-dialog border-border max-h-72">
               {projects.map(item => (
@@ -154,7 +159,7 @@ function Configuration({ projects, loading, close, createStaticTask }: {
                 {translate("agent:currentProjectZip")} <span className="text-emerald-600 dark:text-emerald-400">{archive.original_filename}</span>
               </p>
             )}
-            <label className="block space-y-1.5 font-mono text-xs text-muted-foreground">
+            {canManageSource ? <label className="block space-y-1.5 font-mono text-xs text-muted-foreground">
               <span>{archive?.has_file ? translate("agent:replaceProjectZipOptional") : translate("agent:projectZip")}</span>
               <Input
                 type="file"
@@ -168,7 +173,9 @@ function Configuration({ projects, loading, close, createStaticTask }: {
                   setFiles(""); setReplacement(file);
                 }}
               />
-            </label>
+            </label> : <p className="text-sm text-muted-foreground">
+              {translate(!archive ? "projects:checkingZipFile" : archive.has_file ? "projects:zipReadOnly" : "projects:zipUnavailable")}
+            </p>}
           </div>
         )}
 

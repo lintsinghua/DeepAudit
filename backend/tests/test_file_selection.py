@@ -273,7 +273,7 @@ class TestAPIEndpoints:
             archive.writestr(path, source)
             archive.writestr("target/classes/mapper/UserMapper.xml", source)
 
-        owner = User(id="owner")
+        owner = User(id="owner", role="member", is_active=True)
         project = Project(id="mybatis", owner_id=owner.id, source_type="zip")
         monkeypatch.setattr(zip_storage.settings, "ZIP_STORAGE_PATH", str(tmp_path / "stored"))
         await zip_storage.save_project_zip(project.id, str(upload), upload.name, owner.id)
@@ -290,7 +290,7 @@ class TestAPIEndpoints:
         task = AuditTask(
             id="scan-xml", project_id=project.id, created_by=owner.id, status="pending"
         )
-        db.get.side_effect = [task, project]
+        db.get.side_effect = [task, project, owner]
         llm = AsyncMock()
         llm.analyze_code.return_value = {"issues": []}
         monkeypatch.setattr(scan, "LLMService", lambda **kwargs: llm)

@@ -17,6 +17,7 @@ import {
   Info, Zap, Globe, PlayCircle, Key, Copy, Trash2, Terminal, ServerCrash
 } from "lucide-react";
 import { toast } from "sonner";
+import { useAuth } from "@/shared/context/AuthContext";
 import { api } from "@/shared/api/database";
 import { generateSSHKey, getSSHKey, deleteSSHKey, testSSHKey, clearKnownHosts } from "@/shared/api/sshKeys";
 
@@ -58,6 +59,7 @@ const categories = ["international", "aggregator", "china", "local", "custom"] a
 const providerFields = { llmModel: "", llmBaseUrl: "", llmApiKey: "", llmCustomHeaders: "", llmReasoningEffort: "" as LLMSettings["llmReasoningEffort"] };
 
 export function SystemConfig() {
+  const { isAdmin } = useAuth();
   const { t: translate } = useTranslation();
   const [saved, setSaved] = useState({ llm: defaultLlm, other: defaultOther });
   const [llm, setLlm] = useState(defaultLlm);
@@ -1006,24 +1008,26 @@ export function SystemConfig() {
 
                 {/* Delete Key and Clear Known Hosts */}
                 <div className="flex justify-end gap-2 pt-4 border-t border-border">
-                  <Button
-                    variant="outline"
-                    onClick={handleClearKnownHosts}
-                    disabled={clearingKnownHosts}
-                    className="cyber-btn-outline h-10"
-                  >
-                    {clearingKnownHosts ? (
-                      <>
-                        <div className="loading-spinner w-4 h-4 mr-2" />
-                        {translate("system:clearing")}
-                      </>
-                    ) : (
-                      <>
-                        <ServerCrash className="w-4 h-4 mr-2" />
-                        {translate("system:clearKnownHosts")}
-                      </>
-                    )}
-                  </Button>
+                  {isAdmin && (
+                    <Button
+                      variant="outline"
+                      onClick={handleClearKnownHosts}
+                      disabled={clearingKnownHosts}
+                      className="cyber-btn-outline h-10"
+                    >
+                      {clearingKnownHosts ? (
+                        <>
+                          <div className="loading-spinner w-4 h-4 mr-2" />
+                          {translate("system:clearing")}
+                        </>
+                      ) : (
+                        <>
+                          <ServerCrash className="w-4 h-4 mr-2" />
+                          {translate("system:clearKnownHosts")}
+                        </>
+                      )}
+                    </Button>
+                  )}
                   <Button
                     variant="destructive"
                     onClick={() => setShowDeleteKeyDialog(true)}

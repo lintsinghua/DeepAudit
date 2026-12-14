@@ -1,16 +1,22 @@
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy import func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import contains_eager, selectinload
 
 from app.api import deps
+from app.core.permissions import (
+    ProjectPermission,
+    accessible_projects_filter,
+    require_project_permission,
+    require_task_mutation_permission,
+)
 from app.db.session import get_db
 from app.models.audit import AuditIssue, AuditTask
 from app.models.project import Project
@@ -99,22 +105,14 @@ async def list_tasks(
     project_id: str | None = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
+    scope: Annotated[Literal["mine", "all"], Query()] = "all",
 ) -> Any:
-    """
-    List tasks for current user's projects.
-    """
-    # 先获取当前用户的项目ID列表
-    projects_result = await db.execute(
-        select(Project.id).where(Project.owner_id == current_user.id)
-    )
-    user_project_ids = [p[0] for p in projects_result.fetchall()]
-
-    query = select(AuditTask).options(selectinload(AuditTask.project))
-    # 只返回当前用户项目的任务
+    """List tasks in accessible projects."""
+    projects = select(Project.id).where(accessible_projects_filter(current_user, scope=scope))
     query = (
-        query.where(AuditTask.project_id.in_(user_project_ids))
-        if user_project_ids
-        else query.where(False)
+        select(AuditTask)
+        .options(selectinload(AuditTask.project))
+        .where(AuditTask.project_id.in_(projects))
     )
     if project_id:
         query = query.where(AuditTask.project_id == project_id)
@@ -133,7 +131,7 @@ async def get_task_stats(
         select(AuditIssue.issue_type, func.count())
         .join(AuditTask, AuditIssue.task_id == AuditTask.id)
         .join(Project, AuditTask.project_id == Project.id)
-        .where(Project.owner_id == current_user.id, AuditTask.created_by == current_user.id)
+        .where(accessible_projects_filter(current_user))
         .group_by(AuditIssue.issue_type)
     )
     # Result exposes keys(), so pass its row iterator to dict().
@@ -156,9 +154,9 @@ async def read_task(
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
 
-    # 检查权限：只有任务创建者可以查看
-    if task.created_by != current_user.id:
-        raise HTTPException(status_code=403, detail="无权查看此任务")
+    await require_project_permission(
+        db, task.project_id, current_user, ProjectPermission.VIEW, detail="无权查看此任务"
+    )
 
     return task
 
@@ -177,9 +175,9 @@ async def cancel_task(
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
 
-    # 检查权限：只有任务创建者可以取消
-    if task.created_by != current_user.id:
-        raise HTTPException(status_code=403, detail="无权取消此任务")
+    await require_task_mutation_permission(
+        db, task.project_id, task.created_by, current_user, detail="无权取消此任务"
+    )
 
     if task.status not in ["pending", "running"]:
         raise HTTPException(status_code=400, detail="只能取消待处理或运行中的任务")
@@ -207,15 +205,14 @@ async def read_task_issues(
     """
     Get issues for a specific task.
     """
-    # 先检查任务是否存在且属于当前用户
     task_result = await db.execute(select(AuditTask).where(AuditTask.id == id))
     task = task_result.scalars().first()
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
 
-    # 检查权限：只有任务创建者可以查看问题
-    if task.created_by != current_user.id:
-        raise HTTPException(status_code=403, detail="无权查看此任务的问题")
+    await require_project_permission(
+        db, task.project_id, current_user, ProjectPermission.VIEW, detail="无权查看此任务的问题"
+    )
 
     query = select(AuditIssue).where(AuditIssue.task_id == id)
     if severity:
@@ -256,16 +253,16 @@ async def update_issue(
     result = await db.execute(
         select(AuditIssue)
         .join(AuditTask, AuditTask.id == AuditIssue.task_id)
-        .where(
-            AuditIssue.id == issue_id,
-            AuditIssue.task_id == task_id,
-            AuditTask.created_by == current_user.id,
-        )
+        .options(contains_eager(AuditIssue.task))
+        .where(AuditIssue.id == issue_id, AuditIssue.task_id == task_id)
     )
     issue = result.scalars().first()
     if not issue:
         raise HTTPException(status_code=404, detail="问题不存在")
 
+    await require_project_permission(
+        db, issue.task.project_id, current_user, ProjectPermission.TRIAGE
+    )
     if issue_update.status:
         issue.status = issue_update.status
         if issue_update.status == "resolved":
@@ -290,9 +287,9 @@ async def _load_task_report(
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
 
-    # 检查权限
-    if task.created_by != current_user.id:
-        raise HTTPException(status_code=403, detail="无权导出此任务报告")
+    await require_project_permission(
+        db, task.project_id, current_user, ProjectPermission.VIEW, detail="无权导出此任务报告"
+    )
 
     # 获取问题列表
     issues_result = await db.execute(

@@ -11,25 +11,25 @@ Covers:
 """
 
 import json
-import pytest
-from datetime import datetime, timezone
-from unittest.mock import AsyncMock, MagicMock, patch
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from fastapi import HTTPException
 
+# isort: split
 from app.api.v1.endpoints.prompts import (
-    list_prompt_templates,
-    get_prompt_template,
     create_prompt_template,
-    update_prompt_template,
     delete_prompt_template,
+    get_prompt_template,
+    list_prompt_templates,
     set_default_template,
+    update_prompt_template,
 )
 from app.schemas.prompt_template import (
     PromptTemplateCreate,
     PromptTemplateUpdate,
 )
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -44,6 +44,7 @@ def _make_user(user_id=USER_ID, is_superuser=False):
     user = MagicMock()
     user.id = user_id
     user.is_superuser = is_superuser
+    user.role = "admin" if is_superuser else "member"
     return user
 
 
@@ -67,7 +68,7 @@ def _make_template(
     tmpl.is_active = is_active
     tmpl.sort_order = 0
     tmpl.created_by = created_by
-    tmpl.created_at = datetime.now(timezone.utc)
+    tmpl.created_at = datetime.now(UTC)
     tmpl.updated_at = None
     return tmpl
 
@@ -90,8 +91,8 @@ def _scalars_all(objects):
 # list_prompt_templates
 # ===================================================================
 
-class TestListPromptTemplates:
 
+class TestListPromptTemplates:
     @pytest.mark.asyncio
     async def test_list_templates_returns_items(self):
         """Returns system + user-owned templates."""
@@ -171,8 +172,8 @@ class TestListPromptTemplates:
 # get_prompt_template
 # ===================================================================
 
-class TestGetPromptTemplate:
 
+class TestGetPromptTemplate:
     @pytest.mark.asyncio
     async def test_get_template_success(self):
         """Returns a user-owned template."""
@@ -181,9 +182,7 @@ class TestGetPromptTemplate:
         db.execute.return_value = _scalar_one_or_none(tmpl)
 
         user = _make_user()
-        result = await get_prompt_template(
-            template_id=TEMPLATE_ID, db=db, current_user=user
-        )
+        result = await get_prompt_template(template_id=TEMPLATE_ID, db=db, current_user=user)
 
         assert result.id == TEMPLATE_ID
         assert result.name == "Security Analysis Prompt"
@@ -196,9 +195,7 @@ class TestGetPromptTemplate:
         db.execute.return_value = _scalar_one_or_none(tmpl)
 
         user = _make_user()
-        result = await get_prompt_template(
-            template_id=TEMPLATE_ID, db=db, current_user=user
-        )
+        result = await get_prompt_template(template_id=TEMPLATE_ID, db=db, current_user=user)
 
         assert result.is_system is True
 
@@ -210,9 +207,7 @@ class TestGetPromptTemplate:
 
         user = _make_user()
         with pytest.raises(HTTPException) as exc_info:
-            await get_prompt_template(
-                template_id="nonexistent", db=db, current_user=user
-            )
+            await get_prompt_template(template_id="nonexistent", db=db, current_user=user)
         assert exc_info.value.status_code == 404
 
     @pytest.mark.asyncio
@@ -224,9 +219,7 @@ class TestGetPromptTemplate:
 
         user = _make_user()
         with pytest.raises(HTTPException) as exc_info:
-            await get_prompt_template(
-                template_id=TEMPLATE_ID, db=db, current_user=user
-            )
+            await get_prompt_template(template_id=TEMPLATE_ID, db=db, current_user=user)
         assert exc_info.value.status_code == 403
 
 
@@ -234,8 +227,8 @@ class TestGetPromptTemplate:
 # create_prompt_template
 # ===================================================================
 
-class TestCreatePromptTemplate:
 
+class TestCreatePromptTemplate:
     @pytest.mark.asyncio
     async def test_create_template_success(self):
         """Creates a new user template."""
@@ -245,7 +238,7 @@ class TestCreatePromptTemplate:
 
         async def fake_refresh(obj):
             obj.id = "new-tmpl-001"
-            obj.created_at = datetime.now(timezone.utc)
+            obj.created_at = datetime.now(UTC)
             obj.updated_at = None
 
         db.refresh = AsyncMock(side_effect=fake_refresh)
@@ -260,9 +253,7 @@ class TestCreatePromptTemplate:
             variables={"lang": "language"},
         )
 
-        result = await create_prompt_template(
-            template_in=tmpl_in, db=db, current_user=user
-        )
+        result = await create_prompt_template(template_in=tmpl_in, db=db, current_user=user)
 
         assert result.name == "My Prompt"
         assert result.is_system is False
@@ -275,8 +266,8 @@ class TestCreatePromptTemplate:
 # update_prompt_template
 # ===================================================================
 
-class TestUpdatePromptTemplate:
 
+class TestUpdatePromptTemplate:
     @pytest.mark.asyncio
     async def test_update_user_template(self):
         """Update name of a user-owned template."""
@@ -291,7 +282,7 @@ class TestUpdatePromptTemplate:
             template_id=TEMPLATE_ID, template_in=update, db=db, current_user=user
         )
 
-        assert tmpl.name == "Updated Prompt"
+        assert result.name == tmpl.name == "Updated Prompt"
         db.commit.assert_called_once()
 
     @pytest.mark.asyncio
@@ -308,7 +299,7 @@ class TestUpdatePromptTemplate:
             template_id=TEMPLATE_ID, template_in=update, db=db, current_user=user
         )
 
-        assert tmpl.is_active is False
+        assert result.is_active is tmpl.is_active is False
         db.commit.assert_called_once()
 
     @pytest.mark.asyncio
@@ -363,8 +354,8 @@ class TestUpdatePromptTemplate:
 # delete_prompt_template
 # ===================================================================
 
-class TestDeletePromptTemplate:
 
+class TestDeletePromptTemplate:
     @pytest.mark.asyncio
     async def test_delete_user_template(self):
         """Deletes a user-owned template."""
@@ -373,9 +364,7 @@ class TestDeletePromptTemplate:
         db.execute.return_value = _scalar_one_or_none(tmpl)
 
         user = _make_user()
-        result = await delete_prompt_template(
-            template_id=TEMPLATE_ID, db=db, current_user=user
-        )
+        result = await delete_prompt_template(template_id=TEMPLATE_ID, db=db, current_user=user)
 
         assert result["message"] == "模板已删除"
         db.delete.assert_called_once_with(tmpl)
@@ -389,9 +378,7 @@ class TestDeletePromptTemplate:
 
         user = _make_user()
         with pytest.raises(HTTPException) as exc_info:
-            await delete_prompt_template(
-                template_id=TEMPLATE_ID, db=db, current_user=user
-            )
+            await delete_prompt_template(template_id=TEMPLATE_ID, db=db, current_user=user)
         assert exc_info.value.status_code == 403
         assert "系统模板不允许删除" in exc_info.value.detail
 
@@ -403,9 +390,7 @@ class TestDeletePromptTemplate:
 
         user = _make_user()
         with pytest.raises(HTTPException) as exc_info:
-            await delete_prompt_template(
-                template_id="nonexistent", db=db, current_user=user
-            )
+            await delete_prompt_template(template_id="nonexistent", db=db, current_user=user)
         assert exc_info.value.status_code == 404
 
     @pytest.mark.asyncio
@@ -417,9 +402,7 @@ class TestDeletePromptTemplate:
 
         user = _make_user()
         with pytest.raises(HTTPException) as exc_info:
-            await delete_prompt_template(
-                template_id=TEMPLATE_ID, db=db, current_user=user
-            )
+            await delete_prompt_template(template_id=TEMPLATE_ID, db=db, current_user=user)
         assert exc_info.value.status_code == 403
 
 
@@ -427,8 +410,8 @@ class TestDeletePromptTemplate:
 # set_default_template
 # ===================================================================
 
-class TestSetDefaultTemplate:
 
+class TestSetDefaultTemplate:
     @pytest.mark.asyncio
     async def test_admin_can_set_default(self):
         """Admin user can set a template as default."""
@@ -442,9 +425,7 @@ class TestSetDefaultTemplate:
         db.execute.side_effect = [tmpl_result, defaults_result, defaults_result]
 
         user = _make_user(is_superuser=True)
-        result = await set_default_template(
-            template_id=TEMPLATE_ID, db=db, current_user=user
-        )
+        result = await set_default_template(template_id=TEMPLATE_ID, db=db, current_user=user)
 
         assert tmpl.is_default is True
         assert result["message"] == "已设置为默认模板"
@@ -457,9 +438,7 @@ class TestSetDefaultTemplate:
 
         user = _make_user(is_superuser=False)
         with pytest.raises(HTTPException) as exc_info:
-            await set_default_template(
-                template_id=TEMPLATE_ID, db=db, current_user=user
-            )
+            await set_default_template(template_id=TEMPLATE_ID, db=db, current_user=user)
         assert exc_info.value.status_code == 403
         assert "仅管理员" in exc_info.value.detail
 
@@ -474,9 +453,7 @@ class TestSetDefaultTemplate:
 
         user = _make_user(is_superuser=True)
         with pytest.raises(HTTPException) as exc_info:
-            await set_default_template(
-                template_id="nonexistent", db=db, current_user=user
-            )
+            await set_default_template(template_id="nonexistent", db=db, current_user=user)
         assert exc_info.value.status_code == 404
 
     @pytest.mark.asyncio
@@ -494,9 +471,7 @@ class TestSetDefaultTemplate:
         db.execute.side_effect = [tmpl_result, defaults_result, defaults_result]
 
         user = _make_user(is_superuser=True)
-        await set_default_template(
-            template_id=TEMPLATE_ID, db=db, current_user=user
-        )
+        await set_default_template(template_id=TEMPLATE_ID, db=db, current_user=user)
 
         # The old default should have been unset
         assert old_default.is_default is False

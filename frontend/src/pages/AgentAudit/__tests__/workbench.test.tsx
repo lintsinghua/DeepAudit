@@ -6,6 +6,8 @@ import { MemoryRouter, Route, Routes, useRoutes } from "react-router-dom";
 import routes from "@/app/routes";
 import i18n from "@/i18n";
 import * as api from "@/shared/api/agentTasks";
+import { api as projects } from "@/shared/api/database";
+import type { Project } from "@/shared/types";
 import { SessionExpiredError } from "@/shared/api/serverClient";
 import { finding, task, treeNodes } from "./fixtures";
 import AgentAuditPage from "../index";
@@ -13,6 +15,13 @@ import { useAgentAuditState } from "../hooks/useAgentAuditState";
 import { MAX_TRACE_ROWS } from "../trace";
 import { EvidenceChainViewer } from "../components/FindingsPanel";
 import { elapsedTime, findingGroup, isV2Task, locationLabel, orderedEvidence, percent, tierLabel, verdictLabel } from "../workbench";
+
+vi.mock("@/shared/context/AuthContext", () => ({ useAuth: () => ({ user: { id: "me", role: "member" } }) }));
+vi.mock("@/shared/api/database", () => ({ api: { getProjectById: vi.fn() } }));
+const project: Project = {
+  id: "project", name: "Code", source_type: "repository", is_active: true, owner_id: "owner",
+  default_branch: "main", programming_languages: "[]", created_at: "", updated_at: "", current_user_role: "member",
+};
 
 vi.mock("@/shared/api/agentTasks", async importOriginal => ({
   ...await importOriginal<typeof api>(),
@@ -99,6 +108,7 @@ function recorded(sequence: number, message: string, fields: Partial<api.AgentEv
 describe("workbench route", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    vi.mocked(projects.getProjectById).mockResolvedValue(project);
     vi.mocked(api.getAgentTask).mockResolvedValue(task());
     vi.mocked(api.getAgentFindings).mockResolvedValue([finding({ is_verified: true })]);
     vi.mocked(api.getAgentEvents).mockResolvedValue([]);
@@ -110,6 +120,33 @@ describe("workbench route", () => {
     vi.mocked(api.getAgentSlices).mockResolvedValue([]);
     vi.mocked(api.getAgentSignals).mockResolvedValue([]);
     vi.mocked(api.getAgentBlackboard).mockResolvedValue([]);
+  });
+
+  it.each(["viewer", "unavailable"])("keeps a failed audit readable without mutation controls for %s", async access => {
+    vi.mocked(projects.getProjectById).mockResolvedValue(access === "viewer" ? { ...project, current_user_role: "viewer" } : null);
+    vi.mocked(api.getAgentTask).mockResolvedValue(task({ status: "failed" }));
+    renderTask();
+    await userEvent.click(await screen.findByRole("tab", { name: "漏洞与证据链" }));
+    expect(await screen.findByText("校验缺失")).toBeVisible();
+    expect(projects.getProjectById).toHaveBeenCalledWith("project");
+    expect(screen.queryByRole("button", { name: "断点续跑" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "确认漏洞" })).toBeNull();
+  });
+
+  it.each([
+    ["member", "me", true], ["member", "other", false], ["member", null, false],
+    ["viewer", "me", false], ["admin", "other", true],
+  ] as const)("gates stopping a running task for %s, creator=%s", async (role, created_by, allowed) => {
+    vi.mocked(projects.getProjectById).mockResolvedValue({ ...project, current_user_role: role });
+    const running = { ...task({ status: "running" }), created_by };
+    vi.mocked(api.getAgentTask).mockResolvedValue(running);
+    vi.mocked(api.streamAgentEvents).mockImplementation(async function* (_id, _after, signal, onOpen) {
+      onOpen?.();
+      await new Promise(resolve => signal?.addEventListener("abort", resolve, { once: true }));
+    });
+    renderTask();
+    await screen.findByText("实时连接");
+    expect(!!screen.queryByRole("button", { name: "停止任务" })).toBe(allowed);
   });
 
   it.each(["/", "/agent-audit", "/agent-audit/task"])("loads the matching audit page at %s", async path => {

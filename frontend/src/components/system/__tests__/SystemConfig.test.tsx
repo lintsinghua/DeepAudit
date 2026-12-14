@@ -9,6 +9,9 @@ import { SystemConfig } from "../SystemConfig";
 import { fallbackProviders } from "../providerCatalog";
 import type { UserConfigResponse } from "@/shared/api/llmConfig";
 
+const auth = { isAdmin: false };
+vi.mock("@/shared/context/AuthContext", () => ({ useAuth: () => auth }));
+
 const initial: UserConfigResponse = {
   id: "", user_id: "test", created_at: "", envProvider: "openrouter", hasEnvApiKey: true,
   llmConfig: { llmProvider: "openrouter", llmModel: "openrouter/auto", llmApiKey: "" },
@@ -16,6 +19,7 @@ const initial: UserConfigResponse = {
 };
 
 beforeEach(async () => {
+  auth.isAdmin = false;
   await i18n.changeLanguage("en-US");
   vi.spyOn(api, "getUserConfig").mockResolvedValue(initial);
   vi.spyOn(api, "getDefaultConfig").mockResolvedValue(null);
@@ -31,6 +35,17 @@ async function openSettings() {
   await screen.findByText("LLM Configured (Server Env)");
   return userEvent.setup();
 }
+
+it.each([true, false])("restricts clearing global SSH hosts to administrators (admin=%s)", async isAdmin => {
+  auth.isAdmin = isAdmin;
+  vi.mocked(ssh.getSSHKey).mockResolvedValue({ has_key: true, public_key: "public" });
+  const user = await openSettings();
+  await user.click(screen.getByRole("tab", { name: "Git integration" }));
+  expect(await screen.findByRole("button", { name: "Delete key" })).toBeEnabled();
+  const clear = screen.queryByRole("button", { name: "Clear known_hosts" });
+  if (isAdmin) expect(clear).toBeEnabled();
+  else expect(clear).toBeNull();
+});
 
 async function choose(label: string, name: RegExp) {
   const select = screen.getByRole("combobox", { name: label });

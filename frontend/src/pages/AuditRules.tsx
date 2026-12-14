@@ -85,7 +85,7 @@ const RULE_TYPES = [
 
 export default function AuditRules() {
   const { t: translate } = useTranslation();
-  const { user } = useAuth();
+  const { isAdmin } = useAuth();
   const [ruleSets, setRuleSets] = useState<AuditRuleSet[]>([]);
   const [loading, setLoading] = useState(true);
   const [expandedSets, setExpandedSets] = useState<Set<string>>(new Set());
@@ -417,7 +417,7 @@ export default function AuditRules() {
                                 </div>
                               </div>
                               <div className="flex items-center gap-2">
-                                <Switch disabled={ruleSet.is_system && !user?.is_superuser} checked={rule.enabled} onCheckedChange={() => handleToggleRule(ruleSet.id, rule.id)} />
+                                <Switch aria-label={rule.name} disabled={ruleSet.is_system && !isAdmin} checked={rule.enabled} onCheckedChange={() => handleToggleRule(ruleSet.id, rule.id)} />
                                 {!ruleSet.is_system && (
                                   <>
                                     <Button variant="ghost" size="icon" onClick={() => openEditRuleDialog(ruleSet, rule)} className="cyber-btn-ghost h-8 w-8"><Edit className="w-4 h-4" /></Button>

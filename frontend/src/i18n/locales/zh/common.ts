@@ -1,4 +1,6 @@
 export default {
+  "personalSettings": "个人设置",
+  "userManagement": "用户管理",
   "account": "账号管理",
   "active": "活跃:",
   "activeProjects": "活跃项目",
