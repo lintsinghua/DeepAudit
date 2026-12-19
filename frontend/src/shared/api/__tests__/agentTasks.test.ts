@@ -359,7 +359,7 @@ describe("agentTasks API", () => {
 			await downloadAgentReport("task-12345678", "markdown");
 
 			expect(apiClient.get).toHaveBeenCalledWith("/agent-tasks/task-12345678/report", {
-				params: { format: "markdown" },
+				params: { format: "markdown", locale: "zh-CN" },
 				responseType: "blob",
 			});
 			expect(window.URL.createObjectURL).toHaveBeenCalled();

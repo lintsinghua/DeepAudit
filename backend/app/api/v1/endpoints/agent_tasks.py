@@ -1390,6 +1390,7 @@ async def get_agent_checkpoint(
 async def generate_audit_report(
     task_id: str,
     format: Literal["markdown", "json", "pdf"] = Query("markdown"),
+    locale: str = "zh",
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
 ):
@@ -1435,6 +1436,7 @@ async def generate_audit_report(
             },
             active_dicts,
             project=project.name,
+            locale=locale,
         )
         return Response(
             content=pdf_bytes,
@@ -1444,7 +1446,7 @@ async def generate_audit_report(
             },
         )
 
-    markdown = build_markdown_report(task, project.name, findings)
+    markdown = build_markdown_report(task, project.name, findings, locale=locale)
     return Response(
         content=markdown.encode("utf-8"),
         media_type="text/markdown; charset=utf-8",

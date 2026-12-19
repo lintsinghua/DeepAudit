@@ -47,6 +47,7 @@ from app.services.git_ssh_service import GitSSHOperations
 from app.services.llm import LLMError, LLMService
 from app.services.llm.factory import LLMFactory
 from app.services.llm.types import FatalLLMError
+from app.services.report_locale import ReportLocale
 from app.utils.redaction import redact_log_value
 from app.utils.repo_utils import repository_token
 
@@ -1960,34 +1961,54 @@ def build_json_report(
     }
 
 
-def build_markdown_report(task: AgentTask, project_name: str, findings: list[AgentFinding]) -> str:
+def build_markdown_report(
+    task: AgentTask, project_name: str, findings: list[AgentFinding], *, locale: str = "zh"
+) -> str:
     """Build rich Markdown audit report with cross-file evidence chains and Critic verdicts."""
+    t = ReportLocale(locale)
+    scope = (
+        t("定向深扫", "Targeted Scan")
+        if task.target_files
+        else t("全仓深扫", "Full Repository Scan")
+    )
     active = [f for f in findings if f.critic_verdict != CriticVerdict.REJECTED_FP]
     rejected_count = sum(1 for f in findings if f.critic_verdict == CriticVerdict.REJECTED_FP)
+    review = t(
+        "（已验证 `{verified}`，Critic 拦截误报 `{rejected}`）",
+        " (Verified `{verified}`, Rejected by Critic as false positives `{rejected}`)",
+    ).format(verified=sum(1 for f in active if f.is_verified), rejected=rejected_count)
     lines = [
-        f"# DeepAudit 安全审计报告 — {project_name}",
+        f"# DeepAudit {t('安全审计报告', 'Security Audit Report')} — {project_name}",
         "",
-        f"- **任务 ID**: `{task.id}`",
-        f"- **引擎版本**: `{task.engine_version or 'v1'}` ({task.engine_mode or 'standard'} / {'定向深扫' if task.target_files else '全仓深扫'})",
-        f"- **任务状态**: `{task.status}`",
-        f"- **安全评分**: `{task.security_score if task.security_score is not None else 'N/A'}`",
-        f"- **有效漏洞数**: `{len(active)}`（已验证 `{sum(1 for f in active if f.is_verified)}`，Critic 拦截误报 `{rejected_count}`）",
-        f"- **覆盖率**: 切片 `{task.slices_completed or 0}/{task.slices_total or 0}` | SAST 信号 `{task.signals_triaged or 0}/{task.signals_total or 0}`",
+        f"- **{t('任务 ID', 'Task ID')}**: `{task.id}`",
+        f"- **{t('引擎版本', 'Engine Version')}**: `{task.engine_version or 'v1'}` ({task.engine_mode or 'standard'} / {scope})",
+        f"- **{t('任务状态', 'Task Status')}**: `{task.status}`",
+        f"- **{t('安全评分', 'Security Score')}**: `{task.security_score if task.security_score is not None else 'N/A'}`",
+        f"- **{t('有效漏洞数', 'Active Findings')}**: `{len(active)}`{review}",
+        f"- **{t('覆盖率', 'Coverage')}**: {t('切片', 'Slices')} `{task.slices_completed or 0}/{task.slices_total or 0}` | {t('SAST 信号', 'SAST Signals')} `{task.signals_triaged or 0}/{task.signals_total or 0}`",
         "",
         "---",
         "",
-        "## 漏洞明细",
+        f"## {t('漏洞明细', 'Finding Details')}",
         "",
     ]
     if task.error_message:
-        lines.insert(len(lines) - 4, f"- **任务提示**: {task.error_message}")
+        lines.insert(len(lines) - 4, f"- **{t('任务提示', 'Task Note')}**: {task.error_message}")
     if not active:
         if (task.slices_completed or 0) == 0 and (task.slices_total or 0) > 0:
             lines.append(
-                "本次审计未能完成任何切片（请检查 Token 预算或错误提示），暂无有效漏洞结论。"
+                t(
+                    "本次审计未能完成任何切片（请检查 Token 预算或错误提示），暂无有效漏洞结论。",
+                    "No slices were completed. Check the token budget or error messages. No conclusion can be drawn about vulnerabilities.",
+                )
             )
         else:
-            lines.append("本次审计未发现有效安全漏洞。")
+            lines.append(
+                t(
+                    "本次审计未发现有效安全漏洞。",
+                    "No active security findings were identified in this audit.",
+                )
+            )
         return "\n".join(lines) + "\n"
 
     for idx, f in enumerate(active, start=1):
@@ -2000,20 +2021,22 @@ def build_markdown_report(task: AgentTask, project_name: str, findings: list[Age
             [
                 f"### {idx}. [{(f.severity or 'low').upper()}] {f.title}",
                 "",
-                f"- **类型 / CWE**: `{f.vulnerability_type}`"
+                f"- **{t('类型 / CWE', 'Type / CWE')}**: `{f.vulnerability_type}`"
                 + (f" (`{f.cwe_id}`)" if f.cwe_id else ""),
-                f"- **主位置**: `{loc}`",
-                f"- **验证级别**: `{f.verification_tier or 'unverified'}` | **Critic 裁决**: `{f.critic_verdict or 'N/A'}`",
+                f"- **{t('主位置', 'Primary Location')}**: `{loc}`",
+                f"- **{t('验证级别', 'Verification Tier')}**: `{f.verification_tier or 'unverified'}` | **{t('Critic 裁决', 'Critic Verdict')}**: `{f.critic_verdict or 'N/A'}`",
                 "",
             ]
         )
         if f.description:
-            lines.extend([f"**漏洞说明**: {f.description}", ""])
+            lines.extend([f"**{t('漏洞说明', 'Description')}**: {f.description}", ""])
         if f.critic_reasoning:
-            lines.extend([f"**红蓝对抗审查结论**: {f.critic_reasoning}", ""])
+            lines.extend(
+                [f"**{t('红蓝对抗审查结论', 'Adversarial Review')}**: {f.critic_reasoning}", ""]
+            )
         chain = f.evidence_chain or []
         if chain:
-            lines.append("**跨文件证据链**:")
+            lines.append(f"**{t('跨文件证据链', 'Cross-File Evidence Chain')}**:")
             lines.append("")
             for step in chain:
                 step_num = step.get("step", "")
@@ -2029,9 +2052,9 @@ def build_markdown_report(task: AgentTask, project_name: str, findings: list[Age
         elif f.code_snippet:
             lines.extend(["```", f.code_snippet, "```", ""])
         if f.suggestion:
-            lines.extend([f"**修复建议**: {f.suggestion}", ""])
+            lines.extend([f"**{t('修复建议', 'Remediation')}**: {f.suggestion}", ""])
         if f.fix_code:
-            lines.extend(["**修复补丁**:", "```diff", f.fix_code, "```", ""])
+            lines.extend([f"**{t('修复补丁', 'Patch')}**:", "```diff", f.fix_code, "```", ""])
         lines.append("---")
         lines.append("")
     return "\n".join(lines)

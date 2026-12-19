@@ -500,6 +500,7 @@ async def delete_all_instant_analyses(
 @router.get("/instant/history/{analysis_id}/report/pdf")
 async def export_instant_report_pdf(
     analysis_id: str,
+    locale: str = "zh",
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
 ) -> Any:
@@ -529,7 +530,7 @@ async def export_instant_report_pdf(
 
     # 生成 PDF
     pdf_bytes = ReportGenerator.generate_instant_report(
-        analysis_result, analysis.language, analysis.analysis_time
+        analysis_result, analysis.language, analysis.analysis_time, locale=locale
     )
 
     # 返回 PDF 文件

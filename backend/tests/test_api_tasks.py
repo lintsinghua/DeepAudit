@@ -814,6 +814,17 @@ async def test_markdown_report_download(task_report_client):
     assert "![image](" not in md
 
 
+async def test_markdown_report_english(task_report_client):
+    response = await task_report_client.get(
+        f"/api/v1/tasks/{REPORT_TASK_ID}/report/markdown", params={"locale": "en-US"}
+    )
+    md = response.text
+    assert md.startswith("# DeepAudit File-by-File Scan Report")
+    assert "## Issue Summary (5)" in md and "| Severity | Count |" in md
+    assert "module.py (Column 5)" in md and "**AI Explanation**" in md
+    assert "发现明文凭据" in md and "fixture-code-secret" not in md
+
+
 async def test_markdown_report_empty_task(task_report_client):
     response = await task_report_client.get(f"/api/v1/tasks/{quote('空#task')}/report/markdown")
     assert response.status_code == 200

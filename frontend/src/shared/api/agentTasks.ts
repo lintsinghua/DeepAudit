@@ -3,7 +3,7 @@
  * Agent 审计任务相关的 API 调用
  */
 
-import i18n from "@/i18n";
+import i18n, { uiLocale } from "@/i18n";
 import { downloadBlob } from "@/shared/utils/utils";
 import { apiClient, getAccessToken, handleAuthExpired, SessionExpiredError } from "./serverClient";
 import { isAxiosError } from "axios";
@@ -589,7 +589,7 @@ export async function getCheckpointDetail(
  */
 export async function downloadAgentReport(taskId: string, format: "markdown" | "json" = "markdown"): Promise<void> {
   const response = await apiClient.get(`/agent-tasks/${taskId}/report`, {
-    params: { format },
+    params: { format, locale: uiLocale() },
     responseType: 'blob',
   });
 
