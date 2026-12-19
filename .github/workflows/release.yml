@@ -24,6 +24,9 @@ jobs:
   build-and-release:
     name: 构建并发布
     runs-on: ubuntu-latest
+    outputs:
+      sandbox_digest: ${{ steps.sandbox.outputs.digest }}
+      sandbox_tag: ${{ steps.version.outputs.VERSION }}
     
     permissions:
       contents: write
@@ -201,6 +204,7 @@ jobs:
       
       # 17. 构建并推送沙箱 Docker 镜像
       - name: 构建并推送沙箱 Docker 镜像
+        id: sandbox
         uses: docker/build-push-action@v5
         with:
           context: ./docker/sandbox
@@ -229,3 +233,14 @@ jobs:
             git commit -m "docs: update README version to $VERSION"
             git push origin HEAD:master || true
           fi
+
+  sandbox-extensions:
+    needs: build-and-release
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/sandbox-extensions.yml
+    with:
+      base_digest: ${{ needs.build-and-release.outputs.sandbox_digest }}
+      tag: ${{ needs.build-and-release.outputs.sandbox_tag }}
+      publish_latest: true

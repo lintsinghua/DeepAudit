@@ -412,6 +412,7 @@ class AuditOrchestrator:
                     SandboxSpec(
                         task_id=self.config.task_id,
                         profile=selection.profile,
+                        image=selection.image,
                         labels={"deepaudit.run_id": self.config.run_id}
                         if self.config.run_id
                         else {},

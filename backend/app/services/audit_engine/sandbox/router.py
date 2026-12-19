@@ -1,7 +1,8 @@
 from dataclasses import dataclass
 
-import docker
 from docker.errors import ImageNotFound
+
+import docker
 
 from .models import SandboxProfile
 
@@ -10,10 +11,11 @@ from .models import SandboxProfile
 class SandboxImageSelection:
     profile: SandboxProfile
     fallback_notice: str | None = None
+    selected_image: str | None = None
 
     @property
     def image(self) -> str:
-        return self.profile.image
+        return self.selected_image or self.profile.image
 
 
 class SandboxImageRouter:
@@ -31,15 +33,39 @@ class SandboxImageRouter:
         else:
             return SandboxImageSelection(SandboxProfile.BASE)
 
+        base = SandboxProfile.BASE.image
+        # Match the configured registry (including mirrors) and version. Source
+        # deployments use local tags but can also pull the official extensions.
+        if base == "deepaudit/sandbox-base:latest":
+            base = "ghcr.io/lintsinghua/deepaudit-sandbox:latest"
+        repository, _, tag = base.rpartition(":")
+        published = None
+        if (
+            engine_mode != "deep_codeql"
+            and repository.endswith("/deepaudit-sandbox")
+            and "@" not in base
+        ):
+            published = f"{repository}:{profile.value}-{tag}"
+
         client = self._client or docker.from_env()
         try:
-            client.images.get(profile.image)
-        except ImageNotFound:
-            return SandboxImageSelection(
-                SandboxProfile.BASE,
-                f"Using {SandboxProfile.BASE.image}. Pull {profile.image} to enable {features}.",
-            )
+            for image in (profile.image, published):
+                if not image:
+                    continue
+                try:
+                    client.images.get(image)
+                except ImageNotFound:
+                    continue
+                return SandboxImageSelection(profile, selected_image=image)
         finally:
             if self._client is None:
                 client.close()
-        return SandboxImageSelection(profile)
+
+        build = f"bash docker/sandbox/build.sh {profile.value}"
+        if engine_mode == "deep_codeql":
+            build += " --with-codeql"
+        hint = f"Pull {published} or run" if published else "Run"
+        return SandboxImageSelection(
+            SandboxProfile.BASE,
+            f"Using {SandboxProfile.BASE.image}. {hint} {build} to enable {features} ({profile.image}).",
+        )

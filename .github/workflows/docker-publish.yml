@@ -29,6 +29,8 @@ jobs:
   build-and-push:
     name: 构建并推送镜像
     runs-on: ubuntu-latest
+    outputs:
+      sandbox_digest: ${{ steps.sandbox.outputs.digest }}
 
     permissions:
       contents: read
@@ -102,6 +104,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=backend
 
       - name: 构建并推送沙箱 Docker 镜像
+        id: sandbox
         if: ${{ github.event.inputs.build_sandbox == 'true' }}
         uses: docker/build-push-action@v5
         with:
@@ -127,3 +130,14 @@ jobs:
           if [ "${{ github.event.inputs.build_sandbox }}" == "true" ]; then
             echo "- \`ghcr.io/${{ github.repository_owner }}/deepaudit-sandbox:${{ github.event.inputs.tag }}\`" >> $GITHUB_STEP_SUMMARY
           fi
+
+  sandbox-extensions:
+    needs: build-and-push
+    if: inputs.build_sandbox
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/sandbox-extensions.yml
+    with:
+      base_digest: ${{ needs.build-and-push.outputs.sandbox_digest }}
+      tag: ${{ inputs.tag }}
