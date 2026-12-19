@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [4.0.5] - 2026-12-19
+
+### Added
+
+- Reusable multi-arch (`linux/amd64`, `linux/arm64`) sandbox extension publishing workflow (`.github/workflows/sandbox-extensions.yml`) wired into both `Release` and `Docker Publish`, publishing `jvm-go`, `native`, and `deep` (Joern without CodeQL) images pinned to each run's base sandbox digest with post-push manifest verification (#275, #277).
+
+### Fixed
+
+- Resolved pre-pulled sandbox extension images matching the configured `SANDBOX_IMAGE` registry (including mirrors) and tag (`<profile>-<tag>`) after checking local tags in `SandboxImageRouter`, wired `selection.image` through `AuditOrchestrator`, and improved missing-extension hints and deployment docs (#275, #277).
+- Localized audit report previews and exports (Agent Markdown/PDF, file-by-file scan Markdown/PDF, and instant analysis PDF) to follow the active frontend UI language via a `locale` query parameter (`zh` / `en`, defaulting to Chinese) while preserving original findings, AI analysis text, and JSON structure (#276, #278).
+
 ## [4.0.4] - 2026-12-15
 
 ### Added
