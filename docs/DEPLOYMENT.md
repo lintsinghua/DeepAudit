@@ -55,7 +55,17 @@ docker compose logs --tail=80 backend
 
 ## 模块化沙箱镜像
 
-v2 路由器在后端连接的 Docker 守护进程上查找下表的本地镜像。源码 Compose 的 `sandbox` 构建服务生成基础镜像。预构建生产清单只预拉取 GHCR 沙箱标签，完整离线扫描还需准备模块化镜像。可在同一 Docker 主机检出 `master`，从仓库根目录执行下列构建命令。
+默认部署只准备基础镜像。请在后端连接的 Docker 主机上按需拉取扩展，再新建审计任务。以生产清单的 `latest` 为例，Java 项目只需执行第一条。
+
+```bash
+docker pull ghcr.io/lintsinghua/deepaudit-sandbox:jvm-go-latest
+docker pull ghcr.io/lintsinghua/deepaudit-sandbox:native-latest
+docker pull ghcr.io/lintsinghua/deepaudit-sandbox:deep-latest
+```
+
+后端优先使用下表中的本地构建标签，再查找与 `SANDBOX_IMAGE` 同仓库、同版本的扩展标签（`<扩展名>-<基础镜像标签>`）。国内生产清单请把命令中的 `ghcr.io` 换成 `ghcr.nju.edu.cn`。源码部署默认也能识别上面的 GHCR 标签。任务不会自动下载镜像，更新基础镜像后请同步拉取需要的扩展。
+
+Release 发布版本标签和 `latest`，手动 Docker Publish 勾选沙箱时只发布指定标签及对应扩展。预构建的 `deep` 包含 Joern，不含 CodeQL。使用 CodeQL 或 v4.0.4 等尚未提供扩展的版本时，请在对应版本的源码根目录按下表构建。
 
 | 任务模式 / 语言 | 构建命令 | 路由器使用的镜像 |
 | :--- | :--- | :--- |

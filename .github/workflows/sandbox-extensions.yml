@@ -1,0 +1,65 @@
+name: Publish sandbox extensions
+
+on:
+  workflow_call:
+    inputs:
+      base_digest:
+        required: true
+        type: string
+      tag:
+        required: true
+        type: string
+      publish_latest:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  extensions:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [jvm-go, native, deep]
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/deepaudit-sandbox
+      PROFILE: ${{ matrix.profile }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      # Reuse the base package's visibility. Pin the multi-platform index from this run.
+      - name: Build and push ${{ matrix.profile }}
+        uses: docker/build-push-action@v6
+        with:
+          context: ./docker/sandbox
+          file: ./docker/sandbox/Dockerfile.${{ matrix.profile }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            BASE_IMAGE=${{ env.IMAGE }}@${{ inputs.base_digest }}
+            INSTALL_CODEQL=false
+          tags: |
+            ${{ env.IMAGE }}:${{ matrix.profile }}-${{ inputs.tag }}
+            ${{ inputs.publish_latest && format('{0}:{1}-latest', env.IMAGE, matrix.profile) || '' }}
+          cache-from: type=gha,scope=sandbox-${{ matrix.profile }}
+          cache-to: type=gha,mode=max,scope=sandbox-${{ matrix.profile }}
+
+      - name: Verify published platforms
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          ref="$IMAGE:$PROFILE-$TAG"
+          docker buildx imagetools inspect --raw "$ref" | jq -e '
+            [.manifests[].platform | select(.os == "linux") | .architecture]
+            | contains(["amd64", "arm64"])'
+          echo "- \`$ref\` (linux/amd64, linux/arm64)" >> "$GITHUB_STEP_SUMMARY"

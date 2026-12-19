@@ -75,6 +75,48 @@ def test_router_fallback_names_the_extension(languages, mode, preferred, monkeyp
     client.images.pull.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("base", "language", "mode", "expected"),
+    [
+        (None, "java", "standard", "ghcr.io/lintsinghua/deepaudit-sandbox:jvm-go-latest"),
+        (
+            "ghcr.io/org/deepaudit-sandbox:v5",
+            "rust",
+            "standard",
+            "ghcr.io/org/deepaudit-sandbox:native-v5",
+        ),
+        (
+            "ghcr.nju.edu.cn/org/deepaudit-sandbox:dev",
+            "java",
+            "deep_joern",
+            "ghcr.nju.edu.cn/org/deepaudit-sandbox:deep-dev",
+        ),
+    ],
+)
+def test_router_uses_pre_pulled_extension(base, language, mode, expected, monkeypatch):
+    if base:
+        monkeypatch.setenv("SANDBOX_IMAGE", base)
+    else:
+        monkeypatch.delenv("SANDBOX_IMAGE", raising=False)
+    client = MagicMock()
+    client.images.get.side_effect = [ImageNotFound("missing"), MagicMock()]
+    selection = SandboxImageRouter(client).route([language], mode)
+    client.images.get.assert_called_with(expected)
+    assert selection.image == expected
+    assert selection.fallback_notice is None
+    client.images.pull.assert_not_called()
+
+
+def test_codeql_never_selects_published_joern_only_image(monkeypatch):
+    monkeypatch.delenv("SANDBOX_IMAGE", raising=False)
+    client = MagicMock()
+    client.images.get.side_effect = ImageNotFound("missing")
+    selection = SandboxImageRouter(client).route(["java"], "deep_codeql")
+    client.images.get.assert_called_once_with(SandboxProfile.DEEP.image)
+    assert selection.profile == SandboxProfile.BASE
+    assert "--with-codeql" in selection.fallback_notice
+
+
 def test_sandbox_image_override_applies_only_to_base(monkeypatch):
     image = "ghcr.io/example/deepaudit-sandbox-base:v1.2.3"
     monkeypatch.setenv("SANDBOX_IMAGE", image)
