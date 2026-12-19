@@ -342,11 +342,12 @@ async def _load_task_report(
 )
 async def export_task_report_markdown(
     id: str,
+    locale: str = "zh",
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
 ) -> Response:
     task, issues, project = await _load_task_report(id, db, current_user)
-    md_content = ReportGenerator.generate_task_markdown_report(task, issues, project)
+    md_content = ReportGenerator.generate_task_markdown_report(task, issues, project, locale=locale)
     filename = f"audit-report-{id[:8]}.md"
     # Imported task IDs can contain characters which cannot go in a quoted HTTP header.
     encoded_filename = quote(filename, safe="")
@@ -365,12 +366,15 @@ async def export_task_report_markdown(
 @router.get("/{id}/report/pdf")
 async def export_task_report_pdf(
     id: str,
+    locale: str = "zh",
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
 ) -> Any:
     """Export task audit report as PDF."""
     task_dict, issues_list, project_name = await _load_task_report(id, db, current_user)
-    pdf_bytes = ReportGenerator.generate_task_report(task_dict, issues_list, project_name)
+    pdf_bytes = ReportGenerator.generate_task_report(
+        task_dict, issues_list, project_name, locale=locale
+    )
 
     # 返回 PDF 文件
     filename = f"audit-report-{id[:8]}-{datetime.now(UTC).strftime('%Y%m%d')}.pdf"

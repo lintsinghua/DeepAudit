@@ -1489,7 +1489,7 @@ export const ReportExportDialog = memo(function ReportExportDialog({
       let data = reportSources.current.get(sourceKey);
       if (data === undefined) {
         const response = await apiClient.get(`/agent-tasks/${task.id}/report`, {
-          params: { format }, responseType: format === "json" ? "json" : "text",
+          params: { format, locale: uiLocale() }, responseType: format === "json" ? "json" : "text",
         });
         if (request !== previewRequest.current) return;
         data = response.data;

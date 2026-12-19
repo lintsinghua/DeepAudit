@@ -464,6 +464,11 @@ async def test_sync_pipeline_state_workbench_endpoints_and_reports(api_env):
     md = await client.get(f"/api/v1/agent-tasks/{task_id}/report", params={"format": "markdown"})
     assert md.status_code == 200 and "跨文件证据链" in md.text and "False positive" not in md.text
     assert "standard / 全仓深扫" in md.text
+    english = await client.get(f"/api/v1/agent-tasks/{task_id}/report", params={"locale": "en-US"})
+    assert english.text.startswith("# DeepAudit Security Audit Report")
+    assert "standard / Full Repository Scan" in english.text
+    assert "Cross-File Evidence Chain" in english.text
+    assert "跨文件证据链" not in english.text and "False positive" not in english.text
 
     js = await client.get(f"/api/v1/agent-tasks/{task_id}/export", params={"format": "json"})
     assert js.status_code == 200 and js.json()["summary"]["findings_rejected_fp"] == 1
@@ -478,7 +483,8 @@ async def test_sync_pipeline_state_workbench_endpoints_and_reports(api_env):
 
     class _FakeReportGenerator:
         @classmethod
-        def generate_agent_report(cls, task_dict, findings_list, project="项目"):
+        def generate_agent_report(cls, task_dict, findings_list, project="项目", *, locale):
+            assert locale == "en"
             assert task_dict["id"] == task_id
             assert len(findings_list) == 1
             assert findings_list[0]["cwe_id"] == "CWE-89"
@@ -488,7 +494,9 @@ async def test_sync_pipeline_state_workbench_endpoints_and_reports(api_env):
     prior_rg = sys.modules.get("app.services.report_generator")
     sys.modules["app.services.report_generator"] = fake_rg
     try:
-        pdf = await client.get(f"/api/v1/agent-tasks/{task_id}/report", params={"format": "pdf"})
+        pdf = await client.get(
+            f"/api/v1/agent-tasks/{task_id}/report", params={"format": "pdf", "locale": "en"}
+        )
         assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF-")
     finally:
         if prior_rg is not None:

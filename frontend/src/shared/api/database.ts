@@ -1,6 +1,6 @@
 import type { LLMProvider, UserConfigResponse, UserConfigUpdate } from "./llmConfig";
 import { isAxiosError } from "axios";
-import i18n from "@/i18n";
+import i18n, { uiLocale } from "@/i18n";
 import { apiClient } from "./serverClient";
 import type {
   Project,
@@ -195,6 +195,7 @@ export const api = {
 
   async exportTaskReportMarkdown(taskId: string): Promise<Blob> {
     const res = await apiClient.get<Blob>(`/tasks/${encodeURIComponent(taskId)}/report/markdown`, {
+      params: { locale: uiLocale() },
       responseType: 'blob'
     });
     return res.data;
@@ -202,6 +203,7 @@ export const api = {
 
   async exportTaskReportPDF(taskId: string): Promise<Blob> {
     const res = await apiClient.get(`/tasks/${taskId}/report/pdf`, {
+      params: { locale: uiLocale() },
       responseType: 'blob'
     });
     return res.data;
@@ -209,6 +211,7 @@ export const api = {
 
   async exportInstantReportPDF(analysisId: string): Promise<Blob> {
     const res = await apiClient.get(`/scan/instant/history/${analysisId}/report/pdf`, {
+      params: { locale: uiLocale() },
       responseType: 'blob'
     });
     return res.data;

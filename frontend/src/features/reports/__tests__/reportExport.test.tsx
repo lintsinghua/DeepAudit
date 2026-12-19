@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import ExportReportDialog from "@/components/reports/ExportReportDialog";
+import i18n from "@/i18n";
 import { apiClient } from "@/shared/api/serverClient";
 import type { AuditIssue, AuditTask } from "@/shared/types";
 import * as reports from "../services/reportExport";
@@ -56,8 +57,15 @@ it("downloads the server's Markdown blob under the timestamped task filename", a
     expect(this.download).toBe("audit-report-12345678-1700000000000.md");
   });
 
-  await reports.exportToMarkdown(importedTask, []);
-  expect(get).toHaveBeenCalledWith("/tasks/12345678-%23example/report/markdown", { responseType: "blob" });
+  vi.stubGlobal("localStorage", { setItem: vi.fn() });
+  const previous = i18n.language;
+  try {
+    await i18n.changeLanguage("en");
+    await reports.exportToMarkdown(importedTask, []);
+  } finally {
+    await i18n.changeLanguage(previous);
+  }
+  expect(get).toHaveBeenCalledWith("/tasks/12345678-%23example/report/markdown", { params: { locale: "en-US" }, responseType: "blob" });
   expect(create).toHaveBeenCalledWith(blob);
   expect(click).toHaveBeenCalledOnce();
   expect(revoke).toHaveBeenCalledWith("blob:report");
