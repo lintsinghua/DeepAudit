@@ -36,7 +36,7 @@ v3 保存的 v1 引擎任务保留为只读历史。需要按新架构重新分�
 
 ## 如何配置公网 / 局域网 Ollama 或自定义中转站？
 
-默认策略直接放行公网 HTTPS 中转站（执行 DNS/IP 防 SSRF 校验）。对于局域网地址或公网 HTTP 的 Ollama 服务（例如 `http://host.docker.internal:11434/v1` 或 `http://<ip>:11434/v1`），推荐在 `backend/.env` 中设置 `OLLAMA_BASE_URL`，重启后端即可生效，且不会限制其他公网 HTTPS 端点。如需放行多个内网或 HTTP 中转地址，可在 `MODEL_ALLOWED_ENDPOINTS` 中以逗号列出（注意非空列表会进入严格白名单模式；设为 `*` 允许任意公网 HTTP 但仍拦截内网 IP）。[模型与端点配置](CONFIGURATION.md#模型与端点)
+默认策略直接放行公网 HTTPS 中转站（执行 DNS/IP 防 SSRF 校验）。对于局域网地址或公网 HTTP 的 Ollama 服务（例如 `http://host.docker.internal:11434/v1` 或 `http://<ip>:11434/v1`），推荐在 `backend/.env` 中设置 `OLLAMA_BASE_URL`，重启后端即可生效，且不会限制其他公网 HTTPS 端点。如需放行多个内网或 HTTP 中转地址，可在 `MODEL_ALLOWED_ENDPOINTS` 中以逗号列出（注意非空列表会进入严格白名单模式；设为 `*` 允许任意公网 HTTP 但仍拦截内网 IP）；如果是在个人单机或受信任的隔离内网环境下高频切换多个本地/内网模型服务，也可显式设置 `ALLOW_PRIVATE_MODEL_ENDPOINTS=true` 并重启后端（请勿用于公网暴露或不可信多用户环境）。[模型与端点配置](CONFIGURATION.md#模型与端点)
 
 ## 为什么 ZIP 解压报配额超限？`MAX_FILE_SIZE_BYTES` 起什么作用？
 

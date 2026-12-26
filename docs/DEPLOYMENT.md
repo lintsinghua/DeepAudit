@@ -88,6 +88,6 @@ Release 发布版本标签和 `latest`，手动 Docker Publish 勾选沙箱时�
 | 现象 | 常见原因 | 排查与解决 |
 | :--- | :--- | :--- |
 | `docker compose up -d` 提示 `backend is unhealthy` 或登录页提示无法连接后端 | `backend/.env` 中 `SECRET_KEY` 留空/不足 32 字节，或首次启动未配置 `BOOTSTRAP_ADMIN_EMAIL` / `BOOTSTRAP_ADMIN_PASSWORD`（12–72 UTF-8 字节） | 执行 `docker compose logs --tail=80 backend` 查看具体报错，补齐配置后重新执行 `docker compose up -d`。 |
-| 配置局域网或公网 HTTP Ollama 时测试连接被策略拦截 | 默认仅允许内置地址与公网 HTTPS，防止 SSRF 与凭据泄漏 | 在 `backend/.env` 中设置 `OLLAMA_BASE_URL=http://<host>:11434/v1`（推荐，不影响其他公网 HTTPS 中转站），或将其加入 `MODEL_ALLOWED_ENDPOINTS` 后重启后端。 |
+| 配置局域网或公网 HTTP Ollama 时测试连接被策略拦截 | 默认仅允许内置地址与公网 HTTPS，防止 SSRF 与凭据泄漏 | 在 `backend/.env` 中设置 `OLLAMA_BASE_URL=http://<host>:11434/v1`（推荐，不影响其他公网 HTTPS 中转站），或将其加入 `MODEL_ALLOWED_ENDPOINTS`；个人单机/受信任隔离环境也可显式开启 `ALLOW_PRIVATE_MODEL_ENDPOINTS=true` 后重启后端。 |
 | 配置 Kimi / 官方平台自定义地址被拦截 | 官方域名仅接受完整基础路径（如 `https://api.moonshot.cn/v1`），或 `MODEL_ALLOWED_ENDPOINTS` 非空触发了严格白名单 | 使用官方默认端点时直接留空 Base URL；如需自定义 HTTPS 中转且此前为 Ollama 配置过 `MODEL_ALLOWED_ENDPOINTS`，改为配置 `OLLAMA_BASE_URL` 并留空 `MODEL_ALLOWED_ENDPOINTS`。 |
 | ZIP 上传后解压报单文件/总体积配额超限 | 压缩包内包含超大源码/数据文件超过 `ZIP_MAX_FILE_BYTES`（默认 100 MB）或总解压超 `ZIP_MAX_EXTRACTED_BYTES`（默认 2 GB） | 按报错中的具体文件名排除大文件后重新打包，或在 `backend/.env` 中调大对应 `ZIP_MAX_*` 参数（注意 `MAX_FILE_SIZE_BYTES` 仅控制逐文件扫描跳过阈值，不控制 ZIP 解压）。 |

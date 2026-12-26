@@ -355,6 +355,10 @@ def custom_endpoints_enabled() -> bool:
     return settings.ALLOW_CUSTOM_MODEL_ENDPOINTS and (not entries or "*" in entries)
 
 
+def private_endpoints_enabled() -> bool:
+    return settings.ALLOW_PRIVATE_MODEL_ENDPOINTS and custom_endpoints_enabled()
+
+
 def operator_endpoints() -> set[str]:
     urls = (
         settings.LLM_BASE_URL,
@@ -370,7 +374,13 @@ def is_allowlisted_endpoint(value: str) -> bool:
     return value.rstrip("/") in operator_endpoints() | {url.rstrip("/") for url in urls if url}
 
 
+def requires_public_endpoint_check(value: str | None) -> bool:
+    return bool(value) and not is_allowlisted_endpoint(value) and not private_endpoints_enabled()
+
+
 def _official_defaults_for_host(host: str) -> list[str]:
+    if _is_private_or_local_host(host):
+        return []
     return sorted(
         {
             base.rstrip("/")
@@ -448,14 +458,6 @@ def trusted_model_endpoint(value: str | None) -> str | None:
             reason="official_host_path_mismatch",
         )
 
-    if _is_private_or_local_host(host):
-        raise EndpointPolicyError(
-            f"模型服务地址未获部署者授权：{candidate} 属于内网或本地地址，受 SSRF 防护拦截。"
-            f"如为 Ollama 请在 backend/.env 设置 OLLAMA_BASE_URL={candidate}；"
-            "其他内网模型服务请加入 MODEL_ALLOWED_ENDPOINTS 并重启后端",
-            reason="private_endpoint",
-        )
-
     if not settings.ALLOW_CUSTOM_MODEL_ENDPOINTS:
         raise EndpointPolicyError(
             f"模型服务地址未获部署者授权：管理员已关闭自定义端点（ALLOW_CUSTOM_MODEL_ENDPOINTS=false），已拦截 {candidate}。"
@@ -472,11 +474,22 @@ def trusted_model_endpoint(value: str | None) -> str | None:
             reason="allowlist_restricted",
         )
 
+    if private_endpoints_enabled():
+        return candidate
+
+    if _is_private_or_local_host(host):
+        raise EndpointPolicyError(
+            f"模型服务地址未获部署者授权：{candidate} 属于内网或本地地址，受 SSRF 防护拦截。"
+            f"如为 Ollama 请在 backend/.env 设置 OLLAMA_BASE_URL={candidate}；"
+            "其他内网模型服务请加入 MODEL_ALLOWED_ENDPOINTS，个人单机/纯内网环境也可显式开启 ALLOW_PRIVATE_MODEL_ENDPOINTS=true 并重启后端",
+            reason="private_endpoint",
+        )
+
     if url.scheme != "https" and "*" not in entries:
         raise EndpointPolicyError(
             f"模型服务地址未获部署者授权：默认仅允许 HTTPS 协议的自定义地址，已拦截 HTTP 地址 {candidate}。"
             f"如为公网 Ollama 请在 backend/.env 设置 OLLAMA_BASE_URL={candidate}；"
-            "或将其加入 MODEL_ALLOWED_ENDPOINTS（设为 * 可允许任意公网 HTTP）并重启后端",
+            "也可将其加入 MODEL_ALLOWED_ENDPOINTS（设为 * 允许任意公网 HTTP，个人单机/隔离环境也可设置 ALLOW_PRIVATE_MODEL_ENDPOINTS=true）并重启后端",
             reason="http_not_allowed",
         )
 
@@ -494,7 +507,8 @@ def resolve_public_endpoint(host: str, port: int) -> list[str]:
         except ValueError:
             raise EndpointPolicyError(
                 f"模型服务地址未获部署者授权：{host} 解析到内网或保留 IP，受 SSRF 防护拦截。"
-                "如需访问内网模型服务，请在 backend/.env 中通过 OLLAMA_BASE_URL 或 MODEL_ALLOWED_ENDPOINTS 显式放行",
+                "如需访问内网模型服务，请在 backend/.env 中通过 OLLAMA_BASE_URL 或 MODEL_ALLOWED_ENDPOINTS 显式放行，"
+                "个人单机/隔离环境也可显式开启 ALLOW_PRIVATE_MODEL_ENDPOINTS=true",
                 reason="private_ip_resolved",
             ) from None
     if not addresses:
@@ -503,9 +517,12 @@ def resolve_public_endpoint(host: str, port: int) -> list[str]:
 
 
 def validate_outbound_endpoint_ip(base_url: str | None) -> None:
-    if not base_url or is_allowlisted_endpoint(base_url):
+    if not base_url:
         return
-    url = urlsplit(trusted_model_endpoint(base_url))
+    trusted = trusted_model_endpoint(base_url)
+    if not requires_public_endpoint_check(trusted):
+        return
+    url = urlsplit(trusted)
     try:
         resolve_public_endpoint(url.hostname, url.port or (443 if url.scheme == "https" else 80))
     except socket.gaierror:

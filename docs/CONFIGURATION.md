@@ -23,6 +23,7 @@
 | `LLM_BASE_URL` | 部署者指定的模型服务完整基础地址，含所需路径。OpenRouter 默认使用 `https://openrouter.ai/api/v1`。 |
 | `OLLAMA_BASE_URL` | Ollama 服务基础地址（默认 `http://localhost:11434/v1`）。配置局域网或公网 HTTP Ollama 时优先使用此项，不会触发 `MODEL_ALLOWED_ENDPOINTS` 的严格白名单锁定。 |
 | `ALLOW_CUSTOM_MODEL_ENDPOINTS` | 默认 `true`，允许公网 HTTPS 自定义中转站（带 DNS/IP 防 SSRF 校验）。设为 `false` 后仅允许内置地址与显式白名单地址。 |
+| `ALLOW_PRIVATE_MODEL_ENDPOINTS` | 默认 `false`，保持出站 SSRF 防护。个人单机或受信任的隔离内网环境可显式设为 `true`（且保持 `ALLOW_CUSTOM_MODEL_ENDPOINTS=true`、未启用严格白名单），放行本机/内网及 HTTP 自定义模型地址而无需逐条维护白名单；请勿在公网或开启公开注册的多用户实例中启用。 |
 | `MODEL_ALLOWED_ENDPOINTS` | 额外允许用户在运行时选择的完整基础 URL，以逗号分隔（含路径，忽略末尾斜杠）。填写非空列表会进入严格白名单模式；设为 `*` 还允许任意公网 HTTP 地址（仍拦截内网/本地 IP）。 |
 | `LLM_MAX_TOKENS` | 单次请求的配置输出长度，后端默认值为 4096。未显式指定本次请求的长度时，适配器还会按推理模式和提供商设置下限。 |
 | `LLM_REASONING_EFFORT` | 支持该参数的模型可使用推理强度，例如 `high`。OpenRouter 的适配器将其写入原生 `reasoning.effort`。 |

@@ -30,8 +30,8 @@ from ..types import (
     LLMRequest,
     LLMResponse,
     LLMUsage,
-    is_allowlisted_endpoint,
     parse_custom_headers,
+    requires_public_endpoint_check,
     sanitized_llm_detail,
     trusted_model_endpoint,
     validate_outbound_endpoint_ip,
@@ -214,7 +214,7 @@ class LiteLLMAdapter(BaseLLMAdapter):
             else:
                 # LiteLLM passes the same event hooks to replacement connections on retry.
                 handler_type = AsyncHTTPHandler
-                if self._api_base and not is_allowlisted_endpoint(self._api_base):
+                if requires_public_endpoint_check(self._api_base):
                     base_url = self._api_base
 
                     class RelayHTTPHandler(AsyncHTTPHandler):
@@ -443,8 +443,7 @@ class LiteLLMAdapter(BaseLLMAdapter):
                 response = await litellm.acompletion(client=client, **kwargs)
                 # Deferred native streams otherwise switch to LiteLLM's shared HTTP client.
                 if (
-                    self._api_base
-                    and not is_allowlisted_endpoint(self._api_base)
+                    requires_public_endpoint_check(self._api_base)
                     and getattr(response, "completion_stream", None) is None
                     and getattr(response, "make_call", None)
                 ):
@@ -596,7 +595,7 @@ class LiteLLMAdapter(BaseLLMAdapter):
     async def validate_config(self) -> bool:
         """Explicit preflight, including DNS for custom endpoints."""
         self._validate_request_config()
-        if self._api_base and not is_allowlisted_endpoint(self._api_base):
+        if requires_public_endpoint_check(self._api_base):
             await asyncio.to_thread(validate_outbound_endpoint_ip, self._api_base)
         return True
 
