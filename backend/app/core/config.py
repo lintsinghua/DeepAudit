@@ -76,6 +76,7 @@ class Settings(BaseSettings):
     LLM_MODEL: str | None = None  # 不指定时使用provider的默认模型
     LLM_REASONING_EFFORT: str | None = None
     ALLOW_CUSTOM_MODEL_ENDPOINTS: bool = True
+    ALLOW_PRIVATE_MODEL_ENDPOINTS: bool = False
     MODEL_ALLOWED_ENDPOINTS: str = ""
     LLM_BASE_URL: str | None = None  # 自定义API端点（如中转站）
     LLM_TIMEOUT: int = 150  # 超时时间（秒）

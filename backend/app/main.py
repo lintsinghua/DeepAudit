@@ -20,6 +20,7 @@ from app.services.audit_engine.persistence import (
     worker_identity,
     worker_presence,
 )
+from app.services.llm.types import private_endpoints_enabled
 from app.services.scanner import record_scan_failure, task_control
 
 # 配置日志
@@ -188,6 +189,20 @@ async def _log_startup_services():
         logger.warning("=" * 50)
     else:
         logger.info("  - Agent 核心服务检查通过")
+
+    if private_endpoints_enabled():
+        logger.warning("=" * 50)
+        logger.warning(
+            "安全提示: 已开启 ALLOW_PRIVATE_MODEL_ENDPOINTS=true，自定义模型端点将放行本机/内网及 HTTP 地址。"
+        )
+        logger.warning(
+            "该模式仅适用于个人单机或受信任的隔离环境，请勿暴露到公网或不可信多用户环境。"
+        )
+        if settings.PUBLIC_REGISTRATION_ENABLED:
+            logger.warning(
+                "检测到 PUBLIC_REGISTRATION_ENABLED=true，建议同时设为 false 以防止未授权用户注册访问内网端点。"
+            )
+        logger.warning("=" * 50)
 
     logger.info("=" * 50)
     logger.info("DeepAudit 后端服务已启动")
