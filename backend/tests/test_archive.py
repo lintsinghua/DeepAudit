@@ -304,19 +304,84 @@ def test_validate_zip_logs_warning_when_skipping_symlinks_and_special_files(capl
         with zipfile.ZipFile(buf, "r") as zf:
             validate_zip(zf)
     assert any(
-        "symlinks/special files" in rec.message and ".venv/bin/python" in rec.message
+        "2 symlinks/special files" in rec.message and ".venv/bin/python" in rec.message
         for rec in caplog.records
     )
 
 
+def test_validate_zip_bounds_skipped_special_preview_to_five_names(caplog):
+    buf = _build_zip(
+        lambda zf: (
+            zf.writestr("app.py", "pass\n"),
+            [
+                _add_unix_entry(zf, f"links/link_{i}", f"target_{i}", stat.S_IFLNK | 0o777)
+                for i in range(8)
+            ],
+        )
+    )
+    with caplog.at_level(logging.WARNING, logger="app.services.archive"):
+        with zipfile.ZipFile(buf, "r") as zf:
+            validate_zip(zf)
+
+    warnings = [rec.message for rec in caplog.records if "symlinks/special files" in rec.message]
+    assert len(warnings) == 1
+    msg = warnings[0]
+    assert (
+        "8 symlinks/special files [links/link_0, links/link_1, links/link_2, links/link_3, links/link_4]"
+        in msg
+    )
+    for hidden in ("links/link_5", "links/link_6", "links/link_7"):
+        assert hidden not in msg
+
+
+def test_directory_symlink_shadowing_and_no_open_of_skipped_entries(tmp_path):
+    """Directory symlinks preceding child files cannot redirect writes, and skipped entries are never opened."""
+    outside = tmp_path / "outside"
+
+    def populate(zf: zipfile.ZipFile) -> None:
+        _add_unix_entry(zf, "a", str(outside), stat.S_IFLNK | 0o777)
+        zf.writestr("a/safe.py", "a = 1\n")
+        _add_unix_entry(zf, "b/", str(outside), stat.S_IFLNK | 0o777)
+        zf.writestr("b/safe.py", "b = 2\n")
+        _add_unix_entry(zf, "pipes/skip.fifo", b"", stat.S_IFIFO | 0o644)
+
+    buf = _build_zip(populate)
+    dest = tmp_path / "extracted"
+    opened: list[str] = []
+
+    with zipfile.ZipFile(buf, "r") as zf:
+        real_open = zf.open
+
+        def tracking_open(name, *args, **kwargs):
+            entry_name = name.filename if isinstance(name, zipfile.ZipInfo) else str(name)
+            opened.append(entry_name)
+            return real_open(name, *args, **kwargs)
+
+        zf.open = tracking_open  # type: ignore[method-assign]
+        assert [entry.filename for entry in validate_zip(zf)] == ["a/safe.py", "b/safe.py"]
+        extract_zip(zf, str(dest))
+
+    assert opened == ["a/safe.py", "b/safe.py"]
+    assert (dest / "a").is_dir() and not (dest / "a").is_symlink()
+    assert (dest / "b").is_dir() and not (dest / "b").is_symlink()
+    assert (dest / "a/safe.py").read_text() == "a = 1\n"
+    assert (dest / "b/safe.py").read_text() == "b = 2\n"
+    assert not os.path.lexists(dest / "pipes/skip.fifo")
+    assert not outside.exists()
+    assert not any(p.is_symlink() for p in dest.rglob("*"))
+
+
 async def test_workspace_loader_handles_symlink_only_archive_cleanly(tmp_path, monkeypatch):
-    """Caller check: load_project_workspace fails cleanly when an archive yields zero files."""
+    """Caller check: load_project_workspace fails cleanly when an archive yields zero regular files."""
+    from pathlib import Path
+
     from app.services import zip_storage
     from app.services.audit_engine import workspace_loader
 
     monkeypatch.setattr(zip_storage.settings, "ZIP_STORAGE_PATH", str(tmp_path / "zips"))
     monkeypatch.setattr(workspace_loader, "_WORKSPACE_ROOT", tmp_path / "workspaces")
 
+    # 1) Root-level symlink only -> empty outer dir rejected
     archive_file = tmp_path / "only_links.zip"
     archive_file.write_bytes(
         _build_zip(
@@ -328,6 +393,63 @@ async def test_workspace_loader_handles_symlink_only_archive_cleanly(tmp_path, m
     project = SimpleNamespace(id="proj-1", owner_id="u1", source_type="zip")
     with pytest.raises(RuntimeError, match="项目目录为空"):
         await workspace_loader.load_project_workspace(project, "task-empty")
+
+    # 2) Directory entry + skipped symlink child (single-dir collapse yields empty workspace)
+    dir_and_link = tmp_path / "dir_and_link.zip"
+    dir_and_link.write_bytes(
+        _build_zip(
+            lambda zf: (
+                _add_unix_entry(zf, "project/", b"", stat.S_IFDIR | 0o755),
+                _add_unix_entry(zf, "project/link", "/etc/passwd", stat.S_IFLNK | 0o777),
+            )
+        ).getvalue()
+    )
+    await zip_storage.save_project_zip(
+        "proj-2", str(dir_and_link), "dir_and_link.zip", owner_id="u1"
+    )
+    project_2 = SimpleNamespace(id="proj-2", owner_id="u1", source_type="zip")
+    with pytest.raises(RuntimeError, match="项目目录为空"):
+        await workspace_loader.load_project_workspace(project_2, "task-dir-only")
+
+    # 3) Nested empty directories + skipped symlinks -> rejected as empty workspace
+    nested_empty = tmp_path / "nested_empty.zip"
+    nested_empty.write_bytes(
+        _build_zip(
+            lambda zf: (
+                _add_unix_entry(zf, "project/", b"", stat.S_IFDIR | 0o755),
+                _add_unix_entry(zf, "project/a/", b"", stat.S_IFDIR | 0o755),
+                _add_unix_entry(zf, "project/a/b/", b"", stat.S_IFDIR | 0o755),
+                _add_unix_entry(zf, "project/a/b/link", "/etc/passwd", stat.S_IFLNK | 0o777),
+                _add_unix_entry(zf, "project/.venv/bin/python", "python3.9", stat.S_IFLNK | 0o777),
+            )
+        ).getvalue()
+    )
+    await zip_storage.save_project_zip(
+        "proj-3", str(nested_empty), "nested_empty.zip", owner_id="u1"
+    )
+    project_3 = SimpleNamespace(id="proj-3", owner_id="u1", source_type="zip")
+    with pytest.raises(RuntimeError, match="项目目录为空"):
+        await workspace_loader.load_project_workspace(project_3, "task-nested-empty")
+
+    # 4) Positive control: collapsed directory with a real file + skipped symlink succeeds
+    valid_wrapped = tmp_path / "valid_wrapped.zip"
+    valid_wrapped.write_bytes(
+        _build_zip(
+            lambda zf: (
+                _add_unix_entry(zf, "project/", b"", stat.S_IFDIR | 0o755),
+                zf.writestr("project/app.py", "print('ok')\n"),
+                _add_unix_entry(zf, "project/.venv/bin/python", "python3.9", stat.S_IFLNK | 0o777),
+            )
+        ).getvalue()
+    )
+    await zip_storage.save_project_zip(
+        "proj-4", str(valid_wrapped), "valid_wrapped.zip", owner_id="u1"
+    )
+    project_4 = SimpleNamespace(id="proj-4", owner_id="u1", source_type="zip")
+    workspace = await workspace_loader.load_project_workspace(project_4, "task-valid-wrapped")
+    assert Path(workspace).name == "project"
+    assert (Path(workspace) / "app.py").read_text() == "print('ok')\n"
+    assert not os.path.lexists(Path(workspace) / ".venv")
 
 
 async def test_process_zip_task_handles_venv_symlinks_and_symlink_only_archive(
