@@ -1,5 +1,6 @@
 """Deterministic work allocation over the complete Layer A index and scanner inventory."""
 
+import re
 from collections import defaultdict, deque
 from collections.abc import Collection, Iterable
 from pathlib import PurePosixPath
@@ -43,6 +44,20 @@ def _chunks(files, signals_by_file):
         signal_count += count
     if chunk:
         yield chunk
+
+
+def _slice_entry_points(
+    hints: Iterable[str],
+    chunk: Collection[str],
+    entries: dict[str, list[str]],
+) -> list[str]:
+    chunk_set = set(chunk)
+    selected = []
+    for hint in hints:
+        loc = re.match(r"^(.+?):\d+\b", hint)
+        if loc is None or loc[1] in chunk_set:
+            selected.append(hint)
+    return sorted({*selected, *(e for p in chunk for e in entries[p])})
 
 
 def _key(*parts: str) -> str:
@@ -300,11 +315,38 @@ class RiskWeightedSlicer:
                     owner = owners[item.target_files[0]]
                     owner.entry_points = sorted(set(owner.entry_points).union(item.entry_points))
                 continue
-            item.target_files = sorted(new)
-            item.signal_ids = sorted({s for p in new for s in by_file[p]})
-            item.entry_points = sorted({*item.entry_points, *(e for p in new for e in entries[p])})
-            owners.update(dict.fromkeys(new, item))
-            (architect if i < proposal_count else deterministic).append(item)
+            sorted_new = sorted(new)
+            if i < proposal_count:
+                chunks = list(_chunks(sorted_new, by_file))
+                orig_hints = item.entry_points
+                orig_title = item.title
+                orig_slice_id = item.slice_id
+                for idx, chunk in enumerate(chunks, 1):
+                    if len(chunks) == 1:
+                        part = item
+                        part.entry_points = sorted(
+                            {*orig_hints, *(e for p in chunk for e in entries[p])}
+                        )
+                    else:
+                        part = (
+                            item
+                            if idx == 1
+                            else item.model_copy(update={"slice_id": _key(orig_slice_id, *chunk)})
+                        )
+                        part.title = f"{orig_title} (part {idx}/{len(chunks)})"
+                        part.entry_points = _slice_entry_points(orig_hints, chunk, entries)
+                    part.target_files = chunk
+                    part.signal_ids = sorted({s for p in chunk for s in by_file[p]})
+                    owners.update(dict.fromkeys(chunk, part))
+                    architect.append(part)
+            else:
+                item.target_files = sorted_new
+                item.signal_ids = sorted({s for p in sorted_new for s in by_file[p]})
+                item.entry_points = sorted(
+                    {*item.entry_points, *(e for p in sorted_new for e in entries[p])}
+                )
+                owners.update(dict.fromkeys(sorted_new, item))
+                deterministic.append(item)
 
         result = architect + _coalesce(_coalesce(deterministic), mixed=True)
         used_ids = set()
