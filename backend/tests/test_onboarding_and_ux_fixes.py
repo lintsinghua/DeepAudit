@@ -437,8 +437,8 @@ def test_archive_compression_ratio_avoids_small_file_false_positives_but_blocks_
     assert "ZIP_MAX_COMPRESSION_RATIO" in str(exc.value)
 
 
-def test_archive_still_enforces_security_checks_inside_ignored_dirs():
-    # Path traversal inside node_modules or symlink inside .git must still be rejected
+def test_archive_still_enforces_security_checks_inside_ignored_dirs(tmp_path):
+    # Path traversal inside node_modules must still be rejected
     traversal_buf = io.BytesIO()
     with zipfile.ZipFile(traversal_buf, "w") as zf:
         zf.writestr("node_modules/../../escape.txt", "bad")
@@ -449,11 +449,19 @@ def test_archive_still_enforces_security_checks_inside_ignored_dirs():
     ):
         validate_zip(zf)
 
+    # Symlinks inside ignored directories (e.g. .git or .venv) are safely skipped and never written
     symlink_buf = io.BytesIO()
     with zipfile.ZipFile(symlink_buf, "w") as zf:
+        zf.writestr("src/app.py", "print('ok')\n")
         info = zipfile.ZipInfo(".git/evil-link")
         info.external_attr = (stat.S_IFLNK | 0o777) << 16
         zf.writestr(info, "/etc/passwd")
     symlink_buf.seek(0)
-    with zipfile.ZipFile(symlink_buf, "r") as zf, pytest.raises(ArchiveError, match="links"):
-        validate_zip(zf)
+    dest = tmp_path / "extracted"
+    with zipfile.ZipFile(symlink_buf, "r") as zf:
+        selected = validate_zip(zf)
+        assert [entry.filename for entry in selected] == ["src/app.py"]
+        extract_zip(zf, str(dest))
+    assert (dest / "src/app.py").read_text() == "print('ok')\n"
+    assert not (dest / ".git").exists()
+    assert not (dest / ".git/evil-link").is_symlink()

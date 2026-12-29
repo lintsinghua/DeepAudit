@@ -85,6 +85,13 @@ def _is_ignored_dir_entry(path: PurePosixPath) -> bool:
     return any(part.casefold() in _IGNORED_DIR_PARTS for part in path.parts)
 
 
+def _is_link_or_special_entry(entry: zipfile.ZipInfo) -> bool:
+    mode = entry.external_attr >> 16
+    return stat.S_ISLNK(mode) or bool(
+        stat.S_IFMT(mode) and not (stat.S_ISREG(mode) or stat.S_ISDIR(mode))
+    )
+
+
 def validate_zip(archive: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
     entries = archive.infolist()
     raw_entry_cap = max(settings.ZIP_MAX_ENTRIES * 4, 200_000)
@@ -94,9 +101,11 @@ def validate_zip(archive: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
             "Exclude dependency/build directories (e.g. node_modules) or increase ZIP_MAX_ENTRIES."
         )
     total = 0
-    names = set()
+    names: set[str] = set()
     selected: list[zipfile.ZipInfo] = []
     skipped_dirs = 0
+    skipped_special_count = 0
+    skipped_special_preview: list[str] = []
     skipped_binaries: list[tuple[str, int]] = []
 
     for entry in entries:
@@ -110,17 +119,18 @@ def validate_zip(archive: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
             or not path.parts
         ):
             raise ArchiveError(f"ZIP contains an unsafe path: '{name}'")
-        mode = entry.external_attr >> 16
-        if stat.S_ISLNK(mode) or (
-            stat.S_IFMT(mode) and not (stat.S_ISREG(mode) or stat.S_ISDIR(mode))
-        ):
-            raise ArchiveError(f"ZIP links and special files are not allowed: '{name}'")
         canonical = str(path).casefold()
         if canonical in names:
             raise ArchiveError(f"ZIP contains duplicate paths: '{name}'")
         names.add(canonical)
         if entry.flag_bits & 1:
             raise ArchiveError(f"Encrypted ZIP files are not supported: '{name}'")
+
+        if _is_link_or_special_entry(entry):
+            skipped_special_count += 1
+            if len(skipped_special_preview) < 5:
+                skipped_special_preview.append(name)
+            continue
 
         if _is_ignored_dir_entry(path):
             skipped_dirs += 1
@@ -163,14 +173,18 @@ def validate_zip(archive: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
             )
         selected.append(entry)
 
-    if skipped_dirs or skipped_binaries:
+    if skipped_dirs or skipped_special_count or skipped_binaries:
+        special_preview = ", ".join(skipped_special_preview)
         binary_preview = ", ".join(
             f"{item_name} ({_format_size(item_size)})"
             for item_name, item_size in skipped_binaries[:5]
         )
         logger.warning(
-            "Skipped non-auditable ZIP entries during extraction: %d ignored-dir entries, %d oversized binaries%s",
+            "Skipped non-auditable ZIP entries during extraction: "
+            "%d ignored-dir entries, %d symlinks/special files%s, %d oversized binaries%s",
             skipped_dirs,
+            skipped_special_count,
+            f" [{special_preview}]" if special_preview else "",
             len(skipped_binaries),
             f" [{binary_preview}]" if binary_preview else "",
         )

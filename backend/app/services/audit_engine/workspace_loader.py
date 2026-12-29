@@ -70,6 +70,10 @@ def workspace_fingerprint(root: Path) -> str:
     return digest.hexdigest()
 
 
+def _has_any_file(root: str) -> bool:
+    return any(files for _, _, files in os.walk(root))
+
+
 def validate_branch_name(branch: str) -> bool:
     """Validate Git branch ref safety (prevents path traversal and flag injection)."""
     return bool(branch and len(branch) <= 256 and branch.isascii() and is_valid_branch_name(branch))
@@ -380,6 +384,9 @@ async def load_project_workspace(
         single_item = os.path.join(base_path, real_items[0])
         if not os.path.islink(single_item) and os.path.isdir(single_item):
             base_path = single_item
+
+    if not _has_any_file(base_path):
+        raise RuntimeError(f"项目目录为空，可能是克隆/解压失败: {base_path}")
 
     if with_fingerprint:
         return base_path, fingerprint or await asyncio.to_thread(
