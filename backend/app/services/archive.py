@@ -85,11 +85,14 @@ def _is_ignored_dir_entry(path: PurePosixPath) -> bool:
     return any(part.casefold() in _IGNORED_DIR_PARTS for part in path.parts)
 
 
-def _is_link_or_special_entry(entry: zipfile.ZipInfo) -> bool:
+def is_link_or_special_entry(entry: zipfile.ZipInfo) -> bool:
     mode = entry.external_attr >> 16
     return stat.S_ISLNK(mode) or bool(
         stat.S_IFMT(mode) and not (stat.S_ISREG(mode) or stat.S_ISDIR(mode))
     )
+
+
+_is_link_or_special_entry = is_link_or_special_entry
 
 
 def validate_zip(archive: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
