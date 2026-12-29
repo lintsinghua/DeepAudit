@@ -542,7 +542,10 @@ class _SubmitCandidateFinding(_HunterSubmissionTool):
 
 class _CompleteSlice(_HunterSubmissionTool):
     name = "complete_slice"
-    description = "Finish the assigned slice with a summary and signal triage."
+    description = (
+        "Finish the assigned slice with a summary and signal triage. "
+        "Use default_triage_status to bulk-triage remaining pending assigned signals."
+    )
     args_model = SliceComplete
     artifact_type = "slice_complete"
 

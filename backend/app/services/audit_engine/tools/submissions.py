@@ -41,10 +41,20 @@ class FindingInput(CandidateFinding):
         return steps
 
 
+BulkTriageStatus = Literal["false_positive", "duplicate", "skipped"]
+
+
 class SliceComplete(ToolArgs):
     slice_id: NonEmpty
     summary: NonEmpty
     triaged_signals: list[SignalTriage] = Field(default_factory=list)
+    default_triage_status: BulkTriageStatus | None = Field(
+        default=None,
+        description=(
+            "Optional triage status applied to all remaining pending assigned signals in this "
+            "slice that are not explicitly listed in triaged_signals."
+        ),
+    )
 
 
 class CriticReview(ToolArgs):
@@ -344,6 +354,20 @@ class SubmitArtifactTool(AuditTool[Submission]):
         except ValueError as exc:
             return ToolExecutionResult.failure("invalid_triage", str(exc))
         explicit_ids = {s.signal_id for s in signals}
+        if payload.default_triage_status is not None:
+            for sid in sorted(set(prior.get("signal_ids") or ()) - explicit_ids):
+                raw_sig = snapshot["signals"].get(sid)
+                if raw_sig and raw_sig.get("triage_status", "pending") == "pending":
+                    signals.append(
+                        SastSignal.model_validate(
+                            {
+                                **raw_sig,
+                                "triage_status": payload.default_triage_status,
+                                "triage_notes": "Bulk-triaged with slice completion.",
+                            }
+                        )
+                    )
+                    explicit_ids.add(sid)
         slice_findings = [
             f for f in snapshot["findings"].values() if f["slice_id"] == payload.slice_id
         ]

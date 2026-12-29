@@ -431,6 +431,8 @@ class LiteLLMAdapter(BaseLLMAdapter):
                         delta.reasoning_content = reasoning
                 yield chunk
 
+        timeout_stage = "first_token"
+        active_timeout = self.config.llm_first_token_timeout
         try:
             first_timeout = self.config.llm_first_token_timeout
             deadline = (
@@ -471,7 +473,9 @@ class LiteLLMAdapter(BaseLLMAdapter):
                 reasoning = _reasoning(delta)
                 content = _field(delta, "content")
                 if reasoning or content or _field(delta, "tool_calls"):
+                    timeout_stage = "stream"
                     interval = self.config.llm_stream_timeout
+                    active_timeout = interval
                     deadline = (
                         asyncio.get_running_loop().time() + interval
                         if interval is not None
@@ -527,11 +531,36 @@ class LiteLLMAdapter(BaseLLMAdapter):
             }
 
         except TimeoutError:
+            limit_hint = (
+                f"{active_timeout:g}s" if active_timeout is not None else "configured limit"
+            )
+            if timeout_stage == "first_token":
+                error_detail = f"Model timed out before first token ({limit_hint})"
+                user_message = (
+                    f"等待模型输出超时（等待首个 Token 超过 {limit_hint}，"
+                    "可在系统设置中调大首 Token 超时）"
+                )
+            else:
+                error_detail = f"Model stream timed out between chunks ({limit_hint})"
+                user_message = (
+                    f"等待模型输出超时（流式输出间隔超过 {limit_hint}，"
+                    "若本地模型在输出工具调用时整块缓冲，可调大流式输出间隔超时）"
+                )
+            logger.warning(
+                "Model stream timed out in %s stage (%s): model=%s content_chars=%d reasoning_chars=%d tool_calls=%d",
+                timeout_stage,
+                limit_hint,
+                self.config.model,
+                len(accumulated_content),
+                len(accumulated_reasoning),
+                len(calls),
+            )
             yield {
                 "type": "error",
                 "error_type": "timeout",
-                "error": "Model stream timed out",
-                "user_message": "等待模型输出超时",
+                "timeout_stage": timeout_stage,
+                "error": error_detail,
+                "user_message": user_message,
                 "accumulated": accumulated_content,
                 "usage": None,
             }
