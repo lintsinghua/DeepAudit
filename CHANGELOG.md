@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [4.0.7] - 2026-12-29
+
+### Security
+
+- Hardened custom model relay SSRF protection by rejecting LiteLLM internal routing prefixes (`responses/`, `speech/`, including provider-prefixed forms) in `validate_model_name` and `LiteLLMAdapter._validate_request_config`, detecting unprefixed `responses`-mode models (e.g., `o3-pro`), and installing a `ContextVar`-scoped `AsyncHTTPHandler` / `HTTPHandler` guard that forces all LiteLLM outbound requests through the origin-pinned, DNS-validated, no-redirect HTTP client (`GHSA-q75g-x9r3-hc5q`, #295).
+- Hardened exported HTML and Markdown audit reports against script injection by escaping raw-state `marked` text tokens alongside `html`/`link`/`image`, post-sanitizing rendered HTML with a strict browser-native `DOMParser` allowlist, rejecting protocol-relative URLs and `mailto:` images, injecting a strict `Content-Security-Policy` `<meta>` tag in exported HTML reports, and using dynamic-length backtick code fences with collapsed headings in backend Agent Markdown reports (`GHSA-5724-mcfq-f6rg`, #295).
+- Enforced ownership and system visibility checks (`is_system == True` or `created_by == user_id`, fail-closed when `user_id` is omitted) when loading `PromptTemplate` and `AuditRuleSet` records in `LLMService.prepare_code_analysis` / `analyze_code_with_rules` across instant, repository, and ZIP scans, and prevented promoting another user's private prompt template to default (`GHSA-5gq5-9frw-jgr5`, #295).
+- Bound `source_target` and triggering actor identity (`triggered_by`) across Agent task create, start, resume, and worker execution so repository/source drift fails with `409 Conflict` (including on automatic retries and regular project repository scans), loaded worker Git/LLM credentials from the triggering actor rather than `task.created_by`, and stripped spoofable runtime keys from imported `AgentTask.audit_plan` payloads (`GHSA-48cr-q44v-2pr8`, #295).
+
 ## [4.0.6] - 2026-12-29
 
 ### Added
