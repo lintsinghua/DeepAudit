@@ -410,6 +410,7 @@ async def instant_analysis(
             prompt_template_id=req.prompt_template_id,
             db_session=db,
             use_default_template=True,  # 没有指定模板时使用数据库中的默认模板
+            user_id=current_user.id,
         )
     except Exception as e:
         # 分析失败，返回错误信息

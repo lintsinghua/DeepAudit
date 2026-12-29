@@ -1039,6 +1039,7 @@ Please analyze the following code:
         prompt_template_id: str | None = None,
         db_session=None,
         use_default_template: bool = True,
+        user_id: str | None = None,
     ) -> dict[str, Any]:
         """
         使用指定的规则集和提示词模板分析代码
@@ -1050,9 +1051,14 @@ Please analyze the following code:
             prompt_template_id: 提示词模板ID（可选）
             db_session: 数据库会话
             use_default_template: 当没有指定模板时是否使用数据库中的默认模板
+            user_id: 发起分析的用户 ID（用于校验私有模板和规则集权限）
         """
         analyze = await self.prepare_code_analysis(
-            db_session, rule_set_id, prompt_template_id, use_default_template
+            db_session,
+            rule_set_id,
+            prompt_template_id,
+            use_default_template,
+            user_id=user_id,
         )
         return await analyze(code, language)
 
@@ -1062,6 +1068,7 @@ Please analyze the following code:
         rule_set_id: str | None = None,
         prompt_template_id: str | None = None,
         use_default_template: bool = True,
+        user_id: str | None = None,
     ) -> Callable[[str, str], Awaitable[dict[str, Any]]]:
         """Resolve templates and rules once. The returned analyzer holds no ORM objects."""
         custom_prompt = None
@@ -1072,11 +1079,18 @@ Please analyze the following code:
             from sqlalchemy.future import select
             from sqlalchemy.orm import selectinload
 
-            # 获取提示词模板
+            # 获取提示词模板（仅允许系统模板或发起用户本人创建的模板）
             if prompt_template_id:
-                result = await db_session.execute(
-                    select(PromptTemplate).where(PromptTemplate.id == prompt_template_id)
+                template_stmt = select(PromptTemplate).where(
+                    PromptTemplate.id == prompt_template_id
                 )
+                if user_id is not None:
+                    template_stmt = template_stmt.where(
+                        PromptTemplate.is_system.is_(True) | (PromptTemplate.created_by == user_id)
+                    )
+                else:
+                    template_stmt = template_stmt.where(PromptTemplate.is_system.is_(True))
+                result = await db_session.execute(template_stmt)
                 template = result.scalar_one_or_none()
                 if template:
                     output_language = self._get_output_language()
@@ -1100,15 +1114,22 @@ Please analyze the following code:
                     )
                     logger.info(f"📋 使用默认提示词模板: {template.name}")
 
-            # 获取规则集
+            # 获取规则集（仅允许系统规则集或发起用户本人创建的规则集）
             if rule_set_id:
                 from app.models.audit_rule import AuditRuleSet
 
-                result = await db_session.execute(
+                rule_set_stmt = (
                     select(AuditRuleSet)
                     .options(selectinload(AuditRuleSet.rules))
                     .where(AuditRuleSet.id == rule_set_id)
                 )
+                if user_id is not None:
+                    rule_set_stmt = rule_set_stmt.where(
+                        AuditRuleSet.is_system.is_(True) | (AuditRuleSet.created_by == user_id)
+                    )
+                else:
+                    rule_set_stmt = rule_set_stmt.where(AuditRuleSet.is_system.is_(True))
+                result = await db_session.execute(rule_set_stmt)
                 rule_set = result.scalar_one_or_none()
                 if rule_set and rule_set.rules:
                     rules = [

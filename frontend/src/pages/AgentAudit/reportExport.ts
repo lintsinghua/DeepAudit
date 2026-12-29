@@ -1,5 +1,5 @@
 import i18n from "@/i18n";
-import { marked } from "marked";
+import { Marked, marked } from "marked";
 import type { AgentFinding } from "@/shared/api/agentTasks";
 import { locationLabel } from "./workbench";
 
@@ -135,4 +135,157 @@ export function compactMarkdown(markdown: string): string {
     const gap = index && token.type === "paragraph" && blocks[index - 1].type === "paragraph" ? "\n" : "";
     return gap + token.raw.trimEnd();
   }).join("\n") + "\n";
+}
+
+export const escapeHtml = (value: string): string =>
+  value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
+export const safeReportUrl = (href?: string | null, allowMailto = true): string | null => {
+  if (!href) return null;
+  const trimmed = href.trim();
+  if (trimmed.startsWith("#") || (trimmed.startsWith("/") && !trimmed.startsWith("//"))) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") return trimmed;
+    if (allowMailto && parsed.protocol === "mailto:") return trimmed;
+    return null;
+  } catch {
+    return null;
+  }
+};
+
+const ALLOWED_REPORT_HTML_TAGS = new Set([
+  "h1", "h2", "h3", "h4", "h5", "h6",
+  "p", "br", "hr",
+  "ul", "ol", "li",
+  "blockquote", "pre", "code",
+  "strong", "b", "em", "i", "del", "s",
+  "table", "thead", "tbody", "tr", "th", "td",
+  "a", "img", "span", "div", "input",
+]);
+
+const DROP_REPORT_HTML_TAGS = new Set([
+  "script", "style", "iframe", "object", "embed", "svg", "math",
+  "noscript", "template", "textarea", "title", "xmp", "form", "base", "meta", "link",
+]);
+
+export function sanitizeReportHtml(rawHtml: string): string {
+  if (typeof DOMParser === "undefined") return escapeHtml(rawHtml);
+  const parsed = new DOMParser().parseFromString(rawHtml, "text/html");
+  const outDoc = parsed.implementation.createHTMLDocument("");
+  const container = outDoc.createElement("div");
+
+  const cleanNode = (node: Node, target: HTMLElement): void => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      target.appendChild(outDoc.createTextNode(node.textContent || ""));
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    const element = node as Element;
+    const tag = element.tagName.toLowerCase();
+    if (DROP_REPORT_HTML_TAGS.has(tag)) return;
+    if (!ALLOWED_REPORT_HTML_TAGS.has(tag)) {
+      for (const child of Array.from(element.childNodes)) cleanNode(child, target);
+      return;
+    }
+    if (tag === "input") {
+      if ((element.getAttribute("type") || "").toLowerCase() !== "checkbox") return;
+      const checkbox = outDoc.createElement("input");
+      checkbox.setAttribute("type", "checkbox");
+      checkbox.setAttribute("disabled", "");
+      if (element.hasAttribute("checked")) checkbox.setAttribute("checked", "");
+      target.appendChild(checkbox);
+      return;
+    }
+    if (tag === "a") {
+      const safeHref = safeReportUrl(element.getAttribute("href"), true);
+      if (!safeHref) {
+        for (const child of Array.from(element.childNodes)) cleanNode(child, target);
+        return;
+      }
+      const anchor = outDoc.createElement("a");
+      anchor.setAttribute("href", safeHref);
+      const title = element.getAttribute("title");
+      if (title) anchor.setAttribute("title", title);
+      anchor.setAttribute("target", "_blank");
+      anchor.setAttribute("rel", "noopener noreferrer");
+      for (const child of Array.from(element.childNodes)) cleanNode(child, anchor);
+      target.appendChild(anchor);
+      return;
+    }
+    if (tag === "img") {
+      const safeSrc = safeReportUrl(element.getAttribute("src"), false);
+      const alt = element.getAttribute("alt") || "";
+      if (!safeSrc) {
+        if (alt) target.appendChild(outDoc.createTextNode(alt));
+        return;
+      }
+      const img = outDoc.createElement("img");
+      img.setAttribute("src", safeSrc);
+      img.setAttribute("alt", alt);
+      const title = element.getAttribute("title");
+      if (title) img.setAttribute("title", title);
+      target.appendChild(img);
+      return;
+    }
+
+    const cleanEl = outDoc.createElement(tag);
+    if ((tag === "code" || tag === "pre") && element.hasAttribute("class")) {
+      const safeClasses = (element.getAttribute("class") || "")
+        .split(/\s+/)
+        .filter(cls => /^language-[a-z0-9_+-]+$/i.test(cls));
+      if (safeClasses.length) cleanEl.setAttribute("class", safeClasses.join(" "));
+    }
+    if ((tag === "th" || tag === "td") && element.hasAttribute("align")) {
+      const align = (element.getAttribute("align") || "").toLowerCase();
+      if (align === "left" || align === "center" || align === "right") {
+        cleanEl.setAttribute("align", align);
+      }
+    }
+    if (tag === "ol" && element.hasAttribute("start")) {
+      const start = element.getAttribute("start") || "";
+      if (/^\d+$/.test(start)) cleanEl.setAttribute("start", start);
+    }
+    for (const child of Array.from(element.childNodes)) cleanNode(child, cleanEl);
+    target.appendChild(cleanEl);
+  };
+
+  for (const child of Array.from(parsed.body.childNodes)) cleanNode(child, container);
+  return container.innerHTML;
+}
+
+export async function renderMarkdownToSafeHtml(markdown: string): Promise<string> {
+  const safeMarked = new Marked({
+    renderer: {
+      html({ text }) {
+        return escapeHtml(text);
+      },
+      text(token) {
+        if ("tokens" in token && token.tokens) {
+          return this.parser.parseInline(token.tokens);
+        }
+        return escapeHtml(token.raw ?? token.text);
+      },
+      link({ href, title, tokens }) {
+        const label = this.parser.parseInline(tokens);
+        const safeHref = safeReportUrl(href, true);
+        if (!safeHref) return label;
+        const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
+        return `<a href="${escapeHtml(safeHref)}"${titleAttr} target="_blank" rel="noopener noreferrer">${label}</a>`;
+      },
+      image({ href, title, text }) {
+        const safeHref = safeReportUrl(href, false);
+        if (!safeHref) return escapeHtml(text || "");
+        const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
+        return `<img src="${escapeHtml(safeHref)}" alt="${escapeHtml(text || "")}"${titleAttr} />`;
+      },
+    },
+  });
+  const rendered = await safeMarked.parse(markdown);
+  return sanitizeReportHtml(rendered);
 }

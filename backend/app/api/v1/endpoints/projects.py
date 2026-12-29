@@ -652,13 +652,18 @@ async def scan_project(
         }
 
     # 将扫描配置注入到 user_config 中，以便 scan_repo_task 使用
-    if scan_request:
-        user_config["scan_config"] = {
-            "file_paths": scan_request.file_paths or [],
-            "exclude_patterns": scan_request.exclude_patterns or [],
-            "rule_set_id": scan_request.rule_set_id,
-            "prompt_template_id": scan_request.prompt_template_id,
-        }
+    expected_source_target = {
+        "source_type": project.source_type,
+        "repository_type": project.repository_type,
+        "repository_url": (project.repository_url or "").strip() or None,
+    }
+    user_config["scan_config"] = {
+        "file_paths": (scan_request.file_paths or []) if scan_request else [],
+        "exclude_patterns": (scan_request.exclude_patterns or []) if scan_request else [],
+        "rule_set_id": scan_request.rule_set_id if scan_request else None,
+        "prompt_template_id": scan_request.prompt_template_id if scan_request else None,
+        "expected_source_target": expected_source_target,
+    }
     # Trigger Background Task
     background_tasks.add_task(scan_repo_task, task.id, AsyncSessionLocal, user_config)
 

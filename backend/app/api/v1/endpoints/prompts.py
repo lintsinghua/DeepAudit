@@ -341,6 +341,9 @@ async def set_default_template(
     if not template:
         raise HTTPException(status_code=404, detail="模板不存在")
 
+    if not template.is_system and template.created_by != current_user.id:
+        raise HTTPException(status_code=403, detail="无权访问此模板")
+
     # 取消同类型的其他默认模板
     await db.execute(
         select(PromptTemplate)

@@ -325,11 +325,14 @@ EMBEDDING_BASE_URLS = {
 }
 
 
+_LITELLM_ROUTING_PREFIXES = frozenset({"responses", "speech"})
+
+
 def validate_model_name(model: str) -> str:
-    if any(
-        not re.fullmatch(r"[A-Za-z0-9_:.@+-]+", part) or part in (".", "..")
-        for part in model.split("/")
-    ):
+    parts = model.split("/")
+    if any(not re.fullmatch(r"[A-Za-z0-9_:.@+-]+", part) or part in (".", "..") for part in parts):
+        raise ValueError("模型名称格式无效")
+    if len(parts) > 1 and parts[0].lower() in _LITELLM_ROUTING_PREFIXES:
         raise ValueError("模型名称格式无效")
     return model
 

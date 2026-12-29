@@ -56,6 +56,7 @@ from app.services.audit_engine.persistence import (
     get_task_bus,
     is_task_cancelled,
     locked_run_task,
+    project_source_target,
     request_task_cancel,
     run_v2_task_worker,
     runtime_event_to_sse_dict,
@@ -668,6 +669,10 @@ async def create_agent_task(
         token_budget=request.token_budget or null(),
         timeout_seconds=request.timeout_seconds or null(),
         security_score=None,
+        audit_plan={
+            "triggered_by": current_user.id,
+            "source_target": project_source_target(project),
+        },
         created_by=current_user.id,
     )
     db.add(task)
@@ -736,8 +741,8 @@ async def start_agent_task(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
 ) -> dict[str, str]:
-    task, _ = await _get_authorized_task(
-        db, task_id, current_user, permission=ProjectPermission.SCAN
+    task, project = await _get_authorized_task(
+        db, task_id, current_user, permission=ProjectPermission.SCAN, for_update=True
     )
     if (task.engine_version or "v1") != "v2":
         raise HTTPException(
@@ -747,6 +752,20 @@ async def start_agent_task(
         return {"message": "任务已在运行中", "task_id": task_id}
     if task.status != AgentTaskStatus.PENDING:
         raise HTTPException(status_code=400, detail=f"当前状态无法启动: {task.status}")
+    plan = dict(task.audit_plan) if isinstance(task.audit_plan, dict) else {}
+    current_source = project_source_target(project)
+    bound_source = plan.get("source_target")
+    if isinstance(bound_source, dict) and bound_source != current_source:
+        raise HTTPException(
+            status_code=409,
+            detail="项目源码来源或仓库地址已变更，无法启动旧任务，请新建审计任务",
+        )
+    task.audit_plan = {
+        **plan,
+        "triggered_by": current_user.id,
+        "source_target": bound_source if isinstance(bound_source, dict) else current_source,
+    }
+    await db.commit()
     background_tasks.add_task(_execute_agent_task, task_id)
     return {"message": "任务已启动", "task_id": task_id}
 
@@ -759,14 +778,21 @@ async def resume_agent_task(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
 ) -> dict[str, Any]:
-    task, _ = await _get_authorized_task(
+    task, project = await _get_authorized_task(
         db, task_id, current_user, permission=ProjectPermission.SCAN, for_update=True
     )
     if task.engine_version != "v2":
         raise HTTPException(status_code=400, detail="历史 v1 审计任务为只读记录")
     if task.status == AgentTaskStatus.RUNNING:
         return {"message": "任务已在运行中", "task_id": task_id}
-    plan = task.audit_plan or {}
+    plan = dict(task.audit_plan) if isinstance(task.audit_plan, dict) else {}
+    current_source = project_source_target(project)
+    bound_source = plan.get("source_target")
+    if isinstance(bound_source, dict) and bound_source != current_source:
+        raise HTTPException(
+            status_code=409,
+            detail="项目源码来源或仓库地址已变更，无法恢复旧任务，请新建审计任务",
+        )
     if task.status == AgentTaskStatus.COMPLETED:
         incomplete = await db.scalar(
             select(AuditSlice.id)
@@ -826,6 +852,8 @@ async def resume_agent_task(
         "run_started_at": datetime.now(UTC).isoformat(),
         "resume_requested": True,
         "requested_checkpoint_id": body.checkpoint_id,
+        "triggered_by": current_user.id,
+        "source_target": bound_source if isinstance(bound_source, dict) else current_source,
     }
     result = await db.execute(
         update(AgentTask)

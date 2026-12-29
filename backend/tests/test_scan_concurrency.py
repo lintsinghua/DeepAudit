@@ -134,13 +134,18 @@ async def test_parallel_files_persist_exact_results(
         async with sessions() as db:
             db.add(
                 PromptTemplate(
-                    id="template", name="Template", content_zh="审计模板", content_en="Template"
+                    id="template",
+                    name="Template",
+                    content_zh="审计模板",
+                    content_en="Template",
+                    created_by="owner",
                 )
             )
             db.add(
                 AuditRuleSet(
                     id="set",
                     name="Rules",
+                    created_by="owner",
                     rules=[
                         AuditRule(name="Enabled", rule_code="A", category="style"),
                         AuditRule(name="Disabled", rule_code="B", category="bug", enabled=False),

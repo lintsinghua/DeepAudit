@@ -118,6 +118,16 @@ async def _restore_agent_row(
         values[column.key] = (
             _restore_timestamp(value) if isinstance(column.type, DateTime) else value
         )
+    if model is AgentTask and isinstance(values.get("audit_plan"), dict):
+        plan = dict(values["audit_plan"])
+        for runtime_key in (
+            "triggered_by",
+            "resume_requested",
+            "requested_checkpoint_id",
+            "run_id",
+        ):
+            plan.pop(runtime_key, None)
+        values["audit_plan"] = plan
     # A Core INSERT preserves explicit NULLs, including unlimited task budgets with ORM defaults.
     await db.execute(model.__table__.insert().values(**values))
     return row_id, True
