@@ -216,7 +216,7 @@ The internal preview edition of DeepAudit performed a deep security audit on [Op
 | **Project Management** | GitHub / GitLab / Gitea import, ZIP upload, multi-project workspace, 10+ programming languages | General |
 | **Instant Analysis & File-by-File Scan** | Paste snippets for second-level checks, or run targeted file-by-file scans for small codebases | General |
 | **Five-Dimensional Inspection & What-Why-How** | Bug / Security / Performance / Style / Maintainability with exact location, root cause, and remediation advice | General |
-| **Audit Rules & Prompt Templates** | Built-in OWASP Top 10 and custom rule sets; visual bilingual prompt template management | General |
+| **Audit Rules & Prompt Templates** | Built-in OWASP Top 10:2025 (default, with 2021 compatibility) and custom rule sets; visual bilingual prompt template management | General |
 | **Runtime Configuration & Bilingual UI** | Configure 20+ LLM providers, custom relays, and local Ollama in the browser with no restart; full EN / ZH interface | General |
 
 ---
