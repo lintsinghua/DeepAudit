@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
+## [4.0.6] - 2026-12-29
+
+### Added
+
+- Opt-in `ALLOW_PRIVATE_MODEL_ENDPOINTS` environment variable (default `false`) for single-user local or trusted isolated intranet deployments with startup security warnings, while preserving URL validation, redirect blocking, official-host path guards, and operator API key isolation (#287, #288).
+- Upgraded the default system audit rule set to **OWASP Top 10 (2025)** with updated A01–A10 categories, prompts, remediation suggestions, and official `https://top10.owasp.org/2025/` links, while smoothly migrating legacy `OWASP Top 10` in place to `OWASP Top 10 (2021)` with its original UUID intact for historical task compatibility (#283, #292).
+- Optional `default_triage_status` bulk signal triage (`false_positive` / `duplicate` / `skipped`) on `complete_slice` so Hunter agents can triage large slices without enumerating dozens of 64-character signal hashes (#281, #291).
+
+### Fixed
+
+- Safely skip ZIP symlinks and special files (FIFOs, devices, sockets) during archive validation and extraction after path-safety, duplicate-path, encryption, and raw-entry DoS checks, reject empty collapsed ZIP workspaces, and filter symlinks/special files out of ZIP project file tree previews (`GET /api/v1/projects/{id}/files`) (#282, #289, #293).
+- Split oversized Architect-proposed slices via `_chunks()` to enforce `MAX_SIGNALS_PER_SLICE` and `FILES_PER_SLICE`, and distinguish first-token vs. inter-chunk stream timeouts with stage and threshold diagnostics in `LiteLLMAdapter` (#281, #291).
+- Added Docker Compose backend healthchecks (`condition: service_healthy`), empty `BOOTSTRAP_ADMIN_*` `.env` normalization, frontend backend-offline detection (`502/503/504`) and FastAPI 422 error parsing, structured `/api/v1/config/test-llm` `EndpointPolicyError` diagnostics, and improved ZIP extraction quotas (100 MB per-file default, >1 MB compression-ratio floor, skipping ignored directories and oversized binary artifacts) (#284, #285, #286).
+- Expanded `.gitattributes` to enforce LF line endings across all `*.sh` scripts and added build-time `\r` stripping on `docker-entrypoint.sh` in both `frontend/Dockerfile` and `backend/Dockerfile` to prevent Windows CRLF startup failures (#257, #290, #293).
+
 ## [4.0.5] - 2026-12-19
 
 ### Added
