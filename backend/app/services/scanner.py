@@ -620,7 +620,9 @@ def scan_quality(result):
     return score
 
 
-async def analyze_scan_file(service, content, language, scan_config=None, db=None, *, request=None):
+async def analyze_scan_file(
+    service, content, language, scan_config=None, db=None, *, request=None, user_id=None
+):
     """Batch scans supply a paced request with any custom rules already loaded."""
 
     async def analyze(text):
@@ -629,12 +631,14 @@ async def analyze_scan_file(service, content, language, scan_config=None, db=Non
         if scan_config and (
             scan_config.get("rule_set_id") or scan_config.get("prompt_template_id")
         ):
+            extra = {"user_id": user_id} if user_id is not None else {}
             return await service.analyze_code_with_rules(
                 text,
                 language,
                 rule_set_id=scan_config.get("rule_set_id"),
                 prompt_template_id=scan_config.get("prompt_template_id"),
                 db_session=db,
+                **extra,
             )
         return await service.analyze_code(text, language)
 
@@ -743,7 +747,10 @@ async def run_file_scan(
     analyze = service.analyze_code
     if scan_config.get("rule_set_id") or scan_config.get("prompt_template_id"):
         analyze = await service.prepare_code_analysis(
-            db, scan_config.get("rule_set_id"), scan_config.get("prompt_template_id")
+            db,
+            scan_config.get("rule_set_id"),
+            scan_config.get("prompt_template_id"),
+            user_id=task.created_by,
         )
 
     db_lock = asyncio.Lock()
@@ -921,6 +928,18 @@ async def scan_repo_task(task_id: str, db_session_factory, user_config: dict = N
             )
             if not allowed:
                 raise ScanInputError("无权扫描此项目")
+
+            expected_target = (
+                (user_config or {}).get("scan_config", {}).get("expected_source_target")
+            )
+            if isinstance(expected_target, dict):
+                current_target = {
+                    "source_type": getattr(project, "source_type", "repository"),
+                    "repository_type": project.repository_type,
+                    "repository_url": (project.repository_url or "").strip() or None,
+                }
+                if current_target != expected_target:
+                    raise ScanInputError("项目仓库地址已变更，请重新发起扫描")
 
             llm_service = LLMService(user_config=user_config or {})
 

@@ -119,3 +119,91 @@ it("revokes stale previews and uses the selected options for copy, downloads and
   await user.click(screen.getByRole("button", { name: /^JSON/ }));
   expect(get).toHaveBeenCalledTimes(reads);
 });
+
+it("blocks marked raw-state HTML injection payloads and enforces CSP in exported HTML reports", async () => {
+  const payloads = [
+    "demo <code><img/src=x onerror=alert(document.title)>",
+    "demo <pre><img/src=x onerror=alert(1)>",
+    "demo <kbd><img/src=x onerror=alert(1)>",
+    "demo <script><img/src=x onerror=alert(1)>",
+    "**bold <code><img/src=x onerror=alert(2)>**",
+    "- list <code><img/src=x onerror=alert(3)>",
+    "> quote <code><img/src=x onerror=alert(4)>",
+    "[proto-rel](//evil.example/track)",
+    "![proto-rel-img](//evil.example/pixel.png)",
+    "![mailto-img](mailto:attacker@example.com)",
+  ];
+  const markdown = [
+    `# DeepAudit Report — ${payloads[0]}`,
+    ...payloads.slice(1),
+    "````\n```\n<code><img/src=x onerror=alert(5)>\n````",
+  ].join("\n\n");
+
+  vi.spyOn(apiClient, "get").mockResolvedValue({ data: markdown });
+  const download = vi.fn((_blob: Blob) => "blob:report");
+  vi.stubGlobal("URL", class extends URL {
+    static createObjectURL = download;
+    static revokeObjectURL = vi.fn();
+  });
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+  render(
+    <ReportExportDialog
+      open
+      onOpenChange={vi.fn()}
+      findings={[]}
+      task={task({ name: payloads[0] })}
+    />
+  );
+
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: /^HTML/ }));
+  const button = screen.getByRole("button", { name: "下载 HTML" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await user.click(button);
+
+  expect(download).toHaveBeenCalledTimes(1);
+  const blob = download.mock.calls[0][0];
+  const html = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsText(blob);
+  });
+
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  // Strict CSP must be present in exported HTML head.
+  const csp = doc.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute("content") ?? "";
+  expect(csp).toContain("default-src 'none'");
+
+  // No executable or injected elements / event handlers may survive anywhere in the document.
+  expect(doc.querySelector("script, iframe, object, embed, form, [onerror], [onload], [onclick]")).toBeNull();
+  expect(doc.querySelector('img[src="x"]')).toBeNull();
+  expect(doc.querySelector('a[href^="//"]')).toBeNull();
+  expect(doc.querySelector('img[src^="//"], img[src^="mailto:"]')).toBeNull();
+
+  // The original literal payload text stays readable as harmless text.
+  expect(doc.body.textContent).toContain("<img/src=x onerror=alert(document.title)>");
+});
+
+it("sanitizeReportHtml strips disallowed elements and dangerous attributes directly", async () => {
+  const { sanitizeReportHtml } = await import("../reportExport");
+  const dirty = [
+    '<p onclick="evil()">safe text</p>',
+    '<img src="https://example.org/ok.png" onerror="evil()" alt="pic">',
+    '<img src="javascript:alert(1)" alt="bad-img">',
+    '<svg onload="evil()"><script>alert(1)</script></svg>',
+    '<iframe src="https://evil.example"></iframe>',
+    '<a href="javascript:alert(1)" onclick="evil()">bad link</a>',
+    '<a href="https://example.org/doc" style="color:red" onclick="evil()">good link</a>',
+  ].join("");
+
+  const clean = sanitizeReportHtml(dirty);
+  const doc = new DOMParser().parseFromString(clean, "text/html");
+  expect(doc.querySelector("script, svg, iframe, [onclick], [onerror], [onload], [style]")).toBeNull();
+  expect(doc.querySelector('img[src="https://example.org/ok.png"]')?.getAttribute("alt")).toBe("pic");
+  expect(doc.querySelector('a[href="https://example.org/doc"]')?.getAttribute("rel")).toBe("noopener noreferrer");
+  expect(doc.body.textContent).toContain("safe text");
+  expect(doc.body.textContent).toContain("bad link");
+});
+
