@@ -2006,6 +2006,61 @@ def build_json_report(
     }
 
 
+_SARIF_LEVELS = {"critical": "error", "high": "error", "medium": "warning"}
+
+
+def build_sarif_report(task: AgentTask, findings: list[AgentFinding]) -> dict[str, Any]:
+    """Build a SARIF 2.1.0 log so vulnerability management platforms can import findings."""
+    active = [f for f in findings if f.critic_verdict != CriticVerdict.REJECTED_FP]
+    rules: dict[str, dict[str, Any]] = {}
+    results = []
+    for f in active:
+        rule_id = f.vulnerability_type or "unknown"
+        rule = rules.setdefault(
+            rule_id, {"id": rule_id, "name": rule_id, "properties": {"tags": ["security"]}}
+        )
+        if f.cwe_id and f.cwe_id not in rule["properties"]["tags"]:
+            rule["properties"]["tags"].append(f.cwe_id)
+        result: dict[str, Any] = {
+            "ruleId": rule_id,
+            "level": _SARIF_LEVELS.get((f.severity or "").strip().lower(), "note"),
+            "message": {"text": f.title or f.description or rule_id},
+            "properties": {
+                "finding_id": f.id,
+                "severity": f.severity,
+                "cwe_id": f.cwe_id,
+                "is_verified": bool(f.is_verified),
+            },
+        }
+        if f.file_path:
+            location: dict[str, Any] = {"artifactLocation": {"uri": f.file_path}}
+            # SARIF lines are 1-based; leave the region out when the line is unknown.
+            if f.line_start and f.line_start > 0:
+                region = {"startLine": f.line_start}
+                if f.line_end and f.line_end >= f.line_start:
+                    region["endLine"] = f.line_end
+                location["region"] = region
+            result["locations"] = [{"physicalLocation": location}]
+        results.append(result)
+    return {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "DeepAudit",
+                        "informationUri": "https://github.com/lintsinghua/DeepAudit",
+                        "rules": list(rules.values()),
+                    }
+                },
+                "automationDetails": {"id": f"deepaudit/{task.id}"},
+                "results": results,
+            }
+        ],
+    }
+
+
 def _fenced_code_block(content: str, language: str = "") -> list[str]:
     text = str(content)
     fence = _backticks(text, 3)

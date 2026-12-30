@@ -475,6 +475,12 @@ async def test_sync_pipeline_state_workbench_endpoints_and_reports(api_env):
     assert js.json()["report_metadata"]["audit_profile"] == "deep"
     assert len(js.json()["findings"]) == 1
 
+    sarif = await client.get(f"/api/v1/agent-tasks/{task_id}/export", params={"format": "sarif"})
+    assert sarif.status_code == 200
+    assert sarif.headers["content-type"].startswith("application/sarif+json")
+    assert sarif.headers["content-disposition"].endswith('.sarif"')
+    assert len(sarif.json()["runs"][0]["results"]) == 1
+
     # PDF export endpoint wiring (real WeasyPrint PDF rendering is verified inside the Linux Docker image)
     import sys
     from types import ModuleType
