@@ -53,6 +53,7 @@ from app.services.audit_engine.persistence import (
     _running_asyncio_tasks,
     build_json_report,
     build_markdown_report,
+    build_sarif_report,
     get_task_bus,
     is_task_cancelled,
     locked_run_task,
@@ -1417,7 +1418,7 @@ async def get_agent_checkpoint(
 @router.get("/{task_id}/export")
 async def generate_audit_report(
     task_id: str,
-    format: Literal["markdown", "json", "pdf"] = Query("markdown"),
+    format: Literal["markdown", "json", "pdf", "sarif"] = Query("markdown"),
     locale: str = "zh",
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
@@ -1444,6 +1445,15 @@ async def generate_audit_report(
 
     if format == "json":
         return build_json_report(task, project.name, findings)
+
+    if format == "sarif":
+        return Response(
+            content=json.dumps(build_sarif_report(task, findings), ensure_ascii=False),
+            media_type="application/sarif+json",
+            headers={
+                "Content-Disposition": f'attachment; filename="audit-report-{task.id[:8]}.sarif"'
+            },
+        )
 
     if format == "pdf":
         from app.services.report_generator import ReportGenerator
