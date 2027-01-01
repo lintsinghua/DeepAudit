@@ -496,17 +496,17 @@ export default function TerminalProgressDialog({
                         {/* Terminal Screen */}
                         <div className="flex-1 flex flex-col">
                             {/* Terminal Output */}
-                            <div className="flex-1 bg-slate-100 dark:bg-[#050608] p-4 overflow-y-auto font-mono text-sm custom-scrollbar relative">
+                            <div className="flex-1 bg-slate-100 dark:bg-[#050608] p-4 overflow-y-auto font-code text-sm custom-scrollbar relative">
                                 {/* Grid background - only in dark mode */}
                                 <div className="absolute inset-0 cyber-grid-subtle pointer-events-none opacity-0 dark:opacity-40" />
 
                                 <div className="relative z-10 space-y-0.5 pb-10">
                                     {logs.map((log) => (
                                         <div key={log.id} className="flex items-start gap-3 hover:bg-slate-200/50 dark:hover:bg-[#ffffff]/[0.03] px-2 py-0.5 transition-colors group rounded">
-                                            <span className="text-slate-500 dark:text-[#4a5565] text-xs flex-shrink-0 w-20 font-mono">
+                                            <span className="text-slate-500 dark:text-[#4a5565] text-xs flex-shrink-0 w-20 font-code">
                                                 {log.timestamp}
                                             </span>
-                                            <span className={`${getLogColor(log.type)} flex-1 font-mono text-sm`}>
+                                            <span className={`${getLogColor(log.type)} flex-1 font-code text-sm`}>
                                                 {typeof log.message === "function" ? log.message(effectiveTaskType) :
                                                     log.message.startsWith("audit:") ? translate(log.message, log.values) : log.message}
                                             </span>
@@ -515,7 +515,7 @@ export default function TerminalProgressDialog({
 
                                     {!isCompleted && !isFailed && !isCancelled && (
                                         <div className="flex items-center gap-3 mt-4 px-2">
-                                            <span className="text-slate-500 dark:text-[#4a5565] text-xs w-20 font-mono">{currentTime}</span>
+                                            <span className="text-slate-500 dark:text-[#4a5565] text-xs w-20 font-code">{currentTime}</span>
                                             <span className="text-primary animate-pulse font-bold">_</span>
                                         </div>
                                     )}

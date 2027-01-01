@@ -509,7 +509,7 @@ export function SystemConfig() {
               </div>
               <div className="space-y-2">
                 <Label htmlFor="llm-headers" className="text-xs font-bold text-muted-foreground uppercase">{translate("system:customHeaders")}</Label>
-                <Textarea id="llm-headers" rows={1} className="min-h-10 cyber-input font-mono text-sm" value={llm.llmCustomHeaders}
+                <Textarea id="llm-headers" rows={1} className="min-h-10 cyber-input font-code text-sm" value={llm.llmCustomHeaders}
                   aria-invalid={invalidHeaders} aria-describedby={invalidHeaders ? "llm-headers-error" : undefined}
                   placeholder='{"X-Gateway-ID": "example"}' onChange={event => updateConfig("llmCustomHeaders", event.target.value)} />
                 {invalidHeaders && <p role="alert" id="llm-headers-error" className="text-xs text-destructive">{translate("system:invalidHeaders")}</p>}
@@ -968,7 +968,7 @@ export function SystemConfig() {
                   <Textarea
                     value={sshKey.public_key || ""}
                     readOnly
-                    className="cyber-input font-mono text-xs h-24 resize-none"
+                    className="cyber-input font-code text-xs h-24 resize-none"
                   />
 
                   {/* 显示指纹 */}

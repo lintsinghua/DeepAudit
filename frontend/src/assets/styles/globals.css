@@ -54,6 +54,11 @@
     --ring: 21 90% 48%;
     --radius: 4px;
 
+    /* Interface font stack: ArkPixel by default, overridable via the Appearance setting */
+    --font-mono: "ArkPixel", "CJK Fallback", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", "JetBrains Mono", "Roboto Mono", "Courier New", monospace;
+    /* Code and terminal stack, independent of the interface font preference */
+    --font-code: "JetBrains Mono", "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
     /* Light mode specific */
     --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05);
     --shadow-md: 0 1px 3px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.06);
@@ -120,6 +125,20 @@
     --cyber-text: #fafafa;
     --cyber-text-muted: #b8b8b8;
     --cyber-hover-bg: #1a1a1a;
+  }
+
+  /* ====== System Font Option ======
+     Selected from Settings → Appearance (html[data-font="system"]) */
+  html[data-font="system"] {
+    --font-mono: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+
+  /* Keep source and terminal snippets monospaced when the UI font is switched */
+  html[data-font="system"] pre,
+  html[data-font="system"] code,
+  html[data-font="system"] kbd,
+  html[data-font="system"] samp {
+    font-family: var(--font-code);
   }
 
   * {

@@ -488,7 +488,7 @@ export default function PromptManager() {
               </div>
               <div className="space-y-2">
                 <Label className="text-xs font-bold text-muted-foreground uppercase">{translate("rulesPrompts:testCode")}</Label>
-                <Textarea value={testForm.code} onChange={e => setTestForm({ ...testForm, code: e.target.value })} rows={10} className="cyber-input font-mono text-sm text-slate-800 dark:text-emerald-400" />
+                <Textarea value={testForm.code} onChange={e => setTestForm({ ...testForm, code: e.target.value })} rows={10} className="cyber-input font-code text-sm text-slate-800 dark:text-emerald-400" />
               </div>
               <Button onClick={handleTest} disabled={testing} className="w-full cyber-btn-primary h-12">
                 {testing ? (<><Loader2 className="w-4 h-4 mr-2 animate-spin" />{translate("common:analyzingProgress")}</>) : (<><Play className="w-4 h-4 mr-2" />{translate("rulesPrompts:runTest")}</>)}
