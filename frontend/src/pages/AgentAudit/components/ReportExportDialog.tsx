@@ -460,7 +460,7 @@ const MarkdownPreview = memo(function MarkdownPreview({
               <div className="relative">
                 {/* 行号 */}
                 <div className="absolute left-0 top-0 bottom-0 w-10 bg-background border-r border-border select-none">
-                  <div className="p-3 text-xs font-mono text-muted-foreground leading-5">
+                  <div className="p-3 text-xs font-code text-muted-foreground leading-5">
                     {codeContent.map((_, i) => (
                       <div key={i}>{i + 1}</div>
                     ))}

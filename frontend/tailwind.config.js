@@ -20,6 +20,7 @@ export default {
       // Typography - Pixel-perfect monospace for terminal aesthetic
       fontFamily: {
         mono: ['var(--font-mono)'],
+        code: ['var(--font-code)'],
         sans: ['"Inter"', '"Noto Sans SC"', '"PingFang SC"', '"Microsoft YaHei"', 'system-ui', 'sans-serif'],
         display: ['"Orbitron"', '"Rajdhani"', 'sans-serif'],
       },

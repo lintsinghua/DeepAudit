@@ -676,7 +676,7 @@ public class Example {
               placeholder={translate("audit:pasteCodeOrUploadAFile")}
               value={code}
               onChange={(e) => setCode(e.target.value)}
-              className="min-h-[300px] font-mono text-sm cyber-bg-elevated text-slate-900 dark:text-emerald-400 border border-border p-4 focus:ring-0 focus:border-primary/50 placeholder:text-muted-foreground"
+              className="min-h-[300px] font-code text-sm cyber-bg-elevated text-slate-900 dark:text-emerald-400 border border-border p-4 focus:ring-0 focus:border-primary/50 placeholder:text-muted-foreground"
               disabled={analyzing}
             />
             <div className="text-xs text-muted-foreground mt-1 font-mono text-right">
